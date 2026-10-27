@@ -55,7 +55,6 @@ pub struct Engine {
     requester: Requester,
     network: Network,
     external: String,
-    filters_done: Arc<AtomicBool>,
     update_applied: Arc<AtomicBool>,
     progress_milli: Arc<AtomicU64>, // percentage * 1000
     started: Instant,
@@ -130,7 +129,6 @@ impl Engine {
         .map_err(|e| anyhow!("build_with_wallet: {e:?}"))?;
         let (client, logging, mut update_subscriber) = client.subscribe();
 
-        let filters_done = Arc::new(AtomicBool::new(false));
         let update_applied = Arc::new(AtomicBool::new(false));
         let progress_milli = Arc::new(AtomicU64::new(0));
 
@@ -148,12 +146,13 @@ impl Engine {
 
         let wallet = Arc::new(Mutex::new(wallet));
 
-        // Progress task: bip157 0.8 reports granular events instead of a
-        // percentage. Track the header-chain tip (target) and the filter height,
-        // mark filters_done when filters reach the tip, and expose a rough %.
+        // Progress task: bip157 0.8 reports granular events (no percentage). Track
+        // the header-chain tip and the filter height only to expose a rough scan %
+        // for the "scanning" display. Sync completion is NOT derived here: the
+        // update() that returns is the reliable fully-synced signal (see is_synced),
+        // whereas filter height vs a moving tip never settles once new blocks arrive.
         {
             let progress = progress_milli.clone();
-            let filters_done = filters_done.clone();
             let mut info_sub = logging.info_subscriber;
             tokio::spawn(async move {
                 let mut target: u32 = 0;
@@ -168,9 +167,6 @@ impl Engine {
                             if target > 0 {
                                 let pct = ((h as f64 / target as f64) * 100.0).min(100.0);
                                 progress.store((pct * 1000.0) as u64, Ordering::Relaxed);
-                                if h >= target {
-                                    filters_done.store(true, Ordering::Relaxed);
-                                }
                             }
                         }
                         _ => {}
@@ -241,7 +237,6 @@ impl Engine {
             requester,
             network,
             external: external.to_string(),
-            filters_done,
             update_applied,
             progress_milli,
             started: Instant::now(),
@@ -252,11 +247,13 @@ impl Engine {
         &self.external
     }
 
-    /// Synced once the filter scan reached 100% AND at least one update landed.
-    /// Deriving from both flags avoids the race where the completing (possibly
-    /// empty) update and the 100% progress event arrive in either order.
+    /// Synced once an update has landed. `update_subscriber.update()` returns only
+    /// at `FiltersSynced`, AFTER the matched blocks are downloaded and applied, so
+    /// the first returned update means the wallet is fully synced to the tip. This
+    /// is robust against a tip that advances mid-scan (which a filter-height vs
+    /// chain-height comparison never settles against).
     pub fn is_synced(&self) -> bool {
-        self.filters_done.load(Ordering::Relaxed) && self.update_applied.load(Ordering::Relaxed)
+        self.update_applied.load(Ordering::Relaxed)
     }
 
     pub fn progress(&self) -> f64 {
