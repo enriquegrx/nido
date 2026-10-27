@@ -5,7 +5,7 @@
 //! the RPC server reads wallet state (tip, scanning status, transactions, balance)
 //! to answer Cormorant, and broadcasts via the Kyoto requester. No full node.
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -18,7 +18,7 @@ use bdk_wallet::bitcoin::hashes::{sha256, Hash};
 use bdk_wallet::bitcoin::{consensus, Address, BlockHash, Network, ScriptBuf, Transaction, Txid};
 use bdk_wallet::chain::{ChainPosition, Merge};
 use bdk_wallet::{ChangeSet, KeychainKind, Wallet};
-use bip157::GossipMonitorRequestBuilder;
+use bip157::{GossipMonitorRequestBuilder, Socks5Proxy};
 use tokio::sync::Mutex;
 
 /// Addresses per keychain whose scripts we watch for unconfirmed (mempool) payments.
@@ -71,6 +71,7 @@ impl Engine {
         range: u32,
         peers: &[IpAddr],
         data_dir: Option<&Path>,
+        socks5: Option<SocketAddr>,
     ) -> Result<Engine> {
         let ext: &'static str = Box::leak(external.to_string().into_boxed_str());
         let chg: &'static str = Box::leak(change.to_string().into_boxed_str());
@@ -117,6 +118,13 @@ impl Engine {
         let mut builder = Builder::new(network);
         for ip in peers {
             builder = builder.add_peer(bdk_kyoto::TrustedPeer::from_ip(*ip));
+        }
+        // Route the P2P sync (and the C3 gossip connection) through a SOCKS5 proxy
+        // when configured — e.g. Tor at 127.0.0.1:9050 — so the user's IP is not
+        // exposed to the filter-serving peers.
+        if let Some(proxy) = socks5 {
+            builder = builder.socks5_proxy(Socks5Proxy::new(proxy));
+            tracing::info!("sync vía SOCKS5 en {proxy}");
         }
         // A loaded wallet catches up from its last checkpoint; a fresh one recovers.
         let client = if loaded {

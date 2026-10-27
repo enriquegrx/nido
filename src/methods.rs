@@ -166,6 +166,7 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
         1000,
         &state.peers,
         state.data_dir.as_deref(),
+        state.socks5,
     ) {
         Ok(eng) => {
             let mut guard = state.engines.write().await;
@@ -520,7 +521,7 @@ mod tests {
     use crate::state::AppState;
 
     fn state() -> AppState {
-        AppState::new("regtest", "u", "p", vec![], None, None)
+        AppState::new("regtest", "u", "p", vec![], None, None, None)
     }
 
     // External-only descriptors: maybe_start_engine won't start a real sync (needs

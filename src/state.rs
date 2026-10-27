@@ -3,7 +3,7 @@
 //! (phase C2.2) that actually syncs over P2P and backs the read RPCs.
 
 use std::collections::HashMap;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -29,6 +29,8 @@ pub struct AppState {
     pub birthday: Option<(u32, String)>,
     /// Optional data directory for persisting each wallet's ChangeSet (opt-in).
     pub data_dir: Option<PathBuf>,
+    /// Optional SOCKS5 proxy (e.g. Tor 127.0.0.1:9050) to route the P2P sync.
+    pub socks5: Option<SocketAddr>,
     start: Instant,
     /// wallet name -> imported descriptor objects (for listdescriptors + lifecycle).
     wallets: Mutex<HashMap<String, Vec<Value>>>,
@@ -45,6 +47,7 @@ impl AppState {
         peers: Vec<IpAddr>,
         birthday: Option<(u32, String)>,
         data_dir: Option<PathBuf>,
+        socks5: Option<SocketAddr>,
     ) -> Self {
         let network_kind = match network {
             "mainnet" | "bitcoin" => Network::Bitcoin,
@@ -61,6 +64,7 @@ impl AppState {
             peers,
             birthday,
             data_dir,
+            socks5,
             start: Instant::now(),
             wallets: Mutex::new(HashMap::new()),
             engines: RwLock::new(Vec::new()),

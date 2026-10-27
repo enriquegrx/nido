@@ -11,7 +11,7 @@ mod methods;
 mod rpc;
 mod state;
 
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 
@@ -46,6 +46,9 @@ struct Args {
     /// Directory to persist each wallet's state (ChangeSet). Omit to disable persistence.
     #[arg(long)]
     data_dir: Option<PathBuf>,
+    /// SOCKS5 proxy to route the P2P sync through (Tor default: 127.0.0.1:9050).
+    #[arg(long)]
+    socks5: Option<SocketAddr>,
 }
 
 #[tokio::main]
@@ -69,6 +72,7 @@ async fn main() {
         peers,
         birthday,
         args.data_dir.clone(),
+        args.socks5,
     ));
 
     let app = Router::new()
