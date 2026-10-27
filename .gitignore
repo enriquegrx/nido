@@ -7,8 +7,8 @@
 # Capturas de tráfico RPC: los .jsonl se versionan como evidencia (regtest, datos públicos)
 *.pcap
 
-# Binarios y datos de nodo (no versionar)
-bin/
+# Binarios y datos de nodo descargados (no versionar) — solo en la raíz, no src/bin/
+/bin/
 *.tar.gz
 *.deb
 *.rpm
