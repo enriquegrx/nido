@@ -24,19 +24,59 @@ sin depender de ningún nodo propio.
 
 #### Ejecuciones
 
-| # | fecha | gap (used_scripts) | rango altura | filtros | bloques desc. | txs reales | balance | **tiempo** |
+| # | fecha | scan range | inicio | rango altura | bloques desc. | txs reales | balance | **tiempo** |
 |---|---|---|---|---|---|---|---|---|
-| 1 | 2026-10-27 | 1000 | 0 → 328236 | 100% a ~608s | **794** (≈791 falsos +) | 3 | 0.01188003 | **870.1s** |
+| 1 | 2026-10-27 | 1000 | génesis | 0 → 328236 | **794** (≈791 falsos+) | 3 | 0.01188003 | **870.1s (14.5 min)** |
+| 2 | 2026-10-27 | 100 | génesis | 0 → 328242 | **78** (≈75 falsos+) | 3 | 0.01188003 | **822.3s (13.7 min)** |
+| 3 | 2026-10-27 | 1000 | altura 299000 (nacimiento) | 299000 → 328242 | 85 | 3 | 0.01188003 | **110.2s (1.84 min)** |
+| 4 | 2026-10-27 | — | re-sync (estado persistido) | 328242 → 328242 | 0 | 3 | 0.01188003 | **1.2s** |
 
-Desglose corrida #1: descarga+chequeo de todos los filtros ~608s (~10 min) →
-descarga de 794 bloques coincidentes ~262s. **Solo 3 de 794 bloques tenían algo
-nuestro**: el resto son falsos positivos del filtro con 2000 scripts consultados.
+**Hallazgo (corrida 4, re-sync):** recargando el estado persistido (ChangeSet de 2,2 MB)
+y al estar al día, la re-sincronización fue **1,2 s**. Solo descarga los filtros de los
+bloques nuevos desde el último checkpoint. Es el patrón "primera sync cara, re-syncs
+casi gratis" (como Bitcoin Safe: 1ª sync minutos, luego <30s).
+
+**Hallazgo (corrida 3, el grande):** acotar al nacimiento (299000 en vez de génesis,
+~29k bloques en vez de 328k) bajó el tiempo de **870s a 110s (~8x)**, con el mismo
+resultado. El checkpoint a media cadena (altura+hash de un bloque signet real, vía
+explorador) funcionó sin problemas. **El nacimiento es la palanca de tiempo dominante.**
+
+**Hallazgo (corridas 1 vs 2):** bajar el scan range 1000→100 recortó bloques
+descargados **10x** (794→78), pero el tiempo total solo ~48s (870→822s). Porque la
+descarga+chequeo de TODOS los filtros de la cadena (~10 min) **domina** y es
+independiente del range. Conclusión: **el scan range reduce ancho de banda/falsos
+positivos, NO el tiempo de recovery; la palanca de tiempo es el nacimiento** (acotar
+el rango de bloques escaneados). Historial real de D1: 3 txs en alturas 299041,
+299047, 299048 (nacimiento ≈ 299041; tip ~328242).
 
 ## Resumen de tiempos (se completa al final)
 
-| Descriptor | Tipo | Gap | Historial (txs) | Rango escaneado | Bloques desc. | 1ª sync | Re-sync |
-|---|---|---|---|---|---|---|---|
-| D1 | wpkh single | 1000 | 3 | 0 → 328236 | 794 (≈791 falsos+) | 870.1s | — |
+**Terminología:** "scan range" (= Core `keypool` / descriptor `range` / bdk_kyoto
+`used_script_index`) es el conteo FIJO de scripts por keychain que se pre-derivan y
+se consultan en los filtros. NO es el "gap limit" de Electrum/Sparrow (adaptativo, 20):
+aquel se extiende solo al encontrar uso; el scan range se fija de antemano porque con
+filtros no se puede adaptar barato. Core/Cormorant usan range=1000.
+
+D1 = wpkh single-sig, 3 txs reales (alturas 299041/299047/299048), 0.01188003 BTC.
+
+| Escenario | Scan range | Rango escaneado | Bloques desc. | **Tiempo** |
+|---|---|---|---|---|
+| Recovery desde génesis | 1000 | 0 → 328236 | 794 | **870 s (14.5 min)** |
+| Recovery desde génesis | 100 | 0 → 328242 | 78 | **822 s (13.7 min)** |
+| Recovery desde nacimiento | 1000 | 299000 → 328242 | 85 | **110 s (1.84 min)** |
+| Re-sync (estado persistido, al día) | — | 328242 → 328242 | 0 | **1.2 s** |
+
+**Conclusiones de tiempos (D1):**
+- **El nacimiento es la palanca dominante**: acotar el rango 11x (328k→29k bloques)
+  bajó el tiempo ~8x (870→110 s). Es la variable que más importa.
+- **El scan range recorta ancho de banda, no tiempo**: 1000→100 bajó bloques 10x
+  (794→78) pero el tiempo solo ~6% (870→822 s), porque descargar todos los filtros
+  domina y no depende del range.
+- **Las re-syncs son casi gratis** (1-2 s cuando está al día): el coste grande se paga
+  una vez, en la recuperación inicial.
+
+Reparto del tiempo D1 gap 1000: filtros al 100% ~608s (**10.1 min**), descarga de
+bloques ~262s (**4.4 min**).
 
 ### Observaciones de comportamiento de Kyoto
 - **Descubrimiento de peers en signet: insuficiente.** Por descubrimiento Kyoto no
@@ -46,9 +86,18 @@ nuestro**: el resto son falsos positivos del filtro con 2000 scripts consultados
   bloqueo de egress (mainnet 8333 / ssh 22 / IPv6 443 funcionan). En mainnet el
   descubrimiento debería ir mejor (~11% de nodos sirven filtros), pero el primer
   arranque sin peers conocidos es un riesgo UX real.
-- **El gap limit domina el coste.** 2000 scripts consultados → ~794 bloques bajados
-  para 3 txs reales (99.6% falsos positivos). Reducir el gap debería reducir
-  drásticamente bloques y tiempo. (Pendiente: comparar D1 con gap 100 y 25.)
+- **Por qué los falsos positivos (BIP158).** Los filtros son Golomb-Coded Sets
+  probabilísticos: no guardan los scripts exactos, solo responden "este bloque
+  podría contener alguno de tus scripts" con prob. de falso positivo **1/M por
+  elemento por bloque, M=784931** (P=19). No hay falsos negativos (si tu script
+  está, siempre acierta). Falsos positivos esperados ≈ **scripts × bloques / 784931**.
+  D1 gap 1000: 2000 × 328236 / 784931 ≈ **836** (observado ~791). Cada "quizá" obliga
+  a bajar el bloque entero para comprobar → bloques de más.
+- **Dos palancas para el coste:** (1) **gap menor** → menos scripts → menos falsos
+  positivos (gap 20 → 40 scripts → ≈17 falsos, no ~791); solo acelera la fase de
+  bloques. (2) **nacimiento acotado** → menos bloques totales → reduce filtros Y
+  bloques; es la palanca mayor porque descargar todos los filtros (~70% del tiempo)
+  es independiente del gap.
 - **Reparto del tiempo:** ~70% en descarga/chequeo de filtros de toda la cadena,
   ~30% en bajar bloques coincidentes. El escaneo desde génesis es el peor caso;
   con nacimiento conocido se acotaría el rango de filtros.
