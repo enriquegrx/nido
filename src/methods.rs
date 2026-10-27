@@ -64,21 +64,28 @@ async fn engines(state: &AppState) -> Vec<Arc<Engine>> {
     state.engines.read().await.clone()
 }
 
-/// listsinceblock / gettransaction tx entry.
+/// One listsinceblock entry. Matches Core: `parent_descs` only on `receive` entries
+/// (absent on sends, so Cormorant's descriptor filter keeps them), `fee` only on sends.
 fn tx_json(t: &TxInfo) -> Value {
-    json!({
+    let mut v = json!({
         "address": t.address,
-        "parent_descs": t.parent_descs,
         "category": t.category,
         "amount": t.amount_btc,
-        "vout": 0,
+        "vout": t.vout,
         "confirmations": t.confirmations,
         "txid": t.txid.to_string(),
         "blockhash": t.blockhash.map(|h| h.to_string()),
         "blockheight": t.height,
         "walletconflicts": [],
         "mempoolconflicts": [],
-    })
+    });
+    if !t.parent_descs.is_empty() {
+        v["parent_descs"] = json!(t.parent_descs);
+    }
+    if let Some(fee) = t.fee_btc {
+        v["fee"] = json!(fee);
+    }
+    v
 }
 
 /// Find the ranged (`/*`) descriptor for the external or change keychain.
@@ -367,16 +374,41 @@ pub async fn dispatch(
             let txid = Txid::from_str(param_str(params, 0))
                 .map_err(|_| RpcError::new(-5, "Invalid or non-wallet transaction id"))?;
             for e in engines(state).await {
-                if let Some(info) = e.transaction(txid).await {
-                    let mut v = tx_json(&info);
-                    v["details"] = json!([{
-                        "address": info.address,
-                        "parent_descs": info.parent_descs,
-                        "category": info.category,
-                        "amount": info.amount_btc,
-                        "vout": 0,
-                    }]);
-                    v["hex"] = json!(info.hex);
+                let entries = e.transaction(txid).await;
+                if let Some(first) = entries.first() {
+                    // Net amount to the wallet: the change's send/receive entries cancel,
+                    // leaving the external payment (or the received total for a receive).
+                    let amount: f64 = entries.iter().map(|t| t.amount_btc).sum();
+                    let fee = entries.iter().find_map(|t| t.fee_btc);
+                    let details: Vec<Value> = entries
+                        .iter()
+                        .map(|t| {
+                            let mut d = json!({
+                                "address": t.address,
+                                "category": t.category,
+                                "amount": t.amount_btc,
+                                "vout": t.vout,
+                            });
+                            if !t.parent_descs.is_empty() {
+                                d["parent_descs"] = json!(t.parent_descs);
+                            }
+                            d
+                        })
+                        .collect();
+                    let mut v = json!({
+                        "amount": amount,
+                        "confirmations": first.confirmations,
+                        "txid": txid.to_string(),
+                        "blockhash": first.blockhash.map(|h| h.to_string()),
+                        "blockheight": first.height,
+                        "details": details,
+                        "hex": first.hex,
+                        "walletconflicts": [],
+                        "mempoolconflicts": [],
+                    });
+                    if let Some(f) = fee {
+                        v["fee"] = json!(f);
+                    }
                     return Ok(v);
                 }
             }

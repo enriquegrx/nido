@@ -22,16 +22,21 @@ use tokio::sync::Mutex;
 /// Addresses per keychain whose scripts we watch for unconfirmed (mempool) payments.
 const GOSSIP_LOOKAHEAD: usize = 100;
 
-/// One transaction as Cormorant's `listsinceblock`/`gettransaction` need it.
+/// One `listtransactions`-style entry: a single (output, category) pair, matching
+/// Bitcoin Core. A send-with-change tx yields several entries (a `send` per output
+/// plus a `receive` for each wallet-owned output, including change) — Cormorant
+/// relies on the change's `receive` entry to recognise it as a returned output.
 pub struct TxInfo {
     pub txid: Txid,
     pub height: Option<u32>,
     pub blockhash: Option<BlockHash>,
     pub confirmations: i64,
-    pub amount_btc: f64, // net to the wallet (received - sent), signed
+    pub amount_btc: f64, // this output's value: negative for `send`, positive for `receive`
     pub category: &'static str, // "receive" or "send"
     pub address: Option<String>,
-    pub parent_descs: Vec<String>,
+    pub vout: u32,
+    pub parent_descs: Vec<String>, // keychain descriptor, only on `receive` entries
+    pub fee_btc: Option<f64>,      // negative tx fee, only on `send` entries
     pub hex: String,
 }
 
@@ -209,23 +214,26 @@ impl Engine {
         w.local_chain().get(height).map(|cp| cp.hash())
     }
 
-    /// All wallet transactions mapped to Cormorant's shape.
+    /// All wallet transactions as per-output `listtransactions` entries.
     pub async fn transactions(&self) -> Vec<TxInfo> {
         let w = self.wallet.lock().await;
         let tip = w.latest_checkpoint().height();
         let mut out = Vec::new();
         for wtx in w.transactions() {
             let tx = wtx.tx_node.tx.as_ref();
-            out.push(tx_to_info(&w, tx, &wtx.chain_position, tip));
+            out.extend(tx_to_entries(&w, tx, &wtx.chain_position, tip));
         }
         out
     }
 
-    pub async fn transaction(&self, txid: Txid) -> Option<TxInfo> {
+    /// The per-output entries for one transaction (empty if not in the wallet).
+    pub async fn transaction(&self, txid: Txid) -> Vec<TxInfo> {
         let w = self.wallet.lock().await;
         let tip = w.latest_checkpoint().height();
-        w.get_tx(txid)
-            .map(|wtx| tx_to_info(&w, wtx.tx_node.tx.as_ref(), &wtx.chain_position, tip))
+        match w.get_tx(txid) {
+            Some(wtx) => tx_to_entries(&w, wtx.tx_node.tx.as_ref(), &wtx.chain_position, tip),
+            None => Vec::new(),
+        }
     }
 
     /// Txids of transactions not yet confirmed (our mempool view), for getrawmempool.
@@ -287,35 +295,23 @@ impl Engine {
     }
 }
 
-fn tx_to_info(
+/// Build the per-output `listtransactions` entries for a tx, matching Bitcoin Core.
+///
+/// When the wallet funded the tx (`is_send`), Core emits a `send` entry for every
+/// output (external payments AND change), each carrying the fee. For every output
+/// paying one of the wallet's own addresses it also emits a `receive` entry with the
+/// keychain descriptor. A normal send-with-change therefore yields: one `send` per
+/// output + one `receive` for the change — and that change `receive` is what lets
+/// Cormorant recognise the change as returned to the wallet.
+fn tx_to_entries(
     wallet: &Wallet,
     tx: &Transaction,
     pos: &ChainPosition<impl AnchorHeight>,
     tip: u32,
-) -> TxInfo {
+) -> Vec<TxInfo> {
     let txid = tx.compute_txid();
-    let (sent, received) = wallet.sent_and_received(tx);
-    let net = received.to_sat() as i64 - sent.to_sat() as i64;
-    let category = if net >= 0 { "receive" } else { "send" };
-
-    // Address + parent descriptor: first output whose script is ours.
-    let mut address = None;
-    let mut parent_descs = Vec::new();
-    for out in &tx.output {
-        if wallet.is_mine(out.script_pubkey.clone()) {
-            if address.is_none() {
-                address = Address::from_script(&out.script_pubkey, wallet.network())
-                    .ok()
-                    .map(|a| a.to_string());
-            }
-            if let Some((kc, _)) = wallet.derivation_of_spk(out.script_pubkey.clone()) {
-                let d = wallet.public_descriptor(kc).to_string();
-                if !parent_descs.contains(&d) {
-                    parent_descs.push(d);
-                }
-            }
-        }
-    }
+    let (sent, _received) = wallet.sent_and_received(tx);
+    let is_send = sent.to_sat() > 0;
 
     let (height, blockhash, confirmations) = match pos {
         ChainPosition::Confirmed { anchor, .. } => {
@@ -326,17 +322,64 @@ fn tx_to_info(
         _ => (None, None, 0),
     };
 
-    TxInfo {
-        txid,
-        height,
-        blockhash,
-        confirmations,
-        amount_btc: net as f64 / 100_000_000.0,
-        category,
-        address,
-        parent_descs,
-        hex: consensus::encode::serialize_hex(tx),
+    let hex = consensus::encode::serialize_hex(tx);
+    // Fee is known only when the inputs are ours (our own send).
+    let fee_btc = if is_send {
+        wallet
+            .calculate_fee(tx)
+            .ok()
+            .map(|a| -(a.to_sat() as f64) / 100_000_000.0)
+    } else {
+        None
+    };
+
+    let mut entries = Vec::new();
+    for (vout, out) in tx.output.iter().enumerate() {
+        let vout = vout as u32;
+        let is_mine = wallet.is_mine(out.script_pubkey.clone());
+        let address = Address::from_script(&out.script_pubkey, wallet.network())
+            .ok()
+            .map(|a| a.to_string());
+        let value_btc = out.value.to_sat() as f64 / 100_000_000.0;
+
+        if is_send {
+            entries.push(TxInfo {
+                txid,
+                height,
+                blockhash,
+                confirmations,
+                amount_btc: -value_btc,
+                category: "send",
+                address: address.clone(),
+                vout,
+                parent_descs: Vec::new(),
+                fee_btc,
+                hex: hex.clone(),
+            });
+        }
+
+        if is_mine {
+            let parent_descs = wallet
+                .derivation_of_spk(out.script_pubkey.clone())
+                .map(|(kc, _)| vec![wallet.public_descriptor(kc).to_string()])
+                .unwrap_or_default();
+            entries.push(TxInfo {
+                txid,
+                height,
+                blockhash,
+                confirmations,
+                amount_btc: value_btc,
+                category: "receive",
+                address,
+                vout,
+                parent_descs,
+                fee_btc: None,
+                hex: hex.clone(),
+            });
+        }
     }
+
+    entries
 }
 
 /// Current UNIX time in seconds, used as `last_seen` when inserting mempool txs.
