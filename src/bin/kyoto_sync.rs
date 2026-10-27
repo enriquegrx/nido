@@ -71,7 +71,13 @@ async fn main() -> Result<()> {
     };
     let recv: &'static str = Box::leak(recv_s.into_boxed_str());
     let change: &'static str = Box::leak(change_s.into_boxed_str());
-    let network = Network::Signet;
+    let network = match env::var("NETWORK").as_deref() {
+        Ok("regtest") => Network::Regtest,
+        Ok("testnet") => Network::Testnet,
+        Ok("testnet4") => Network::Testnet4,
+        Ok("mainnet") | Ok("bitcoin") => Network::Bitcoin,
+        _ => Network::Signet,
+    };
 
     // DERIVE mode: print first N addresses per keychain (no sync) and exit.
     if let Ok(n) = env::var("DERIVE") {

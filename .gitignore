@@ -20,3 +20,4 @@ signet/
 /target/
 **/*.rs.bk
 # Nota: Cargo.lock SÍ se versiona en un binario/aplicación (se añadirá en fase C)
+test-regtest/

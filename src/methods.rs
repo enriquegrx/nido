@@ -15,6 +15,7 @@ use serde_json::{json, Value};
 use crate::engine::{Engine, TxInfo};
 use crate::state::{fake_txid, AppState};
 
+#[derive(Debug)]
 pub struct RpcError {
     pub code: i64,
     pub message: String,
@@ -339,5 +340,70 @@ pub async fn dispatch(
         }
 
         other => Err(RpcError::new(-32601, format!("Method not found: {other}"))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::AppState;
+
+    fn state() -> AppState {
+        AppState::new("regtest", "u", "p", vec![], None)
+    }
+
+    // External-only descriptors: maybe_start_engine won't start a real sync (needs
+    // external+change), so these tests touch no network.
+    fn ext_only() -> Value {
+        json!([[{"desc":"wpkh(tpubDDMzuftV5wjCfAa9hgkVbqMDeFNiaqF2XGEdMkSak6Cis2PtB6Dsuz9LmzcixXgm7bDaeazF1t6SVaLQb2aeNVr9ZzHe1yRt9e4SLojDu4G/0/*)","active":true,"internal":false,"timestamp":0,"range":1000}]])
+    }
+
+    #[tokio::test]
+    async fn wallet_scoped_methods_need_the_wallet() {
+        let s = state();
+        // Before createwallet, wallet-scoped calls are -18 (not a silent empty).
+        let e = dispatch(&s, Some("cormorant"), "listsinceblock", &json!([]))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, -18);
+        dispatch(&s, Some("cormorant"), "createwallet", &json!(["cormorant"]))
+            .await
+            .unwrap();
+        let r = dispatch(&s, Some("cormorant"), "listsinceblock", &json!([null, 1, true, true, true]))
+            .await
+            .unwrap();
+        assert!(r.get("transactions").is_some());
+    }
+
+    #[tokio::test]
+    async fn loadwallet_missing_is_minus18() {
+        let e = dispatch(&state(), Some("cormorant"), "loadwallet", &json!(["cormorant", true]))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, -18);
+    }
+
+    #[tokio::test]
+    async fn listdescriptors_range_is_an_array() {
+        let s = state();
+        dispatch(&s, Some("cormorant"), "createwallet", &json!(["cormorant"]))
+            .await
+            .unwrap();
+        dispatch(&s, Some("cormorant"), "importdescriptors", &ext_only())
+            .await
+            .unwrap();
+        let r = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false]))
+            .await
+            .unwrap();
+        assert!(r["descriptors"][0]["range"].is_array(), "range debe ser array");
+    }
+
+    #[tokio::test]
+    async fn node_level_methods_work_without_wallet() {
+        let s = state();
+        let r = dispatch(&s, None, "getnetworkinfo", &json!([])).await.unwrap();
+        assert!(r["version"].as_u64().unwrap() >= 240000); // Cormorant exige v24+
+        let e = dispatch(&s, None, "nosuchmethod", &json!([])).await.unwrap_err();
+        assert_eq!(e.code, -32601);
     }
 }
