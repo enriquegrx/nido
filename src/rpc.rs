@@ -41,9 +41,9 @@ fn handle(state: Arc<AppState>, wallet: Option<String>, headers: HeaderMap, body
         Ok(v) => v,
         Err(_) => {
             return Json(json!({
-                "result": Value::Null,
                 "error": {"code": -32700, "message": "Parse error"},
                 "id": Value::Null,
+                "jsonrpc": "2.0",
             }))
             .into_response()
         }
@@ -74,8 +74,11 @@ fn handle_one(state: &AppState, wallet: Option<&str>, req: &Value) -> Value {
         }
         Err(e) => {
             tracing::warn!(wallet = ?wallet, "{method} -> error {} {}", e.code, e.message);
+            // Bitcoin Core OMITS "result" on errors (keys: error, id, jsonrpc).
+            // Including "result": null makes Cormorant's JSON-RPC client read the
+            // response as a successful null result and ignore the error, so it
+            // never throws (createWallet never fires) and nulls crash downstream.
             json!({
-                "result": Value::Null,
                 "error": {"code": e.code, "message": e.message},
                 "id": id,
                 "jsonrpc": "2.0",
