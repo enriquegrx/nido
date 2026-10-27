@@ -29,8 +29,9 @@ pub struct AppState {
     start: Instant,
     /// wallet name -> imported descriptor objects (for listdescriptors + lifecycle).
     wallets: Mutex<HashMap<String, Vec<Value>>>,
-    /// The live sync engine, created on importdescriptors.
-    pub engine: RwLock<Option<Arc<Engine>>>,
+    /// Live sync engines, one per descriptor pair (Cormorant pools many Sparrow
+    /// wallets into one Core wallet; each gets its own BDK wallet + Kyoto sync).
+    pub engines: RwLock<Vec<Arc<Engine>>>,
 }
 
 impl AppState {
@@ -57,7 +58,7 @@ impl AppState {
             birthday,
             start: Instant::now(),
             wallets: Mutex::new(HashMap::new()),
-            engine: RwLock::new(None),
+            engines: RwLock::new(Vec::new()),
         }
     }
 

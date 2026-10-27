@@ -129,6 +129,10 @@ impl Engine {
         })
     }
 
+    pub fn external(&self) -> &str {
+        &self.external
+    }
+
     pub fn is_synced(&self) -> bool {
         self.synced.load(Ordering::Relaxed)
     }

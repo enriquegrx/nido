@@ -1,9 +1,10 @@
 //! Dispatch for the emulated Bitcoin Core RPC methods.
 //!
-//! When the Kyoto+BDK engine is running (started on importdescriptors), the read
-//! methods are served from the synced wallet state. Before that, skeleton
-//! behaviour applies. Response shapes and consumed fields follow
-//! docs/cormorant-rpc-spec.md (verified against Cormorant's source, paso 2).
+//! Cormorant pools every Sparrow wallet into one Core wallet, so importdescriptors
+//! can carry several descriptor pairs over time. Each pair gets its own Kyoto+BDK
+//! engine (a BDK wallet has only external+change keychains); the read methods
+//! aggregate across all engines, and `parent_descs` lets Sparrow route each tx back
+//! to its wallet. Response shapes follow docs/cormorant-rpc-spec.md (verified, paso 2).
 
 use std::str::FromStr;
 use std::sync::Arc;
@@ -48,8 +49,8 @@ fn require_wallet<'a>(state: &AppState, wallet: Option<&'a str>) -> Result<&'a s
     }
 }
 
-async fn engine(state: &AppState) -> Option<Arc<Engine>> {
-    state.engine.read().await.clone()
+async fn engines(state: &AppState) -> Vec<Arc<Engine>> {
+    state.engines.read().await.clone()
 }
 
 /// listsinceblock / gettransaction tx entry.
@@ -82,16 +83,17 @@ fn extract_desc(entries: &[Value], internal: bool) -> Option<String> {
         .map(str::to_string)
 }
 
-/// Start the engine from the imported descriptors, if not already running.
+/// Start a new engine from the imported descriptor pair, unless one already runs
+/// for this external descriptor (dedup across repeated imports / multiple wallets).
 async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
-    if state.engine.read().await.is_some() {
-        return;
-    }
     let (Some(external), Some(change)) = (extract_desc(entries, false), extract_desc(entries, true))
     else {
-        tracing::warn!("importdescriptors sin descriptores externo+cambio rangeados; motor no arrancado");
+        tracing::warn!("importdescriptors sin par externo+cambio rangeado; motor no arrancado");
         return;
     };
+    if state.engines.read().await.iter().any(|e| e.external() == external) {
+        return;
+    }
 
     let cp = match &state.birthday {
         Some((h, hash)) => match HashCheckpoint::try_from((*h, hash.as_str())) {
@@ -106,8 +108,9 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
 
     match Engine::start(&external, &change, state.network_kind, cp, 1000, &state.peers) {
         Ok(eng) => {
-            tracing::info!("motor Kyoto arrancado (external={external})");
-            *state.engine.write().await = Some(Arc::new(eng));
+            let mut guard = state.engines.write().await;
+            guard.push(Arc::new(eng));
+            tracing::info!("motor Kyoto arrancado ({} en total) external={external}", guard.len());
         }
         Err(e) => tracing::error!("no se pudo arrancar el motor: {e}"),
     }
@@ -136,49 +139,67 @@ pub async fn dispatch(
             "warnings": [],
         })),
         "getblockchaininfo" => {
-            if let Some(eng) = engine(state).await {
-                let (h, hash) = eng.tip().await;
-                let synced = eng.is_synced();
-                Ok(json!({
-                    "chain": state.network,
-                    "blocks": h,
-                    "headers": h,
-                    "bestblockhash": hash.to_string(),
-                    "difficulty": 1,
-                    "time": 1296688602,
-                    "mediantime": 1296688602,
-                    "verificationprogress": if synced { 1.0 } else { eng.progress() / 100.0 },
-                    "initialblockdownload": !synced,
-                    "pruned": false,
-                    "size_on_disk": 0,
-                    "warnings": [],
-                }))
-            } else {
+            let engs = engines(state).await;
+            if engs.is_empty() {
                 let (h, hash) = state.stub_tip();
-                Ok(json!({
+                return Ok(json!({
                     "chain": state.network, "blocks": h, "headers": h, "bestblockhash": hash,
                     "difficulty": 4.656542373906925e-10, "time": 1296688602, "mediantime": 1296688602,
                     "verificationprogress": 1.0, "initialblockdownload": false, "pruned": false,
                     "size_on_disk": 0, "warnings": [],
-                }))
+                }));
             }
+            let mut best_h = 0u32;
+            let mut best_hash = String::new();
+            let mut all_synced = true;
+            let mut min_prog = 100.0_f64;
+            for e in &engs {
+                let (h, hash) = e.tip().await;
+                if h >= best_h {
+                    best_h = h;
+                    best_hash = hash.to_string();
+                }
+                if !e.is_synced() {
+                    all_synced = false;
+                    min_prog = min_prog.min(e.progress());
+                }
+            }
+            Ok(json!({
+                "chain": state.network,
+                "blocks": best_h,
+                "headers": best_h,
+                "bestblockhash": best_hash,
+                "difficulty": 1,
+                "time": 1296688602,
+                "mediantime": 1296688602,
+                "verificationprogress": if all_synced { 1.0 } else { min_prog / 100.0 },
+                "initialblockdownload": !all_synced,
+                "pruned": false,
+                "size_on_disk": 0,
+                "warnings": [],
+            }))
         }
         "getwalletinfo" => {
             let w = require_wallet(state, wallet)?;
-            let scanning = match engine(state).await {
-                Some(eng) if !eng.is_synced() => json!({
-                    "duration": eng.elapsed_secs(),
-                    "progress": eng.progress() / 100.0,
-                }),
-                _ => json!(false),
+            let engs = engines(state).await;
+            let scanning = if engs.iter().any(|e| !e.is_synced()) {
+                let prog = engs
+                    .iter()
+                    .filter(|e| !e.is_synced())
+                    .map(|e| e.progress())
+                    .fold(100.0_f64, f64::min);
+                let dur = engs.iter().map(|e| e.elapsed_secs()).max().unwrap_or(0);
+                json!({"duration": dur, "progress": prog / 100.0})
+            } else {
+                json!(false)
             };
             Ok(json!({"walletname": w, "scanning": scanning}))
         }
         "uptime" => Ok(json!(state.uptime_secs())),
         "getblockhash" => {
             let height = param_u64(params, 0);
-            if let Some(eng) = engine(state).await {
-                if let Some(h) = eng.block_hash(height as u32).await {
+            for e in engines(state).await {
+                if let Some(h) = e.block_hash(height as u32).await {
                     return Ok(json!(h.to_string()));
                 }
             }
@@ -187,10 +208,10 @@ pub async fn dispatch(
         "getblockheader" => {
             let hash_str = param_str(params, 0);
             let verbose = params.get(1).and_then(Value::as_bool).unwrap_or(true);
-            if let Some(eng) = engine(state).await {
-                if let Ok(hash) = BlockHash::from_str(hash_str) {
-                    if let Some((height, h)) = eng.get_header(hash).await {
-                        let (tip_h, _) = eng.tip().await;
+            if let Ok(hash) = BlockHash::from_str(hash_str) {
+                for e in engines(state).await {
+                    if let Some((height, h)) = e.get_header(hash).await {
+                        let (tip_h, _) = e.tip().await;
                         if !verbose {
                             return Ok(json!(consensus::encode::serialize_hex(&h)));
                         }
@@ -277,24 +298,31 @@ pub async fn dispatch(
             Ok(Value::Array((0..count).map(|_| json!({"success": true})).collect()))
         }
 
-        // --- sync / history ---
+        // --- sync / history (aggregated across all engines) ---
         "listsinceblock" => {
             require_wallet(state, wallet)?;
-            if let Some(eng) = engine(state).await {
-                let (_, tip_hash) = eng.tip().await;
-                let txs: Vec<Value> = eng.transactions().await.iter().map(tx_json).collect();
-                Ok(json!({"transactions": txs, "removed": [], "lastblock": tip_hash.to_string()}))
-            } else {
+            let engs = engines(state).await;
+            if engs.is_empty() {
                 let (_, hash) = state.stub_tip();
-                Ok(json!({"transactions": [], "removed": [], "lastblock": hash}))
+                return Ok(json!({"transactions": [], "removed": [], "lastblock": hash}));
             }
+            let mut txs = Vec::new();
+            let mut lastblock = String::new();
+            for e in &engs {
+                let (_, hash) = e.tip().await;
+                lastblock = hash.to_string();
+                for t in e.transactions().await {
+                    txs.push(tx_json(&t));
+                }
+            }
+            Ok(json!({"transactions": txs, "removed": [], "lastblock": lastblock}))
         }
         "gettransaction" => {
             require_wallet(state, wallet)?;
             let txid = Txid::from_str(param_str(params, 0))
                 .map_err(|_| RpcError::new(-5, "Invalid or non-wallet transaction id"))?;
-            if let Some(eng) = engine(state).await {
-                if let Some(info) = eng.transaction(txid).await {
+            for e in engines(state).await {
+                if let Some(info) = e.transaction(txid).await {
                     let mut v = tx_json(&info);
                     v["details"] = json!([{
                         "address": info.address,
@@ -326,10 +354,10 @@ pub async fn dispatch(
         // --- broadcast ---
         "sendrawtransaction" => {
             let hex = param_str(params, 0);
-            if let Some(eng) = engine(state).await {
+            if let Some(e) = engines(state).await.first() {
                 let tx: Transaction = consensus::encode::deserialize_hex(hex)
                     .map_err(|e| RpcError::new(-22, format!("TX decode failed: {e}")))?;
-                let txid = eng
+                let txid = e
                     .broadcast(tx)
                     .await
                     .map_err(|e| RpcError::new(-25, format!("broadcast failed: {e}")))?;
@@ -361,7 +389,6 @@ mod tests {
     #[tokio::test]
     async fn wallet_scoped_methods_need_the_wallet() {
         let s = state();
-        // Before createwallet, wallet-scoped calls are -18 (not a silent empty).
         let e = dispatch(&s, Some("cormorant"), "listsinceblock", &json!([]))
             .await
             .unwrap_err();
