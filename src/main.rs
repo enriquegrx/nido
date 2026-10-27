@@ -12,6 +12,7 @@ mod rpc;
 mod state;
 
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::{routing::post, Router};
@@ -42,6 +43,9 @@ struct Args {
     /// Birthday checkpoint block hash (with --birthday-height).
     #[arg(long)]
     birthday_hash: Option<String>,
+    /// Directory to persist each wallet's state (ChangeSet). Omit to disable persistence.
+    #[arg(long)]
+    data_dir: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -64,6 +68,7 @@ async fn main() {
         &args.rpc_password,
         peers,
         birthday,
+        args.data_dir.clone(),
     ));
 
     let app = Router::new()

@@ -6,6 +6,7 @@
 //! to answer Cormorant, and broadcasts via the Kyoto requester. No full node.
 
 use std::net::IpAddr;
+use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -13,9 +14,10 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{anyhow, Result};
 use bdk_kyoto::builder::{Builder, BuilderExt};
 use bdk_kyoto::{HashCheckpoint, Info, Requester, SyncConfig};
+use bdk_wallet::bitcoin::hashes::{sha256, Hash};
 use bdk_wallet::bitcoin::{consensus, Address, BlockHash, Network, ScriptBuf, Transaction, Txid};
-use bdk_wallet::chain::ChainPosition;
-use bdk_wallet::{KeychainKind, Wallet};
+use bdk_wallet::chain::{ChainPosition, Merge};
+use bdk_wallet::{ChangeSet, KeychainKind, Wallet};
 use bip157::GossipMonitorRequestBuilder;
 use tokio::sync::Mutex;
 
@@ -69,20 +71,63 @@ impl Engine {
         start_cp: HashCheckpoint,
         range: u32,
         peers: &[IpAddr],
+        data_dir: Option<&Path>,
     ) -> Result<Engine> {
         let ext: &'static str = Box::leak(external.to_string().into_boxed_str());
         let chg: &'static str = Box::leak(change.to_string().into_boxed_str());
-        let wallet = Wallet::create(ext, chg)
-            .network(network)
-            .create_wallet_no_persist()?;
+
+        // Persist file for this descriptor pair, if a data dir is configured.
+        let persist_path: Option<PathBuf> = data_dir.map(|dir| {
+            let key = sha256::Hash::hash(ext.as_bytes()).to_string();
+            dir.join(format!("{}.json", &key[..16]))
+        });
+        let resume = persist_path.as_ref().map(|p| p.exists()).unwrap_or(false);
+
+        // Load persisted state if present, else create fresh. `full_cs` keeps the
+        // complete aggregate ChangeSet, rewritten on every update.
+        let (mut wallet, mut full_cs, loaded) = if resume {
+            let p = persist_path.as_ref().unwrap();
+            match load_persisted(p, ext, chg) {
+                Ok((w, cs)) => (w, cs, true),
+                Err(e) => {
+                    tracing::warn!("no se pudo cargar estado de {p:?}: {e}; recuperando de cero");
+                    let w = Wallet::create(ext, chg).network(network).create_wallet_no_persist()?;
+                    (w, ChangeSet::default(), false)
+                }
+            }
+        } else {
+            let w = Wallet::create(ext, chg).network(network).create_wallet_no_persist()?;
+            (w, ChangeSet::default(), false)
+        };
+        // A fresh wallet's initial staged changeset is the aggregate base.
+        if !loaded {
+            if let Some(cs) = wallet.take_staged() {
+                full_cs.merge(cs);
+            }
+        }
+        // Write the base state immediately so the file exists from the start.
+        if let Some(p) = &persist_path {
+            if let Some(dir) = p.parent() {
+                let _ = std::fs::create_dir_all(dir);
+            }
+            if let Err(e) = persist_changeset(p, &full_cs) {
+                tracing::warn!("no se pudo persistir estado inicial en {p:?}: {e}");
+            }
+        }
 
         let mut builder = Builder::new(network);
         for ip in peers {
             builder = builder.add_peer(bdk_kyoto::TrustedPeer::from_ip(*ip));
         }
-        let client = builder
-            .build_with_wallet(&wallet, SyncConfig::wallet_recovery_sync(start_cp, range).build())
-            .map_err(|e| anyhow!("build_with_wallet: {e:?}"))?;
+        // A loaded wallet catches up from its last checkpoint; a fresh one recovers.
+        let client = if loaded {
+            tracing::info!("estado cargado de disco; sync incremental desde el último checkpoint");
+            builder.build_with_wallet(&wallet, SyncConfig::sync_from_last_checkpoint().build())
+        } else {
+            builder
+                .build_with_wallet(&wallet, SyncConfig::wallet_recovery_sync(start_cp, range).build())
+        }
+        .map_err(|e| anyhow!("build_with_wallet: {e:?}"))?;
         let (client, logging, mut update_subscriber) = client.subscribe();
 
         let filters_done = Arc::new(AtomicBool::new(false));
@@ -147,17 +192,28 @@ impl Engine {
             });
         }
 
-        // Update task: apply each update and record that at least one landed.
+        // Update task: apply each update, persist the aggregate state, and record
+        // that at least one update landed.
         {
             let w = wallet.clone();
             let update_applied = update_applied.clone();
+            let persist_path = persist_path.clone();
             tokio::spawn(async move {
+                let mut full_cs = full_cs;
                 loop {
                     match update_subscriber.update().await {
                         Ok(update) => {
                             {
                                 let mut g = w.lock().await;
                                 let _ = g.apply_update(update);
+                                if let Some(delta) = g.take_staged() {
+                                    full_cs.merge(delta);
+                                    if let Some(p) = &persist_path {
+                                        if let Err(e) = persist_changeset(p, &full_cs) {
+                                            tracing::warn!("no se pudo persistir estado en {p:?}: {e}");
+                                        }
+                                    }
+                                }
                             }
                             update_applied.store(true, Ordering::Relaxed);
                         }
@@ -380,6 +436,26 @@ fn tx_to_entries(
     }
 
     entries
+}
+
+/// Load a wallet from a persisted ChangeSet JSON file, returning the wallet and the
+/// aggregate ChangeSet it was built from (so the caller can keep extending it).
+fn load_persisted(path: &Path, ext: &'static str, chg: &'static str) -> Result<(Wallet, ChangeSet)> {
+    let json = std::fs::read_to_string(path)?;
+    let cs: ChangeSet = serde_json::from_str(&json)?;
+    let wallet = Wallet::load()
+        .descriptor(KeychainKind::External, Some(ext))
+        .descriptor(KeychainKind::Internal, Some(chg))
+        .load_wallet_no_persist(cs.clone())
+        .map_err(|e| anyhow!("load_wallet_no_persist: {e:?}"))?
+        .ok_or_else(|| anyhow!("changeset vacío o incompatible con los descriptores"))?;
+    Ok((wallet, cs))
+}
+
+/// Serialize the aggregate ChangeSet to the persist file (full rewrite).
+fn persist_changeset(path: &Path, cs: &ChangeSet) -> Result<()> {
+    std::fs::write(path, serde_json::to_string(cs)?)?;
+    Ok(())
 }
 
 /// Current UNIX time in seconds, used as `last_seen` when inserting mempool txs.

@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Instant;
@@ -26,6 +27,8 @@ pub struct AppState {
     pub peers: Vec<IpAddr>,
     /// Optional birthday checkpoint (height, blockhash) to bound the recovery scan.
     pub birthday: Option<(u32, String)>,
+    /// Optional data directory for persisting each wallet's ChangeSet (opt-in).
+    pub data_dir: Option<PathBuf>,
     start: Instant,
     /// wallet name -> imported descriptor objects (for listdescriptors + lifecycle).
     wallets: Mutex<HashMap<String, Vec<Value>>>,
@@ -41,6 +44,7 @@ impl AppState {
         pass: &str,
         peers: Vec<IpAddr>,
         birthday: Option<(u32, String)>,
+        data_dir: Option<PathBuf>,
     ) -> Self {
         let network_kind = match network {
             "mainnet" | "bitcoin" => Network::Bitcoin,
@@ -56,6 +60,7 @@ impl AppState {
             rpc_password: pass.to_string(),
             peers,
             birthday,
+            data_dir,
             start: Instant::now(),
             wallets: Mutex::new(HashMap::new()),
             engines: RwLock::new(Vec::new()),

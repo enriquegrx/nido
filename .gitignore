@@ -21,3 +21,5 @@ signet/
 **/*.rs.bk
 # Nota: Cargo.lock SÍ se versiona en un binario/aplicación (se añadirá en fase C)
 test-regtest/
+# Estado persistido de wallets (--data-dir); no versionar
+neutrino-data/

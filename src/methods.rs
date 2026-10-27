@@ -158,7 +158,15 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
 
     let cp = compute_checkpoint(state, entries);
 
-    match Engine::start(&external, &change, state.network_kind, cp, 1000, &state.peers) {
+    match Engine::start(
+        &external,
+        &change,
+        state.network_kind,
+        cp,
+        1000,
+        &state.peers,
+        state.data_dir.as_deref(),
+    ) {
         Ok(eng) => {
             let mut guard = state.engines.write().await;
             guard.push(Arc::new(eng));
@@ -512,7 +520,7 @@ mod tests {
     use crate::state::AppState;
 
     fn state() -> AppState {
-        AppState::new("regtest", "u", "p", vec![], None)
+        AppState::new("regtest", "u", "p", vec![], None, None)
     }
 
     // External-only descriptors: maybe_start_engine won't start a real sync (needs
