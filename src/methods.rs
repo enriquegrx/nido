@@ -9,7 +9,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use bdk_kyoto::HashCheckpoint;
-use bdk_wallet::bitcoin::{consensus, Transaction, Txid};
+use bdk_wallet::bitcoin::{consensus, BlockHash, Transaction, Txid};
 use serde_json::{json, Value};
 
 use crate::engine::{Engine, TxInfo};
@@ -183,21 +183,44 @@ pub async fn dispatch(
             }
             Ok(json!(state.stub_block_hash(height)))
         }
-        "getblockheader" => Ok(json!({
-            "hash": param_str(params, 0),
-            "confirmations": 1,
-            "height": 0,
-            "version": 1,
-            "versionHex": "00000001",
-            "merkleroot": "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b",
-            "time": 1296688602,
-            "mediantime": 1296688602,
-            "nonce": 2,
-            "bits": "207fffff",
-            "difficulty": 4.656542373906925e-10,
-            "chainwork": "0000000000000000000000000000000000000000000000000000000000000002",
-            "nTx": 1,
-        })),
+        "getblockheader" => {
+            let hash_str = param_str(params, 0);
+            let verbose = params.get(1).and_then(Value::as_bool).unwrap_or(true);
+            if let Some(eng) = engine(state).await {
+                if let Ok(hash) = BlockHash::from_str(hash_str) {
+                    if let Some((height, h)) = eng.get_header(hash).await {
+                        let (tip_h, _) = eng.tip().await;
+                        if !verbose {
+                            return Ok(json!(consensus::encode::serialize_hex(&h)));
+                        }
+                        return Ok(json!({
+                            "hash": hash_str,
+                            "confirmations": (tip_h as i64 - height as i64 + 1).max(0),
+                            "height": height,
+                            "version": h.version.to_consensus(),
+                            "versionHex": format!("{:08x}", h.version.to_consensus()),
+                            "merkleroot": h.merkle_root.to_string(),
+                            "time": h.time,
+                            "mediantime": h.time,
+                            "nonce": h.nonce,
+                            "bits": format!("{:08x}", h.bits.to_consensus()),
+                            "previousblockhash": h.prev_blockhash.to_string(),
+                            "nTx": 0,
+                        }));
+                    }
+                }
+            }
+            // Fallback (no engine / unknown hash): genesis-ish stub.
+            Ok(json!({
+                "hash": hash_str,
+                "confirmations": 1, "height": 0, "version": 1, "versionHex": "00000001",
+                "merkleroot": "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b",
+                "time": 1296688602, "mediantime": 1296688602, "nonce": 2, "bits": "207fffff",
+                "difficulty": 4.656542373906925e-10,
+                "chainwork": "0000000000000000000000000000000000000000000000000000000000000002",
+                "nTx": 1,
+            }))
+        }
         "getblockstats" => Ok(json!({
             "height": param_u64(params, 0),
             "blockhash": state.stub_block_hash(param_u64(params, 0)),
@@ -225,7 +248,24 @@ pub async fn dispatch(
         }
         "listdescriptors" => {
             let w = require_wallet(state, wallet)?;
-            Ok(json!({"wallet_name": w, "descriptors": state.descriptors(w)}))
+            // Core returns `range` as [start, end] (array) and `timestamp` as a number;
+            // Cormorant fails to deserialize if `range` is a bare integer.
+            let descs: Vec<Value> = state
+                .descriptors(w)
+                .iter()
+                .map(|e| {
+                    let range = e.get("range").and_then(Value::as_u64).unwrap_or(1000);
+                    json!({
+                        "desc": e.get("desc").cloned().unwrap_or(Value::Null),
+                        "timestamp": e.get("timestamp").and_then(Value::as_u64).unwrap_or(0),
+                        "active": e.get("active").and_then(Value::as_bool).unwrap_or(false),
+                        "internal": e.get("internal").and_then(Value::as_bool).unwrap_or(false),
+                        "range": [0, range],
+                        "next": 0,
+                    })
+                })
+                .collect();
+            Ok(json!({"wallet_name": w, "descriptors": descs}))
         }
         "importdescriptors" => {
             let w = require_wallet(state, wallet)?;

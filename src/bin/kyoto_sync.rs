@@ -61,9 +61,16 @@ async fn main() -> Result<()> {
     let label = args.get(2).map(String::as_str).unwrap_or("Dx");
     let range: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1000);
 
+    // Multipath `<0;1>` splits into /0 and /1; an already-split (/0/*) descriptor
+    // becomes external as-is and change by swapping /0/* -> /1/*.
     let base = desc.split('#').next().unwrap();
-    let recv: &'static str = Box::leak(base.replace("<0;1>", "0").into_boxed_str());
-    let change: &'static str = Box::leak(base.replace("<0;1>", "1").into_boxed_str());
+    let (recv_s, change_s) = if base.contains("<0;1>") {
+        (base.replace("<0;1>", "0"), base.replace("<0;1>", "1"))
+    } else {
+        (base.to_string(), base.replace("/0/*", "/1/*"))
+    };
+    let recv: &'static str = Box::leak(recv_s.into_boxed_str());
+    let change: &'static str = Box::leak(change_s.into_boxed_str());
     let network = Network::Signet;
 
     // DERIVE mode: print first N addresses per keychain (no sync) and exit.

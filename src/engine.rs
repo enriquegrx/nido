@@ -68,17 +68,23 @@ impl Engine {
         let (client, logging, mut update_subscriber) = client.subscribe();
 
         let synced = Arc::new(AtomicBool::new(false));
+        let filters_done = Arc::new(AtomicBool::new(false));
         let progress_milli = Arc::new(AtomicU64::new(0));
         let wallet = Arc::new(Mutex::new(wallet));
 
-        // Progress/log task.
+        // Progress task: track filter %, and mark filters_done at 100%.
         {
             let progress = progress_milli.clone();
+            let filters_done = filters_done.clone();
             let mut info_sub = logging.info_subscriber;
             tokio::spawn(async move {
                 while let Some(info) = info_sub.recv().await {
                     if let Info::Progress(p) = info {
-                        progress.store((p.percentage_complete() * 1000.0) as u64, Ordering::Relaxed);
+                        let pct = p.percentage_complete();
+                        progress.store((pct * 1000.0) as u64, Ordering::Relaxed);
+                        if pct >= 100.0 {
+                            filters_done.store(true, Ordering::Relaxed);
+                        }
                     }
                 }
             });
@@ -87,10 +93,13 @@ impl Engine {
         let client = client.start();
         let requester = client.requester();
 
-        // Update task: apply each sync update; flag synced after the first one.
+        // Update task: apply each update, but only report `synced` once the filter
+        // scan is complete. The first update can arrive early (before any matching
+        // block is downloaded), which would make Cormorant read an empty history.
         {
             let w = wallet.clone();
             let synced = synced.clone();
+            let filters_done = filters_done.clone();
             tokio::spawn(async move {
                 loop {
                     match update_subscriber.update().await {
@@ -99,7 +108,9 @@ impl Engine {
                                 let mut g = w.lock().await;
                                 let _ = g.apply_update(update);
                             }
-                            synced.store(true, Ordering::Relaxed);
+                            if filters_done.load(Ordering::Relaxed) {
+                                synced.store(true, Ordering::Relaxed);
+                            }
                         }
                         Err(_) => break,
                     }
@@ -172,6 +183,16 @@ impl Engine {
             .await
             .map_err(|e| anyhow!("submit_package: {e:?}"))?;
         Ok(txid)
+    }
+
+    /// Real block header for a hash, from Kyoto's synced header chain.
+    pub async fn get_header(
+        &self,
+        hash: BlockHash,
+    ) -> Option<(u32, bdk_wallet::bitcoin::block::Header)> {
+        let height = self.requester.height_of_hash(hash).await.ok().flatten()?;
+        let indexed = self.requester.get_header(height).await.ok().flatten()?;
+        Some((height, indexed.header))
     }
 }
 
