@@ -183,8 +183,45 @@ Implicación para la app puente: RBF/CPFP **no requieren lógica especial** en e
 backend emulado; basta `sendrawtransaction` y que `listsinceblock`/`gettransaction`
 reflejen correctamente mempool, conflictos y reemplazos.
 
-## Huecos (capturas pendientes antes de cerrar la spec)
+## Verificación contra el código fuente (paso 2 del handoff)
 
-- **Qué campos lee Sparrow de cada respuesta**: el tráfico muestra lo que *devuelve*
-  Core, no qué campos *consume* Cormorant. Confirmar contra el código fuente de
-  Cormorant (paso 2 del handoff) antes de recortar respuestas en la app puente.
+Verificado contra `sparrowwallet/sparrow`, paquete
+`com.sparrowwallet.sparrow.net.cormorant.bitcoind` (`BitcoindClient.java`,
+`BitcoindClientService.java` + DTOs). Todos los DTO usan
+`@JsonIgnoreProperties(ignoreUnknown=true)`: se puede devolver de más, pero **los
+campos que faltan rompen**.
+
+- **Versión mínima: v24 (`240000`).** `BitcoindClient.initialize()` línea 123:
+  `if(networkInfo.version() < 240000) throw ... "Bitcoin Core versions older than v24 are not supported"`.
+- **Detección de reemplazo/conflicto (cierra el hueco del RBF):** `isConflicted()`
+  mira `listTransaction.walletconflicts()` y `mempoolconflicts()` cuando
+  `confirmations==0`. Sparrow NO usa `listsinceblock.removed` para esto; el backend
+  debe poblar `walletconflicts`/`mempoolconflicts` en las txs de `listsinceblock`.
+- **`getwalletinfo` existe y se usa**, aunque no salió en la captura: `PollTask`
+  (línea 770) lo llama **solo durante un rescan activo** para el progreso. Devuelve
+  `WalletInfo.scanning` = `{scanning: bool, duration, progress}`. El puente lo
+  necesita cuando emule un rescan con fecha de nacimiento.
+- **`getrawtransaction(txid, verbose)`**: fallback de `getTransaction()` si
+  `gettransaction` falla.
+- **`getblockheader`** se usa en dos formas (verbose y no verbose); de la verbose
+  (`VerboseBlockHeader`) se consumen: `height, version, merkleroot, time, nonce,
+  bits, previousblockhash` para reconstruir la cabecera. El stub actual del
+  esqueleto devuelve de menos (a completar en C2).
+
+### Campos consumidos por respuesta (los que el puente DEBE devolver)
+- `getnetworkinfo` → `version` (check), `networkactive`.
+- `getblockchaininfo` → `blocks`, `bestblockhash`, `initialblockdownload`, `time`,
+  `verificationprogress`, `pruned`, `pruneheight`.
+- `listsinceblock` → `transactions[]`, `removed[]`, `lastblock`; cada tx:
+  `address`, `parent_descs`, `category`, `confirmations`, `txid`,
+  `walletconflicts`, `mempoolconflicts` (y `amount`/`blockheight`/… deserializados).
+- `listdescriptors` → por descriptor: `desc`, `timestamp` (scan date), `range`.
+- `importdescriptors` → `success`, y `error` si falla.
+- `getmempoolentry` → `vsize`, `ancestorsize`, `fees.base`, `bip125-replaceable`.
+- `getmempoolinfo` → `loaded`, `minrelaytxfee`.
+- `getwalletinfo` → `scanning{scanning,duration,progress}`.
+
+## Huecos restantes
+
+- Ninguno crítico de comportamiento. Pendiente de validación en vivo (S6): que
+  `sparrowserver` conecte contra el esqueleto y, más adelante, contra el motor real.
