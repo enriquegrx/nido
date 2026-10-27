@@ -83,6 +83,49 @@ fn extract_desc(entries: &[Value], internal: bool) -> Option<String> {
         .map(str::to_string)
 }
 
+fn now_unix() -> i64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0)
+}
+
+/// Earliest birthday timestamp across the import entries ("now" -> current time).
+fn birthday_ts(entries: &[Value]) -> Option<i64> {
+    entries
+        .iter()
+        .filter_map(|e| e.get("timestamp"))
+        .filter_map(|v| {
+            if let Some(n) = v.as_i64() {
+                Some(n)
+            } else if v.as_str() == Some("now") {
+                Some(now_unix())
+            } else {
+                None
+            }
+        })
+        .min()
+}
+
+/// Checkpoint to start the recovery scan: CLI override wins (demo/testing), else
+/// derived from the importdescriptors birthday timestamp, else genesis.
+fn compute_checkpoint(state: &AppState, entries: &[Value]) -> HashCheckpoint {
+    if let Some((h, hash)) = &state.birthday {
+        if let Ok(cp) = HashCheckpoint::try_from((*h, hash.as_str())) {
+            return cp;
+        }
+    }
+    if let Some(ts) = birthday_ts(entries) {
+        if let Some((h, hash)) = crate::checkpoints::checkpoint_for(state.network_kind, ts) {
+            if let Ok(cp) = HashCheckpoint::try_from((h, hash)) {
+                tracing::info!("nacimiento ts={ts} -> checkpoint altura {h}");
+                return cp;
+            }
+        }
+    }
+    HashCheckpoint::from_genesis(state.network_kind)
+}
+
 /// Start a new engine from the imported descriptor pair, unless one already runs
 /// for this external descriptor (dedup across repeated imports / multiple wallets).
 async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
@@ -95,16 +138,7 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
         return;
     }
 
-    let cp = match &state.birthday {
-        Some((h, hash)) => match HashCheckpoint::try_from((*h, hash.as_str())) {
-            Ok(cp) => cp,
-            Err(e) => {
-                tracing::error!("checkpoint de nacimiento invalido: {e}; usando genesis");
-                HashCheckpoint::from_genesis(state.network_kind)
-            }
-        },
-        None => HashCheckpoint::from_genesis(state.network_kind),
-    };
+    let cp = compute_checkpoint(state, entries);
 
     match Engine::start(&external, &change, state.network_kind, cp, 1000, &state.peers) {
         Ok(eng) => {

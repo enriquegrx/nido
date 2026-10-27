@@ -5,6 +5,7 @@
 //! connect, create its watch-only wallet and import descriptors. The real engine
 //! (Kyoto + BDK) and the mempool listener come in later layers.
 
+mod checkpoints;
 mod engine;
 mod methods;
 mod rpc;
