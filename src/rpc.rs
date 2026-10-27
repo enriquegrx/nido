@@ -1,0 +1,97 @@
+//! HTTP + JSON-RPC plumbing: Basic auth, path-aware handlers (`/` and
+//! `/wallet/<name>`), and single/batch request dispatch.
+
+use std::sync::Arc;
+
+use axum::{
+    body::Bytes,
+    extract::{Path, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    Json,
+};
+use serde_json::{json, Value};
+
+use crate::methods;
+use crate::state::AppState;
+
+pub async fn handle_root(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    handle(state, None, headers, body)
+}
+
+pub async fn handle_wallet(
+    State(state): State<Arc<AppState>>,
+    Path(wallet): Path<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    handle(state, Some(wallet), headers, body)
+}
+
+fn handle(state: Arc<AppState>, wallet: Option<String>, headers: HeaderMap, body: Bytes) -> Response {
+    if !authorized(&state, &headers) {
+        return (StatusCode::UNAUTHORIZED, "401 Unauthorized").into_response();
+    }
+
+    let parsed: Value = match serde_json::from_slice(&body) {
+        Ok(v) => v,
+        Err(_) => {
+            return Json(json!({
+                "result": Value::Null,
+                "error": {"code": -32700, "message": "Parse error"},
+                "id": Value::Null,
+            }))
+            .into_response()
+        }
+    };
+
+    let response = match parsed {
+        Value::Array(batch) => Value::Array(
+            batch
+                .iter()
+                .map(|req| handle_one(&state, wallet.as_deref(), req))
+                .collect(),
+        ),
+        single => handle_one(&state, wallet.as_deref(), &single),
+    };
+
+    Json(response).into_response()
+}
+
+fn handle_one(state: &AppState, wallet: Option<&str>, req: &Value) -> Value {
+    let id = req.get("id").cloned().unwrap_or(Value::Null);
+    let method = req.get("method").and_then(Value::as_str).unwrap_or_default();
+    let params = req.get("params").cloned().unwrap_or_else(|| json!([]));
+
+    match methods::dispatch(state, wallet, method, &params) {
+        Ok(result) => json!({"result": result, "error": Value::Null, "id": id, "jsonrpc": "2.0"}),
+        Err(e) => json!({
+            "result": Value::Null,
+            "error": {"code": e.code, "message": e.message},
+            "id": id,
+            "jsonrpc": "2.0",
+        }),
+    }
+}
+
+fn authorized(state: &AppState, headers: &HeaderMap) -> bool {
+    use base64::Engine;
+
+    let Some(header) = headers.get("authorization").and_then(|v| v.to_str().ok()) else {
+        return false;
+    };
+    let Some(b64) = header.strip_prefix("Basic ") else {
+        return false;
+    };
+    let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(b64) else {
+        return false;
+    };
+    let Ok(creds) = String::from_utf8(decoded) else {
+        return false;
+    };
+    creds == format!("{}:{}", state.rpc_user, state.rpc_password)
+}
