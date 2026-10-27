@@ -68,13 +68,19 @@ fn handle_one(state: &AppState, wallet: Option<&str>, req: &Value) -> Value {
     let params = req.get("params").cloned().unwrap_or_else(|| json!([]));
 
     match methods::dispatch(state, wallet, method, &params) {
-        Ok(result) => json!({"result": result, "error": Value::Null, "id": id, "jsonrpc": "2.0"}),
-        Err(e) => json!({
-            "result": Value::Null,
-            "error": {"code": e.code, "message": e.message},
-            "id": id,
-            "jsonrpc": "2.0",
-        }),
+        Ok(result) => {
+            tracing::info!(wallet = ?wallet, "{method} -> ok");
+            json!({"result": result, "error": Value::Null, "id": id, "jsonrpc": "2.0"})
+        }
+        Err(e) => {
+            tracing::warn!(wallet = ?wallet, "{method} -> error {} {}", e.code, e.message);
+            json!({
+                "result": Value::Null,
+                "error": {"code": e.code, "message": e.message},
+                "id": id,
+                "jsonrpc": "2.0",
+            })
+        }
     }
 }
 

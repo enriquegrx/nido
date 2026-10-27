@@ -32,6 +32,19 @@ fn param_str<'a>(params: &'a Value, idx: usize) -> &'a str {
     params.get(idx).and_then(Value::as_str).unwrap_or_default()
 }
 
+/// Wallet-scoped methods require the wallet to exist (created/loaded), exactly
+/// like Bitcoin Core: otherwise they return -18. Returning success here (as the
+/// first skeleton did) makes Cormorant believe the wallet already exists and skip
+/// `createwallet`, so the engine never gets the create signal.
+fn require_wallet<'a>(state: &AppState, wallet: Option<&'a str>) -> Result<&'a str, RpcError> {
+    let w = wallet.ok_or_else(RpcError::no_wallet)?;
+    if state.wallet_exists(w) {
+        Ok(w)
+    } else {
+        Err(RpcError::no_wallet())
+    }
+}
+
 pub fn dispatch(
     state: &AppState,
     wallet: Option<&str>,
@@ -61,7 +74,9 @@ pub fn dispatch(
                 "blocks": height,
                 "headers": height,
                 "bestblockhash": hash,
-                "difficulty": 1,
+                "difficulty": 4.656542373906925e-10,
+                "time": 1296688602,
+                "mediantime": 1296688602,
                 "verificationprogress": 1.0,
                 "initialblockdownload": false,
                 "pruned": false,
@@ -71,14 +86,23 @@ pub fn dispatch(
         }
         "uptime" => Ok(json!(state.uptime_secs())),
         "getblockhash" => Ok(json!(state.block_hash(param_u64(params, 0)))),
+        // Verbose header for the regtest genesis block (height 0 only in the
+        // skeleton). Fields per step-2 analysis: height, version, merkleroot,
+        // time, nonce, bits, previousblockhash. Genesis has no previousblockhash.
         "getblockheader" => Ok(json!({
             "hash": param_str(params, 0),
             "confirmations": 1,
             "height": 0,
-            "time": 0,
-            "mediantime": 0,
-            "nTx": 0,
-            "previousblockhash": "0".repeat(64),
+            "version": 1,
+            "versionHex": "00000001",
+            "merkleroot": "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b",
+            "time": 1296688602,
+            "mediantime": 1296688602,
+            "nonce": 2,
+            "bits": "207fffff",
+            "difficulty": 4.656542373906925e-10,
+            "chainwork": "0000000000000000000000000000000000000000000000000000000000000002",
+            "nTx": 1,
         })),
         "getblockstats" => Ok(json!({
             "height": param_u64(params, 0),
@@ -106,11 +130,11 @@ pub fn dispatch(
             Ok(json!({"name": name, "warnings": []}))
         }
         "listdescriptors" => {
-            let w = wallet.ok_or_else(RpcError::no_wallet)?;
+            let w = require_wallet(state, wallet)?;
             Ok(json!({"wallet_name": w, "descriptors": state.descriptors(w)}))
         }
         "importdescriptors" => {
-            let w = wallet.ok_or_else(RpcError::no_wallet)?;
+            let w = require_wallet(state, wallet)?;
             let entries = params.get(0).and_then(Value::as_array).cloned().unwrap_or_default();
             let count = entries.len();
             state.import_descriptors(w, entries);
@@ -119,10 +143,14 @@ pub fn dispatch(
 
         // --- sync / history ---
         "listsinceblock" => {
+            require_wallet(state, wallet)?;
             let (_, hash) = state.tip();
             Ok(json!({"transactions": [], "removed": [], "lastblock": hash}))
         }
-        "gettransaction" => Err(RpcError::new(-5, "Invalid or non-wallet transaction id")),
+        "gettransaction" => {
+            require_wallet(state, wallet)?;
+            Err(RpcError::new(-5, "Invalid or non-wallet transaction id"))
+        }
 
         // --- mempool / fees ---
         "estimatesmartfee" => Ok(json!({
