@@ -7,9 +7,12 @@ edition = "2024"
 anyhow = "1.0.104"
 axum = "0.8.9"
 base64 = "0.23.1"
-bdk_kyoto = "0.18"
+# bdk_kyoto 0.18 publicado fija bip157 0.7; su git main ya usa bip157 0.8
+# (Tor via socks5_proxy, persistencia de tabla de peers). Aún sin release en
+# crates.io, así que lo fijamos a un commit concreto para reproducibilidad.
+bdk_kyoto = { git = "https://github.com/bitcoindevkit/bdk-kyoto", rev = "7abe482c913aba8bf336f96f615eb75608fd587b" }
 bdk_wallet = "3.2"
-bip157 = "0.7.0"
+bip157 = "0.8.0"
 clap = { version = "4.6.7", features = ["derive"] }
 serde = { version = "1.0.229", features = ["derive"] }
 serde_json = "1.0.154"

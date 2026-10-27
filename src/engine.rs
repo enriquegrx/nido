@@ -148,19 +148,32 @@ impl Engine {
 
         let wallet = Arc::new(Mutex::new(wallet));
 
-        // Progress task: track filter %, and mark filters_done at 100%.
+        // Progress task: bip157 0.8 reports granular events instead of a
+        // percentage. Track the header-chain tip (target) and the filter height,
+        // mark filters_done when filters reach the tip, and expose a rough %.
         {
             let progress = progress_milli.clone();
             let filters_done = filters_done.clone();
             let mut info_sub = logging.info_subscriber;
             tokio::spawn(async move {
+                let mut target: u32 = 0;
                 while let Some(info) = info_sub.recv().await {
-                    if let Info::Progress(p) = info {
-                        let pct = p.percentage_complete();
-                        progress.store((pct * 1000.0) as u64, Ordering::Relaxed);
-                        if pct >= 100.0 {
-                            filters_done.store(true, Ordering::Relaxed);
+                    match info {
+                        Info::NewChainHeight(h) => {
+                            if h > target {
+                                target = h;
+                            }
                         }
+                        Info::FilterAdded(h) => {
+                            if target > 0 {
+                                let pct = ((h as f64 / target as f64) * 100.0).min(100.0);
+                                progress.store((pct * 1000.0) as u64, Ordering::Relaxed);
+                                if h >= target {
+                                    filters_done.store(true, Ordering::Relaxed);
+                                }
+                            }
+                        }
+                        _ => {}
                     }
                 }
             });

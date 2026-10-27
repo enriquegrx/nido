@@ -21,7 +21,7 @@ use std::time::Instant;
 
 use anyhow::{anyhow, Result};
 use bdk_kyoto::builder::{Builder, BuilderExt};
-use bdk_kyoto::{HashCheckpoint, Info, Receiver, SyncConfig, UnboundedReceiver, Warning};
+use bdk_kyoto::{HashCheckpoint, Info, Receiver, SyncConfig, Warning};
 use bdk_wallet::bitcoin::Network;
 use bdk_wallet::chain::ChainPosition;
 use bdk_wallet::{KeychainKind, Wallet};
@@ -29,16 +29,16 @@ use tokio::select;
 
 async fn traces(
     mut info_sub: Receiver<Info>,
-    mut warn_sub: UnboundedReceiver<Warning>,
+    mut warn_sub: Receiver<Warning>,
     blocks: Arc<AtomicU64>,
     t0: Instant,
 ) {
     loop {
         select! {
             info = info_sub.recv() => match info {
-                Some(Info::Progress(p)) => tracing::info!(
-                    "[{:.1}s] chain_height={} filtros={:.1}%",
-                    t0.elapsed().as_secs_f64(), p.chain_height(), p.percentage_complete()
+                Some(Info::FilterAdded(h)) => tracing::info!(
+                    "[{:.1}s] filtro añadido hasta altura {}",
+                    t0.elapsed().as_secs_f64(), h
                 ),
                 Some(Info::BlockReceived(_)) => { blocks.fetch_add(1, Ordering::Relaxed); }
                 Some(_) => (),
