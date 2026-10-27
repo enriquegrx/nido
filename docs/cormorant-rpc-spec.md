@@ -1,0 +1,190 @@
+# Especificación RPC de Cormorant (capturada en regtest)
+
+**Fase B del proyecto.** Especificación empírica de las llamadas JSON-RPC que
+Sparrow (Cormorant) hace a Bitcoin Core, derivada de tráfico real capturado el
+2026-10-27 contra Bitcoin Core v31.1.0 en regtest, vía el proxy
+`tools/rpc_capture_proxy.py` (log en `captures/cormorant.jsonl`).
+
+Flujos ejercidos: conexión inicial, creación de wallet, importación de
+descriptores, recepción de un pago, envío de un pago, y reinicio/reconexión.
+**No** ejercidos todavía: recuperación con fecha de nacimiento (rescan
+histórico), RBF/CPFP, multisig, Taproot. Ver "Huecos" al final.
+
+## Hallazgos principales
+
+1. **Todas las llamadas van a una única ruta: `/wallet/cormorant`.** Incluso las
+   de nodo (p. ej. `getnetworkinfo`, `getblockhash`, `estimatesmartfee`,
+   `sendrawtransaction`). El nombre de wallet `cormorant` está fijado. La app
+   puente debe aceptar **todos** los métodos en ese endpoint (Core ignora la
+   parte de wallet en los métodos de nodo).
+2. **El envío normal usa `sendrawtransaction` directo; NO usa
+   `testmempoolaccept`** (pese a que el gist de terceros lo listaba). Tras emitir,
+   sondea con `getmempoolentry` para seguir la tx no confirmada.
+3. **Comisiones:** Cormorant sondea `estimatesmartfee(1)` constantemente (48x). En
+   regtest devuelve `{"errors":["Insufficient data or no feerate found"],
+   "blocks":0}`. Ahí es donde Sparrow cae a mempool.space. => Decisión de la fase
+   C: o implementamos `estimatesmartfee` con datos reales (de Kyoto/bloques
+   recientes) o devolvemos ese error a propósito y dejamos que Sparrow use
+   mempool.space.
+4. **La wallet de Cormorant es watch-only, blank, descriptor** (ver `createwallet`).
+5. **El historial se sigue con `listsinceblock`, no con `listtransactions`.**
+   `listtransactions` no apareció en ningún flujo.
+6. **Importación con `timestamp:"now"`** para wallet nueva (sin rescan histórico).
+   La recuperación con fecha de nacimiento no se probó; es donde esperaríamos ver
+   `rescanblockchain`.
+
+## Secuencia de arranque (orden observado)
+
+```
+loadwallet("cormorant", true)            -> error -18 "Path does not exist"  (si no existe)
+createwallet("cormorant", true, true, "", true, true, true, false)
+listdescriptors(false)                   -> {descriptors: []}  (vacío en wallet nueva)
+importdescriptors([{receive}, {change}]) -> [{success:true}, ...]
+getnetworkinfo / getblockchaininfo       -> comprobación de versión y cadena
+```
+
+Al **reconectar** sobre una wallet existente: `loadwallet` tiene éxito y arranca
+directamente el bucle de sondeo.
+
+## Métodos (18) — referencia para emular
+
+Todos en `POST /wallet/cormorant`, JSON-RPC 1.0/2.0, auth HTTP Basic.
+
+### Nodo / handshake
+| Método | Params (ejemplo) | Para qué | Campos de respuesta relevantes |
+|---|---|---|---|
+| `getnetworkinfo` | `[]` | versión y red | `version` (310100 → exige ≥ v24), `subversion`, `networkactive` |
+| `getblockchaininfo` | `[]` | estado de cadena | `chain`, `blocks`, `headers`, `bestblockhash`, `initialblockdownload` |
+| `uptime` | `[]` | liveness | entero (segundos) |
+| `getblockhash` | `[height]` | altura→hash; detección de reorg | hash (string) |
+| `getblockheader` | `[hash]` | contexto de bloque | `height`, `time`, `previousblockhash`, `confirmations`, `nTx` |
+| `getblockstats` | `[height]` | comisiones por bloque | `feerate_percentiles`, `avgfeerate`, `height`, `blockhash` |
+
+### Wallet / ciclo de vida
+| Método | Params (ejemplo) | Notas |
+|---|---|---|
+| `listwallets` | `[]` | devuelve wallets cargadas (p. ej. `["miner"]`) |
+| `loadwallet` | `["cormorant", true]` | `[name, load_on_startup]`; error -18 si no existe |
+| `createwallet` | `["cormorant", true, true, "", true, true, true, false]` | `[name, disable_private_keys, blank, passphrase, avoid_reuse, descriptors, load_on_startup, external_signer]` → **watch-only, blank, descriptor** |
+| `listdescriptors` | `[false]` | `[private]`; en wallet nueva devuelve `{descriptors: []}` |
+| `importdescriptors` | `[[{desc, active, timestamp:"now", internal, range:1000}, ...]]` | wpkh con `range:1000`; receive (`internal:false`) y change (`internal:true`); `timestamp:"now"` = sin rescan |
+
+### Sincronización / historial
+| Método | Params (ejemplo) | Notas |
+|---|---|---|
+| `listsinceblock` | `[null, 1, true, true, true]` | `[blockhash, target_confirmations, include_watchonly, include_removed, include_change]`; **el caballo de batalla del sync** (50x). Respuesta: `{transactions:[], removed:[], lastblock}` |
+| `gettransaction` | `[txid, true, false]` | `[txid, include_watchonly, verbose]`; lee `amount`, `confirmations`, `blockhash`, `blockheight`, `details[].address`, `details[].parent_descs` |
+
+### Mempool / comisiones
+| Método | Params (ejemplo) | Notas |
+|---|---|---|
+| `estimatesmartfee` | `[1]` | `[conf_target]`; sondeado 48x; en regtest → `{errors:[...], blocks:0}` |
+| `getmempoolinfo` | `[]` | `mempoolminfee`, `minrelaytxfee`, `incrementalrelayfee`, `fullrbf` |
+| `getrawmempool` | `[]` | lista de txids en mempool |
+| `getmempoolentry` | `[txid]` | tras emitir; `vsize`, `fees.base`, `bip125-replaceable`, `unbroadcast` |
+
+### Emisión
+| Método | Params (ejemplo) | Notas |
+|---|---|---|
+| `sendrawtransaction` | `[hex]` | devuelve txid; **sin `testmempoolaccept` previo** en el camino normal |
+
+## Frecuencia observada (193 llamadas)
+
+`listsinceblock` 50 · `getblockhash` 49 · `estimatesmartfee` 48 · `getblockheader` 6 ·
+`getblockstats` 6 · `getrawmempool` 7 · `getnetworkinfo` 3 · `getblockchaininfo` 3 ·
+`listwallets` 3 · `listdescriptors` 4 · `getmempoolinfo` 3 · `uptime` 3 ·
+`gettransaction` 3 · `createwallet` 1 · `loadwallet` 1 · `importdescriptors` 1 ·
+`sendrawtransaction` 1 · `getmempoolentry` 1
+
+El grueso del tráfico es el bucle de sondeo (`listsinceblock` + `getblockhash` +
+`estimatesmartfee`), que marca el presupuesto de rendimiento de la app puente.
+
+## Recuperación con fecha de nacimiento (capturado)
+
+Flujo: importar en Sparrow un descriptor con historial previo y fijarle una
+**fecha de nacimiento** (Settings → Birth Date). Observado con nacimiento
+2026-10-01 sobre 5 pagos previos en alturas 104-144.
+
+- **El nacimiento viaja como `timestamp` (unix) dentro de `importdescriptors`**,
+  NO como `rescanblockchain`. Observado: `2026-10-01` → `timestamp: 1790805600`.
+  Core dispara el rescan implícito desde ese timestamp. **`rescanblockchain` no
+  aparece** (el handoff lo daba por esperado). Verificado: con ese import, Core
+  recuperó los 0,75 BTC repartidos en las 5 direcciones.
+- **Transformación del descriptor al importar**. A partir del descriptor Sparrow
+  `wpkh([6e94416d/84h/1h/0h]tpub…/<0;1>/*)#...`, Cormorant envía tres entradas:
+  - **elimina el origen de clave** `[6e94416d/84h/1h/0h]`;
+  - **parte el multipath `<0;1>`** en dos descriptores de rama única, cada uno con
+    su propio checksum: `wpkh(tpub…/0/*)` (externo, `active:true`,
+    `internal:false`) y `wpkh(tpub…/1/*)` (cambio, `internal:true`, `active:false`);
+  - añade un `addr(<dirección>)` legacy, inactivo, `internal:true`;
+  - `range: 1000` en los de rama.
+- Implicación para la app puente: la fecha de nacimiento es **el límite inferior
+  del escaneo de filtros**. El puente debe mapear ese `timestamp` a una altura de
+  inicio y escanear filtros desde ahí (Core lo hace internamente).
+
+> **Gotcha de ciclo de vida (observado al desincronizar a propósito):** en una
+> **reconexión** Cormorant solo hace `loadwallet`; **no vuelve a `createwallet`**.
+> `createwallet` solo ocurre en el alta inicial de la wallet en Sparrow. Si el
+> backend pierde la wallet a media sesión, Cormorant falla con -18
+> ("Requested wallet does not exist or is not loaded") y no se autorrepara hasta
+> que la wallet se recrea. La app puente **debe persistir** el estado de
+> wallet/descriptores entre reinicios.
+
+## Gestión de varias wallets y multisig (capturado)
+
+- **Una única wallet de Core (`cormorant`) agrupa TODAS las wallets de Sparrow.**
+  Confirmado: la wallet `cormorant` contiene a la vez los descriptores de dos
+  wallets single-sig distintas, los de la multisig y varios `addr(...)`. Cormorant
+  NO crea una wallet de Core por cada wallet de Sparrow: hace `importdescriptors`
+  de todas en la misma watch-only.
+- **Enrutado por descriptor**: como todo está agrupado, Sparrow distingue a qué
+  wallet pertenece cada tx por `details[].parent_descs` de `gettransaction`.
+- **Wallet activa**: al cambiar de wallet en Sparrow, el import marca el descriptor
+  externo de la nueva como `active:true`; los demás quedan `active:false` pero
+  permanecen importados. El estado del backend crece de forma **acumulativa** con
+  cada wallet que se abre.
+- **Multisig (2-de-2 P2WSH sortedmulti)**: a partir de
+  `wsh(sortedmulti(2,[orig1]tpubA/<0;1>/*,[orig2]tpubB/<0;1>/*))#...`, Cormorant
+  importa dos entradas (externa `active:true internal:false`, cambio
+  `internal:true active:false`), **quita los orígenes de clave**, **parte el
+  multipath** y mantiene `sortedmulti` (orden de claves irrelevante, BIP67).
+  `range:1000`, `timestamp:"now"` en wallet nueva.
+- **Regla general de normalización (verificada con wpkh, wsh-sortedmulti y tr):**
+  sea cual sea el tipo de script, Cormorant importa siempre dos entradas
+  `<policy>(tpub/0/*)` (externa `active:true`) y `<policy>(tpub/1/*)` (cambio
+  `active:false`), **elimina el origen de clave**, **parte el multipath `<0;1>`**,
+  `range:1000` y `timestamp` = `"now"` o el nacimiento. Taproot (`tr`) no es
+  excepción.
+
+Implicación para la app puente: el "wallet" emulado es un **pool único de
+descriptores**; debe casar cada tx con su descriptor y devolver `parent_descs`
+para que Sparrow enrute cada tx a su wallet.
+
+## RBF y CPFP (capturado)
+
+Ambos se emiten al backend como **`sendrawtransaction` normal** — Sparrow construye
+la tx (hija o reemplazo) localmente; no hay RPC especial (`bumpfee`, PSBT, etc.).
+El backend solo ve otra `sendrawtransaction`.
+
+- **CPFP** (sobre un entrante sin confirmar): `sendrawtransaction` de una hija que
+  gasta el UTXO no confirmado (`ancestorcount=2` en `getmempoolentry`).
+- **RBF** (sobre una saliente propia): `sendrawtransaction` del reemplazo con más
+  comisión; Core expulsa la original por política de mempool (desaparece del
+  mempool; `getrawtransaction` sobre ella da -5).
+- La tx reemplazada **no apareció en `listsinceblock.removed`** en esta captura;
+  Sparrow reconcilia el reemplazo por otra vía (probablemente `walletconflicts` /
+  `replaced_by_txid` en `gettransaction`). A verificar si se quiere emular con
+  fidelidad.
+- Límite observado (lado Sparrow, no backend): **no deja hacer RBF a una tx de
+  CPFP** ni a una sin cambio de donde subir la comisión; falla en la construcción
+  con "Error creating RBF transaction" sin tocar el backend.
+
+Implicación para la app puente: RBF/CPFP **no requieren lógica especial** en el
+backend emulado; basta `sendrawtransaction` y que `listsinceblock`/`gettransaction`
+reflejen correctamente mempool, conflictos y reemplazos.
+
+## Huecos (capturas pendientes antes de cerrar la spec)
+
+- **Qué campos lee Sparrow de cada respuesta**: el tráfico muestra lo que *devuelve*
+  Core, no qué campos *consume* Cormorant. Confirmar contra el código fuente de
+  Cormorant (paso 2 del handoff) antes de recortar respuestas en la app puente.

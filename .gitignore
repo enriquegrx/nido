@@ -4,10 +4,8 @@
 *.swp
 .DS_Store
 
-# Capturas de tráfico RPC (fase B)
-captures/
+# Capturas de tráfico RPC: los .jsonl se versionan como evidencia (regtest, datos públicos)
 *.pcap
-*.jsonl
 
 # Binarios y datos de nodo (no versionar)
 bin/
