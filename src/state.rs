@@ -1,33 +1,63 @@
-//! In-memory server state for the skeleton: configured auth, reported network and
-//! the pooled watch-only wallets (name -> imported descriptors), mirroring how
-//! Cormorant pools every Sparrow wallet into one Core wallet named "cormorant".
+//! Server state: configured auth/network, the pooled watch-only wallets' imported
+//! descriptors (for listdescriptors + lifecycle), and the live Kyoto+BDK engine
+//! (phase C2.2) that actually syncs over P2P and backs the read RPCs.
 
 use std::collections::HashMap;
+use std::net::IpAddr;
+use std::sync::Arc;
 use std::sync::Mutex;
 use std::time::Instant;
 
+use bdk_wallet::bitcoin::Network;
 use serde_json::Value;
+use tokio::sync::RwLock;
+
+use crate::engine::Engine;
 
 /// Regtest genesis block hash (height 0), as returned by `getblockhash 0`.
 const REGTEST_GENESIS: &str = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206";
 
 pub struct AppState {
     pub network: String,
+    pub network_kind: Network,
     pub rpc_user: String,
     pub rpc_password: String,
+    /// Trusted filter-serving peers for Kyoto (signet discovery is sparse).
+    pub peers: Vec<IpAddr>,
+    /// Optional birthday checkpoint (height, blockhash) to bound the recovery scan.
+    pub birthday: Option<(u32, String)>,
     start: Instant,
-    /// wallet name -> list of imported descriptor objects.
+    /// wallet name -> imported descriptor objects (for listdescriptors + lifecycle).
     wallets: Mutex<HashMap<String, Vec<Value>>>,
+    /// The live sync engine, created on importdescriptors.
+    pub engine: RwLock<Option<Arc<Engine>>>,
 }
 
 impl AppState {
-    pub fn new(network: &str, user: &str, pass: &str) -> Self {
+    pub fn new(
+        network: &str,
+        user: &str,
+        pass: &str,
+        peers: Vec<IpAddr>,
+        birthday: Option<(u32, String)>,
+    ) -> Self {
+        let network_kind = match network {
+            "mainnet" | "bitcoin" => Network::Bitcoin,
+            "testnet" | "testnet3" => Network::Testnet,
+            "testnet4" => Network::Testnet4,
+            "signet" => Network::Signet,
+            _ => Network::Regtest,
+        };
         Self {
             network: network.to_string(),
+            network_kind,
             rpc_user: user.to_string(),
             rpc_password: pass.to_string(),
+            peers,
+            birthday,
             start: Instant::now(),
             wallets: Mutex::new(HashMap::new()),
+            engine: RwLock::new(None),
         }
     }
 
@@ -35,13 +65,12 @@ impl AppState {
         self.start.elapsed().as_secs()
     }
 
-    /// Chain tip (height, hash). Skeleton has no chain yet, so it reports genesis.
-    pub fn tip(&self) -> (u64, String) {
+    /// Fallback chain tip when no engine is running (skeleton behaviour).
+    pub fn stub_tip(&self) -> (u64, String) {
         (0, REGTEST_GENESIS.to_string())
     }
 
-    /// Placeholder height -> hash mapping (deterministic, not a real chain).
-    pub fn block_hash(&self, height: u64) -> String {
+    pub fn stub_block_hash(&self, height: u64) -> String {
         if height == 0 {
             REGTEST_GENESIS.to_string()
         } else {
@@ -65,7 +94,6 @@ impl AppState {
         self.wallets.lock().unwrap().get(name).cloned().unwrap_or_default()
     }
 
-    /// Append descriptors to the wallet's pool (creating the wallet if needed).
     pub fn import_descriptors(&self, name: &str, descs: Vec<Value>) {
         self.wallets
             .lock()
@@ -76,8 +104,7 @@ impl AppState {
     }
 }
 
-/// Deterministic placeholder txid for the skeleton's `sendrawtransaction`.
-/// NOT a real transaction hash — replaced once the engine broadcasts for real.
+/// Deterministic placeholder txid for the skeleton's `sendrawtransaction` fallback.
 pub fn fake_txid(raw_hex: &str) -> String {
     use std::hash::{Hash, Hasher};
     let mut h = std::collections::hash_map::DefaultHasher::new();

@@ -1,12 +1,18 @@
 //! Dispatch for the emulated Bitcoin Core RPC methods.
 //!
-//! These are skeleton stubs: response shapes mirror what Cormorant received in the
-//! captured traffic (`docs/cormorant-rpc-spec.md`) so Sparrow can complete its
-//! handshake and wallet setup. They return empty/placeholder data until the
-//! Kyoto + BDK engine is wired in.
+//! When the Kyoto+BDK engine is running (started on importdescriptors), the read
+//! methods are served from the synced wallet state. Before that, skeleton
+//! behaviour applies. Response shapes and consumed fields follow
+//! docs/cormorant-rpc-spec.md (verified against Cormorant's source, paso 2).
 
+use std::str::FromStr;
+use std::sync::Arc;
+
+use bdk_kyoto::HashCheckpoint;
+use bdk_wallet::bitcoin::{consensus, Transaction, Txid};
 use serde_json::{json, Value};
 
+use crate::engine::{Engine, TxInfo};
 use crate::state::{fake_txid, AppState};
 
 pub struct RpcError {
@@ -32,10 +38,6 @@ fn param_str<'a>(params: &'a Value, idx: usize) -> &'a str {
     params.get(idx).and_then(Value::as_str).unwrap_or_default()
 }
 
-/// Wallet-scoped methods require the wallet to exist (created/loaded), exactly
-/// like Bitcoin Core: otherwise they return -18. Returning success here (as the
-/// first skeleton did) makes Cormorant believe the wallet already exists and skip
-/// `createwallet`, so the engine never gets the create signal.
 fn require_wallet<'a>(state: &AppState, wallet: Option<&'a str>) -> Result<&'a str, RpcError> {
     let w = wallet.ok_or_else(RpcError::no_wallet)?;
     if state.wallet_exists(w) {
@@ -45,7 +47,72 @@ fn require_wallet<'a>(state: &AppState, wallet: Option<&'a str>) -> Result<&'a s
     }
 }
 
-pub fn dispatch(
+async fn engine(state: &AppState) -> Option<Arc<Engine>> {
+    state.engine.read().await.clone()
+}
+
+/// listsinceblock / gettransaction tx entry.
+fn tx_json(t: &TxInfo) -> Value {
+    json!({
+        "address": t.address,
+        "parent_descs": t.parent_descs,
+        "category": t.category,
+        "amount": t.amount_btc,
+        "vout": 0,
+        "confirmations": t.confirmations,
+        "txid": t.txid.to_string(),
+        "blockhash": t.blockhash.map(|h| h.to_string()),
+        "blockheight": t.height,
+        "walletconflicts": [],
+        "mempoolconflicts": [],
+    })
+}
+
+/// Find the ranged (`/*`) descriptor for the external or change keychain.
+fn extract_desc(entries: &[Value], internal: bool) -> Option<String> {
+    entries
+        .iter()
+        .find(|e| {
+            let is_int = e.get("internal").and_then(Value::as_bool).unwrap_or(false);
+            let desc = e.get("desc").and_then(Value::as_str).unwrap_or("");
+            is_int == internal && desc.contains("/*") && !desc.starts_with("addr(")
+        })
+        .and_then(|e| e.get("desc").and_then(Value::as_str))
+        .map(str::to_string)
+}
+
+/// Start the engine from the imported descriptors, if not already running.
+async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
+    if state.engine.read().await.is_some() {
+        return;
+    }
+    let (Some(external), Some(change)) = (extract_desc(entries, false), extract_desc(entries, true))
+    else {
+        tracing::warn!("importdescriptors sin descriptores externo+cambio rangeados; motor no arrancado");
+        return;
+    };
+
+    let cp = match &state.birthday {
+        Some((h, hash)) => match HashCheckpoint::try_from((*h, hash.as_str())) {
+            Ok(cp) => cp,
+            Err(e) => {
+                tracing::error!("checkpoint de nacimiento invalido: {e}; usando genesis");
+                HashCheckpoint::from_genesis(state.network_kind)
+            }
+        },
+        None => HashCheckpoint::from_genesis(state.network_kind),
+    };
+
+    match Engine::start(&external, &change, state.network_kind, cp, 1000, &state.peers) {
+        Ok(eng) => {
+            tracing::info!("motor Kyoto arrancado (external={external})");
+            *state.engine.write().await = Some(Arc::new(eng));
+        }
+        Err(e) => tracing::error!("no se pudo arrancar el motor: {e}"),
+    }
+}
+
+pub async fn dispatch(
     state: &AppState,
     wallet: Option<&str>,
     method: &str,
@@ -59,36 +126,63 @@ pub fn dispatch(
             "protocolversion": 70016,
             "localrelay": true,
             "networkactive": true,
-            "connections": 0,
+            "connections": 1,
             "connections_in": 0,
-            "connections_out": 0,
+            "connections_out": 1,
             "networks": [],
             "relayfee": 0.00001000,
             "incrementalfee": 0.00001000,
             "warnings": [],
         })),
         "getblockchaininfo" => {
-            let (height, hash) = state.tip();
-            Ok(json!({
-                "chain": state.network,
-                "blocks": height,
-                "headers": height,
-                "bestblockhash": hash,
-                "difficulty": 4.656542373906925e-10,
-                "time": 1296688602,
-                "mediantime": 1296688602,
-                "verificationprogress": 1.0,
-                "initialblockdownload": false,
-                "pruned": false,
-                "size_on_disk": 0,
-                "warnings": [],
-            }))
+            if let Some(eng) = engine(state).await {
+                let (h, hash) = eng.tip().await;
+                let synced = eng.is_synced();
+                Ok(json!({
+                    "chain": state.network,
+                    "blocks": h,
+                    "headers": h,
+                    "bestblockhash": hash.to_string(),
+                    "difficulty": 1,
+                    "time": 1296688602,
+                    "mediantime": 1296688602,
+                    "verificationprogress": if synced { 1.0 } else { eng.progress() / 100.0 },
+                    "initialblockdownload": !synced,
+                    "pruned": false,
+                    "size_on_disk": 0,
+                    "warnings": [],
+                }))
+            } else {
+                let (h, hash) = state.stub_tip();
+                Ok(json!({
+                    "chain": state.network, "blocks": h, "headers": h, "bestblockhash": hash,
+                    "difficulty": 4.656542373906925e-10, "time": 1296688602, "mediantime": 1296688602,
+                    "verificationprogress": 1.0, "initialblockdownload": false, "pruned": false,
+                    "size_on_disk": 0, "warnings": [],
+                }))
+            }
+        }
+        "getwalletinfo" => {
+            let w = require_wallet(state, wallet)?;
+            let scanning = match engine(state).await {
+                Some(eng) if !eng.is_synced() => json!({
+                    "duration": eng.elapsed_secs(),
+                    "progress": eng.progress() / 100.0,
+                }),
+                _ => json!(false),
+            };
+            Ok(json!({"walletname": w, "scanning": scanning}))
         }
         "uptime" => Ok(json!(state.uptime_secs())),
-        "getblockhash" => Ok(json!(state.block_hash(param_u64(params, 0)))),
-        // Verbose header for the regtest genesis block (height 0 only in the
-        // skeleton). Fields per step-2 analysis: height, version, merkleroot,
-        // time, nonce, bits, previousblockhash. Genesis has no previousblockhash.
+        "getblockhash" => {
+            let height = param_u64(params, 0);
+            if let Some(eng) = engine(state).await {
+                if let Some(h) = eng.block_hash(height as u32).await {
+                    return Ok(json!(h.to_string()));
+                }
+            }
+            Ok(json!(state.stub_block_hash(height)))
+        }
         "getblockheader" => Ok(json!({
             "hash": param_str(params, 0),
             "confirmations": 1,
@@ -106,7 +200,7 @@ pub fn dispatch(
         })),
         "getblockstats" => Ok(json!({
             "height": param_u64(params, 0),
-            "blockhash": state.block_hash(param_u64(params, 0)),
+            "blockhash": state.stub_block_hash(param_u64(params, 0)),
             "avgfeerate": 0,
             "feerate_percentiles": [0, 0, 0, 0, 0],
         })),
@@ -137,43 +231,72 @@ pub fn dispatch(
             let w = require_wallet(state, wallet)?;
             let entries = params.get(0).and_then(Value::as_array).cloned().unwrap_or_default();
             let count = entries.len();
-            state.import_descriptors(w, entries);
+            state.import_descriptors(w, entries.clone());
+            maybe_start_engine(state, &entries).await;
             Ok(Value::Array((0..count).map(|_| json!({"success": true})).collect()))
         }
 
         // --- sync / history ---
         "listsinceblock" => {
             require_wallet(state, wallet)?;
-            let (_, hash) = state.tip();
-            Ok(json!({"transactions": [], "removed": [], "lastblock": hash}))
+            if let Some(eng) = engine(state).await {
+                let (_, tip_hash) = eng.tip().await;
+                let txs: Vec<Value> = eng.transactions().await.iter().map(tx_json).collect();
+                Ok(json!({"transactions": txs, "removed": [], "lastblock": tip_hash.to_string()}))
+            } else {
+                let (_, hash) = state.stub_tip();
+                Ok(json!({"transactions": [], "removed": [], "lastblock": hash}))
+            }
         }
         "gettransaction" => {
             require_wallet(state, wallet)?;
+            let txid = Txid::from_str(param_str(params, 0))
+                .map_err(|_| RpcError::new(-5, "Invalid or non-wallet transaction id"))?;
+            if let Some(eng) = engine(state).await {
+                if let Some(info) = eng.transaction(txid).await {
+                    let mut v = tx_json(&info);
+                    v["details"] = json!([{
+                        "address": info.address,
+                        "parent_descs": info.parent_descs,
+                        "category": info.category,
+                        "amount": info.amount_btc,
+                        "vout": 0,
+                    }]);
+                    v["hex"] = json!(info.hex);
+                    return Ok(v);
+                }
+            }
             Err(RpcError::new(-5, "Invalid or non-wallet transaction id"))
         }
 
-        // --- mempool / fees ---
+        // --- mempool / fees (mempool is C3; empty for now) ---
         "estimatesmartfee" => Ok(json!({
             "errors": ["Insufficient data or no feerate found"],
             "blocks": 0,
         })),
         "getmempoolinfo" => Ok(json!({
-            "loaded": true,
-            "size": 0,
-            "bytes": 0,
-            "usage": 0,
-            "maxmempool": 300000000,
-            "mempoolminfee": 0.00001000,
-            "minrelaytxfee": 0.00001000,
-            "incrementalrelayfee": 0.00001000,
-            "unbroadcastcount": 0,
-            "fullrbf": true,
+            "loaded": true, "size": 0, "bytes": 0, "usage": 0, "maxmempool": 300000000,
+            "mempoolminfee": 0.00001000, "minrelaytxfee": 0.00001000,
+            "incrementalrelayfee": 0.00001000, "unbroadcastcount": 0, "fullrbf": true,
         })),
         "getrawmempool" => Ok(json!([])),
         "getmempoolentry" => Err(RpcError::new(-5, "Transaction not in mempool")),
 
         // --- broadcast ---
-        "sendrawtransaction" => Ok(json!(fake_txid(param_str(params, 0)))),
+        "sendrawtransaction" => {
+            let hex = param_str(params, 0);
+            if let Some(eng) = engine(state).await {
+                let tx: Transaction = consensus::encode::deserialize_hex(hex)
+                    .map_err(|e| RpcError::new(-22, format!("TX decode failed: {e}")))?;
+                let txid = eng
+                    .broadcast(tx)
+                    .await
+                    .map_err(|e| RpcError::new(-25, format!("broadcast failed: {e}")))?;
+                Ok(json!(txid.to_string()))
+            } else {
+                Ok(json!(fake_txid(hex)))
+            }
+        }
 
         other => Err(RpcError::new(-32601, format!("Method not found: {other}"))),
     }

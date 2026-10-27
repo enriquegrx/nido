@@ -20,7 +20,7 @@ pub async fn handle_root(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    handle(state, None, headers, body)
+    handle(state, None, headers, body).await
 }
 
 pub async fn handle_wallet(
@@ -29,10 +29,10 @@ pub async fn handle_wallet(
     headers: HeaderMap,
     body: Bytes,
 ) -> Response {
-    handle(state, Some(wallet), headers, body)
+    handle(state, Some(wallet), headers, body).await
 }
 
-fn handle(state: Arc<AppState>, wallet: Option<String>, headers: HeaderMap, body: Bytes) -> Response {
+async fn handle(state: Arc<AppState>, wallet: Option<String>, headers: HeaderMap, body: Bytes) -> Response {
     if !authorized(&state, &headers) {
         return (StatusCode::UNAUTHORIZED, "401 Unauthorized").into_response();
     }
@@ -50,24 +50,25 @@ fn handle(state: Arc<AppState>, wallet: Option<String>, headers: HeaderMap, body
     };
 
     let response = match parsed {
-        Value::Array(batch) => Value::Array(
-            batch
-                .iter()
-                .map(|req| handle_one(&state, wallet.as_deref(), req))
-                .collect(),
-        ),
-        single => handle_one(&state, wallet.as_deref(), &single),
+        Value::Array(batch) => {
+            let mut out = Vec::with_capacity(batch.len());
+            for req in &batch {
+                out.push(handle_one(&state, wallet.as_deref(), req).await);
+            }
+            Value::Array(out)
+        }
+        single => handle_one(&state, wallet.as_deref(), &single).await,
     };
 
     Json(response).into_response()
 }
 
-fn handle_one(state: &AppState, wallet: Option<&str>, req: &Value) -> Value {
+async fn handle_one(state: &AppState, wallet: Option<&str>, req: &Value) -> Value {
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req.get("method").and_then(Value::as_str).unwrap_or_default();
     let params = req.get("params").cloned().unwrap_or_else(|| json!([]));
 
-    match methods::dispatch(state, wallet, method, &params) {
+    match methods::dispatch(state, wallet, method, &params).await {
         Ok(result) => {
             tracing::info!(wallet = ?wallet, "{method} -> ok");
             json!({"result": result, "error": Value::Null, "id": id, "jsonrpc": "2.0"})
@@ -75,9 +76,6 @@ fn handle_one(state: &AppState, wallet: Option<&str>, req: &Value) -> Value {
         Err(e) => {
             tracing::warn!(wallet = ?wallet, "{method} -> error {} {}", e.code, e.message);
             // Bitcoin Core OMITS "result" on errors (keys: error, id, jsonrpc).
-            // Including "result": null makes Cormorant's JSON-RPC client read the
-            // response as a successful null result and ignore the error, so it
-            // never throws (createWallet never fires) and nulls crash downstream.
             json!({
                 "error": {"code": e.code, "message": e.message},
                 "id": id,

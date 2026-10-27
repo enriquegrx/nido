@@ -5,10 +5,12 @@
 //! connect, create its watch-only wallet and import descriptors. The real engine
 //! (Kyoto + BDK) and the mempool listener come in later layers.
 
+mod engine;
 mod methods;
 mod rpc;
 mod state;
 
+use std::net::IpAddr;
 use std::sync::Arc;
 
 use axum::{routing::post, Router};
@@ -30,6 +32,15 @@ struct Args {
     /// Bitcoin network reported to the client (mainnet | regtest | signet | testnet)
     #[arg(long, default_value = "regtest")]
     network: String,
+    /// Comma-separated trusted filter-serving peer IPs for Kyoto (signet).
+    #[arg(long, default_value = "")]
+    peers: String,
+    /// Birthday checkpoint height to bound the recovery scan (with --birthday-hash).
+    #[arg(long)]
+    birthday_height: Option<u32>,
+    /// Birthday checkpoint block hash (with --birthday-height).
+    #[arg(long)]
+    birthday_hash: Option<String>,
 }
 
 #[tokio::main]
@@ -37,7 +48,22 @@ async fn main() {
     tracing_subscriber::fmt().with_target(false).init();
     let args = Args::parse();
 
-    let state = Arc::new(AppState::new(&args.network, &args.rpc_user, &args.rpc_password));
+    let peers: Vec<IpAddr> = args
+        .peers
+        .split(',')
+        .filter_map(|s| s.trim().parse().ok())
+        .collect();
+    let birthday = match (args.birthday_height, args.birthday_hash.clone()) {
+        (Some(h), Some(hash)) => Some((h, hash)),
+        _ => None,
+    };
+    let state = Arc::new(AppState::new(
+        &args.network,
+        &args.rpc_user,
+        &args.rpc_password,
+        peers,
+        birthday,
+    ));
 
     let app = Router::new()
         .route("/", post(rpc::handle_root))
