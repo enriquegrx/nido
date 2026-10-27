@@ -8,15 +8,19 @@
 use std::net::IpAddr;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
 use bdk_kyoto::builder::{Builder, BuilderExt};
 use bdk_kyoto::{HashCheckpoint, Info, Requester, SyncConfig};
-use bdk_wallet::bitcoin::{consensus, Address, BlockHash, Network, Transaction, Txid};
+use bdk_wallet::bitcoin::{consensus, Address, BlockHash, Network, ScriptBuf, Transaction, Txid};
 use bdk_wallet::chain::ChainPosition;
-use bdk_wallet::Wallet;
+use bdk_wallet::{KeychainKind, Wallet};
+use bip157::GossipMonitorRequestBuilder;
 use tokio::sync::Mutex;
+
+/// Addresses per keychain whose scripts we watch for unconfirmed (mempool) payments.
+const GOSSIP_LOOKAHEAD: usize = 100;
 
 /// One transaction as Cormorant's `listsinceblock`/`gettransaction` need it.
 pub struct TxInfo {
@@ -29,6 +33,14 @@ pub struct TxInfo {
     pub address: Option<String>,
     pub parent_descs: Vec<String>,
     pub hex: String,
+}
+
+/// A mempool entry as Cormorant's `getmempoolentry` needs it (fields it consumes).
+pub struct MempoolEntry {
+    pub vsize: u64,
+    pub weight: u64,
+    pub fee_sat: u64,
+    pub rbf: bool,
 }
 
 pub struct Engine {
@@ -71,6 +83,19 @@ impl Engine {
         let filters_done = Arc::new(AtomicBool::new(false));
         let update_applied = Arc::new(AtomicBool::new(false));
         let progress_milli = Arc::new(AtomicU64::new(0));
+
+        // Scripts to watch for unconfirmed (mempool) payments via gossip (C3):
+        // the first GOSSIP_LOOKAHEAD addresses of each keychain.
+        let mut gossip_spks: Vec<ScriptBuf> = Vec::new();
+        for kc in [KeychainKind::External, KeychainKind::Internal] {
+            gossip_spks.extend(
+                wallet
+                    .unbounded_spk_iter(kc)
+                    .take(GOSSIP_LOOKAHEAD)
+                    .map(|(_, spk)| spk),
+            );
+        }
+
         let wallet = Arc::new(Mutex::new(wallet));
 
         // Progress task: track filter %, and mark filters_done at 100%.
@@ -93,6 +118,29 @@ impl Engine {
 
         let client = client.start();
         let requester = client.requester();
+
+        // Mempool listener (C3): subscribe to transaction gossip and insert any
+        // unconfirmed tx paying our scripts, so Cormorant sees it before a block.
+        // `apply_unconfirmed_txs` filters out irrelevant txs, so stray gossip is safe.
+        {
+            let w = wallet.clone();
+            let req = requester.clone();
+            let gossip_req =
+                GossipMonitorRequestBuilder::from_expected_output_scripts(gossip_spks).build();
+            tokio::spawn(async move {
+                match req.subscribe_to_gossip(gossip_req).await {
+                    Ok(Some(mut rx)) => {
+                        while let Some(tx) = rx.recv().await {
+                            let seen = now_unix();
+                            let mut g = w.lock().await;
+                            g.apply_unconfirmed_txs(vec![(tx, seen)]);
+                        }
+                    }
+                    // None: gossip already has a subscriber. Err: peers won't gossip.
+                    _ => {}
+                }
+            });
+        }
 
         // Update task: apply each update and record that at least one landed.
         {
@@ -180,6 +228,45 @@ impl Engine {
             .map(|wtx| tx_to_info(&w, wtx.tx_node.tx.as_ref(), &wtx.chain_position, tip))
     }
 
+    /// Txids of transactions not yet confirmed (our mempool view), for getrawmempool.
+    pub async fn unconfirmed_txids(&self) -> Vec<Txid> {
+        let w = self.wallet.lock().await;
+        w.transactions()
+            .filter(|wtx| !matches!(&wtx.chain_position, ChainPosition::Confirmed { .. }))
+            .map(|wtx| wtx.tx_node.txid)
+            .collect()
+    }
+
+    /// Record a transaction as unconfirmed if it is relevant to this wallet.
+    /// Irrelevant txs are filtered out by BDK, so calling on every engine is safe.
+    pub async fn track_unconfirmed(&self, tx: Transaction) {
+        let mut g = self.wallet.lock().await;
+        g.apply_unconfirmed_txs(vec![(tx, now_unix())]);
+    }
+
+    /// Mempool entry for `txid` if it is in this wallet and unconfirmed, else None.
+    pub async fn mempool_entry(&self, txid: Txid) -> Option<MempoolEntry> {
+        let w = self.wallet.lock().await;
+        let wtx = w.get_tx(txid)?;
+        if matches!(&wtx.chain_position, ChainPosition::Confirmed { .. }) {
+            return None;
+        }
+        let tx = wtx.tx_node.tx.as_ref();
+        // Fee is known only when the inputs are ours (our own send); 0 otherwise.
+        let fee_sat = w.calculate_fee(tx).map(|a| a.to_sat()).unwrap_or(0);
+        // RBF-signaling if any input sequence is below 0xfffffffe (BIP125).
+        let rbf = tx
+            .input
+            .iter()
+            .any(|i| i.sequence.to_consensus_u32() < 0xffff_fffe);
+        Some(MempoolEntry {
+            vsize: tx.vsize() as u64,
+            weight: tx.weight().to_wu(),
+            fee_sat,
+            rbf,
+        })
+    }
+
     pub async fn broadcast(&self, tx: Transaction) -> Result<Txid> {
         let txid = tx.compute_txid();
         self.requester
@@ -250,6 +337,14 @@ fn tx_to_info(
         parent_descs,
         hex: consensus::encode::serialize_hex(tx),
     }
+}
+
+/// Current UNIX time in seconds, used as `last_seen` when inserting mempool txs.
+fn now_unix() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 /// Minimal trait so tx_to_info works over BDK's anchor type without naming it.

@@ -719,6 +719,7 @@ dependencies = [
  "base64 0.23.1",
  "bdk_kyoto",
  "bdk_wallet",
+ "bip157",
  "clap",
  "serde",
  "serde_json",

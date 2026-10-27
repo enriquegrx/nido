@@ -40,6 +40,17 @@ fn param_str<'a>(params: &'a Value, idx: usize) -> &'a str {
     params.get(idx).and_then(Value::as_str).unwrap_or_default()
 }
 
+fn sats_to_btc(sats: u64) -> f64 {
+    sats as f64 / 100_000_000.0
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
 fn require_wallet<'a>(state: &AppState, wallet: Option<&'a str>) -> Result<&'a str, RpcError> {
     let w = wallet.ok_or_else(RpcError::no_wallet)?;
     if state.wallet_exists(w) {
@@ -372,29 +383,87 @@ pub async fn dispatch(
             Err(RpcError::new(-5, "Invalid or non-wallet transaction id"))
         }
 
-        // --- mempool / fees (mempool is C3; empty for now) ---
+        // --- mempool / fees (C3: unconfirmed txs tracked via Kyoto gossip) ---
         "estimatesmartfee" => Ok(json!({
             "errors": ["Insufficient data or no feerate found"],
             "blocks": 0,
         })),
-        "getmempoolinfo" => Ok(json!({
-            "loaded": true, "size": 0, "bytes": 0, "usage": 0, "maxmempool": 300000000,
-            "mempoolminfee": 0.00001000, "minrelaytxfee": 0.00001000,
-            "incrementalrelayfee": 0.00001000, "unbroadcastcount": 0, "fullrbf": true,
-        })),
-        "getrawmempool" => Ok(json!([])),
-        "getmempoolentry" => Err(RpcError::new(-5, "Transaction not in mempool")),
+        "getmempoolinfo" => {
+            let mut size = 0u64;
+            for e in engines(state).await {
+                size += e.unconfirmed_txids().await.len() as u64;
+            }
+            Ok(json!({
+                "loaded": true, "size": size, "bytes": 0, "usage": 0, "maxmempool": 300000000,
+                "mempoolminfee": 0.00001000, "minrelaytxfee": 0.00001000,
+                "incrementalrelayfee": 0.00001000, "unbroadcastcount": 0, "fullrbf": true,
+            }))
+        }
+        "getrawmempool" => {
+            let mut ids: Vec<String> = Vec::new();
+            for e in engines(state).await {
+                for txid in e.unconfirmed_txids().await {
+                    let s = txid.to_string();
+                    if !ids.contains(&s) {
+                        ids.push(s);
+                    }
+                }
+            }
+            Ok(json!(ids))
+        }
+        "getmempoolentry" => {
+            let txid = Txid::from_str(param_str(params, 0))
+                .map_err(|_| RpcError::new(-8, "parameter 1 must be hexadecimal string"))?;
+            let mut found = None;
+            for e in engines(state).await {
+                if let Some(m) = e.mempool_entry(txid).await {
+                    found = Some(m);
+                    break;
+                }
+            }
+            match found {
+                Some(m) => {
+                    let base = sats_to_btc(m.fee_sat);
+                    Ok(json!({
+                        "vsize": m.vsize,
+                        "weight": m.weight,
+                        "time": now_secs(),
+                        "height": 0,
+                        "descendantcount": 1,
+                        "descendantsize": m.vsize,
+                        "ancestorcount": 1,
+                        "ancestorsize": m.vsize,
+                        "wtxid": txid.to_string(),
+                        "fees": {
+                            "base": base, "modified": base,
+                            "ancestor": base, "descendant": base,
+                        },
+                        "depends": [],
+                        "spentby": [],
+                        "bip125-replaceable": m.rbf,
+                        "unbroadcast": false,
+                    }))
+                }
+                None => Err(RpcError::new(-5, "Transaction not in mempool")),
+            }
+        }
 
         // --- broadcast ---
         "sendrawtransaction" => {
             let hex = param_str(params, 0);
-            if let Some(e) = engines(state).await.first() {
+            let engs = engines(state).await;
+            if let Some(e) = engs.first() {
                 let tx: Transaction = consensus::encode::deserialize_hex(hex)
                     .map_err(|e| RpcError::new(-22, format!("TX decode failed: {e}")))?;
                 let txid = e
-                    .broadcast(tx)
+                    .broadcast(tx.clone())
                     .await
                     .map_err(|e| RpcError::new(-25, format!("broadcast failed: {e}")))?;
+                // Track our own send as unconfirmed so getmempoolentry sees it at once;
+                // each engine keeps it only if it is relevant to that wallet.
+                for eng in &engs {
+                    eng.track_unconfirmed(tx.clone()).await;
+                }
                 Ok(json!(txid.to_string()))
             } else {
                 Ok(json!(fake_txid(hex)))
