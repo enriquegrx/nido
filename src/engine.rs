@@ -36,7 +36,8 @@ pub struct Engine {
     requester: Requester,
     network: Network,
     external: String,
-    synced: Arc<AtomicBool>,
+    filters_done: Arc<AtomicBool>,
+    update_applied: Arc<AtomicBool>,
     progress_milli: Arc<AtomicU64>, // percentage * 1000
     started: Instant,
 }
@@ -67,8 +68,8 @@ impl Engine {
             .map_err(|e| anyhow!("build_with_wallet: {e:?}"))?;
         let (client, logging, mut update_subscriber) = client.subscribe();
 
-        let synced = Arc::new(AtomicBool::new(false));
         let filters_done = Arc::new(AtomicBool::new(false));
+        let update_applied = Arc::new(AtomicBool::new(false));
         let progress_milli = Arc::new(AtomicU64::new(0));
         let wallet = Arc::new(Mutex::new(wallet));
 
@@ -93,13 +94,10 @@ impl Engine {
         let client = client.start();
         let requester = client.requester();
 
-        // Update task: apply each update, but only report `synced` once the filter
-        // scan is complete. The first update can arrive early (before any matching
-        // block is downloaded), which would make Cormorant read an empty history.
+        // Update task: apply each update and record that at least one landed.
         {
             let w = wallet.clone();
-            let synced = synced.clone();
-            let filters_done = filters_done.clone();
+            let update_applied = update_applied.clone();
             tokio::spawn(async move {
                 loop {
                     match update_subscriber.update().await {
@@ -108,9 +106,7 @@ impl Engine {
                                 let mut g = w.lock().await;
                                 let _ = g.apply_update(update);
                             }
-                            if filters_done.load(Ordering::Relaxed) {
-                                synced.store(true, Ordering::Relaxed);
-                            }
+                            update_applied.store(true, Ordering::Relaxed);
                         }
                         Err(_) => break,
                     }
@@ -123,7 +119,8 @@ impl Engine {
             requester,
             network,
             external: external.to_string(),
-            synced,
+            filters_done,
+            update_applied,
             progress_milli,
             started: Instant::now(),
         })
@@ -133,8 +130,11 @@ impl Engine {
         &self.external
     }
 
+    /// Synced once the filter scan reached 100% AND at least one update landed.
+    /// Deriving from both flags avoids the race where the completing (possibly
+    /// empty) update and the 100% progress event arrive in either order.
     pub fn is_synced(&self) -> bool {
-        self.synced.load(Ordering::Relaxed)
+        self.filters_done.load(Ordering::Relaxed) && self.update_applied.load(Ordering::Relaxed)
     }
 
     pub fn progress(&self) -> f64 {
