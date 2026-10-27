@@ -1,0 +1,24 @@
+# Temporales y scratch
+*.tmp
+*.log
+*.swp
+.DS_Store
+
+# Capturas de tráfico RPC (fase B)
+captures/
+*.pcap
+*.jsonl
+
+# Binarios y datos de nodo (no versionar)
+bin/
+*.tar.gz
+*.deb
+*.rpm
+bitcoin-data/
+regtest/
+signet/
+
+# Rust (fase C)
+/target/
+**/*.rs.bk
+# Nota: Cargo.lock SÍ se versiona en un binario/aplicación (se añadirá en fase C)
