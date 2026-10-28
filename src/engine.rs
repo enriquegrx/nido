@@ -5,6 +5,7 @@
 //! the RPC server reads wallet state (tip, scanning status, transactions, balance)
 //! to answer Cormorant, and broadcasts via the Kyoto requester. No full node.
 
+use std::collections::BTreeSet;
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -251,6 +252,15 @@ impl Engine {
                                 if stopped.load(Ordering::Relaxed) {
                                     break;
                                 }
+                                let local: BTreeSet<u32> =
+                                    g.local_chain().iter_checkpoints().map(|c| c.height()).collect();
+                                let update = match thin_update(update, &local) {
+                                    Ok(u) => u,
+                                    Err(e) => {
+                                        tracing::warn!("{e}; update descartada");
+                                        continue;
+                                    }
+                                };
                                 let _ = g.apply_update(update);
                                 if let Some(delta) = g.take_staged() {
                                     full_cs.merge(delta);
@@ -327,8 +337,12 @@ impl Engine {
         self.wallet.lock().await.balance().total().to_sat()
     }
 
-    /// Block hash at `height` if it is in the wallet's local chain, else None.
+    /// Block hash at `height` from Kyoto's synced header chain, else from the wallet's
+    /// local chain (which, being thinned, only holds a few heights), else None.
     pub async fn block_hash(&self, height: u32) -> Option<BlockHash> {
+        if let Ok(Some(ih)) = self.requester.get_header(height).await {
+            return Some(ih.header.block_hash());
+        }
         let w = self.wallet.lock().await;
         w.local_chain().get(height).map(|cp| cp.hash())
     }
@@ -521,6 +535,31 @@ fn persist_changeset(path: &Path, cs: &ChangeSet) -> Result<()> {
     Ok(())
 }
 
+/// Blocks kept near the tip when thinning, so a shallow reorg still finds a common point.
+const TIP_KEEP: u32 = 10;
+
+/// Keep only the checkpoints the wallet needs: genesis, the blocks its transactions are
+/// anchored in, the last `TIP_KEEP` blocks, and the heights its local chain already has
+/// (so merging still detects a reorg at any of them). bdk_kyoto puts every synced header
+/// in the update, which otherwise bloats the local chain and the persisted ChangeSet.
+fn thin_update(mut update: bdk_wallet::Update, local_heights: &BTreeSet<u32>) -> Result<bdk_wallet::Update> {
+    let Some(cp) = update.chain.take() else { return Ok(update) };
+    let tip = cp.height();
+    let anchors: BTreeSet<u32> = update.tx_update.anchors.iter().map(|(a, _)| a.block_id.height).collect();
+    let keep: Vec<_> = cp
+        .iter()
+        .filter(|c| {
+            let h = c.height();
+            h == 0 || h + TIP_KEEP > tip || anchors.contains(&h) || local_heights.contains(&h)
+        })
+        .map(|c| c.block_id())
+        .collect();
+    let thin = bdk_wallet::chain::CheckPoint::from_block_ids(keep.into_iter().rev())
+        .map_err(|_| anyhow!("no se pudo adelgazar la cadena"))?;
+    update.chain = Some(thin);
+    Ok(update)
+}
+
 /// Whether a wallet whose scan started at `current_start` must be rescanned to honour
 /// a request to start at `requested_start`: only an earlier start uncovers new history.
 pub fn needs_rescan(current_start: u32, requested_start: u32) -> bool {
@@ -586,5 +625,34 @@ mod tests {
         write_start_height(&p, 240_000).unwrap();
         assert_eq!(read_start_height(&p), Some(240_000));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn block_id(h: u32) -> bdk_wallet::chain::BlockId {
+        bdk_wallet::chain::BlockId { height: h, hash: BlockHash::hash(&h.to_le_bytes()) }
+    }
+
+    #[test]
+    fn thin_update_keeps_genesis_anchors_tip_and_local_heights() {
+        let cp = bdk_wallet::chain::CheckPoint::from_block_ids((0..=100).map(block_id)).unwrap();
+        let mut update = bdk_wallet::Update { chain: Some(cp), ..Default::default() };
+        let anchor = bdk_wallet::chain::ConfirmationBlockTime { block_id: block_id(40), confirmation_time: 0 };
+        update.tx_update.anchors.insert((anchor, Txid::all_zeros()));
+        let local: BTreeSet<u32> = [0, 50, 200].into_iter().collect();
+
+        let thin = thin_update(update, &local).unwrap();
+
+        let chain = thin.chain.expect("chain kept");
+        let heights: Vec<u32> = chain.iter().map(|c| c.height()).collect::<Vec<_>>().into_iter().rev().collect();
+        let mut expected = vec![0, 40, 50];
+        expected.extend(91..=100);
+        assert_eq!(heights, expected);
+        assert_eq!(chain.get(40).unwrap().hash(), block_id(40).hash, "kept blocks keep their hash");
+        assert_eq!(thin.tx_update.anchors.len(), 1, "transactions are untouched");
+    }
+
+    #[test]
+    fn thin_update_without_chain_is_a_noop() {
+        let thin = thin_update(bdk_wallet::Update::default(), &BTreeSet::new()).unwrap();
+        assert!(thin.chain.is_none());
     }
 }
