@@ -146,17 +146,29 @@ fn compute_checkpoint(state: &AppState, entries: &[Value]) -> HashCheckpoint {
 
 /// Start a new engine from the imported descriptor pair, unless one already runs
 /// for this external descriptor (dedup across repeated imports / multiple wallets).
+/// A re-import with an earlier birthday (Sparrow's "Scan for previous transactions?")
+/// replaces the running engine with one that recovers from the earlier checkpoint.
 async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
     let (Some(external), Some(change)) = (extract_desc(entries, false), extract_desc(entries, true))
     else {
         tracing::warn!("importdescriptors sin par externo+cambio rangeado; motor no arrancado");
         return;
     };
-    if state.engines.read().await.iter().any(|e| e.external() == external) {
-        return;
-    }
 
     let cp = compute_checkpoint(state, entries);
+
+    // One write lock for check + replace + start, so concurrent imports of the same
+    // descriptor cannot start two engines.
+    let mut guard = state.engines.write().await;
+    if let Some(pos) = guard.iter().position(|e| e.external() == external) {
+        let current = guard[pos].start_height();
+        if !crate::engine::needs_rescan(current, cp.height) {
+            return;
+        }
+        tracing::info!("re-escaneo pedido: altura de inicio {current} -> {}", cp.height);
+        let old = guard.remove(pos);
+        old.shutdown().await;
+    }
 
     match Engine::start(
         &external,
@@ -169,7 +181,6 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
         state.socks5,
     ) {
         Ok(eng) => {
-            let mut guard = state.engines.write().await;
             guard.push(Arc::new(eng));
             tracing::info!("motor Kyoto arrancado ({} en total) external={external}", guard.len());
         }
@@ -567,6 +578,46 @@ mod tests {
             .await
             .unwrap();
         assert!(r["descriptors"][0]["range"].is_array(), "range debe ser array");
+    }
+
+    fn ext_only_with(desc: &str, ts: Value) -> Value {
+        json!([[{"desc": desc, "active":true, "internal":false, "timestamp": ts, "range":1000}]])
+    }
+
+    const DESC_A: &str = "wpkh(tpubDDMzuftV5wjCfAa9hgkVbqMDeFNiaqF2XGEdMkSak6Cis2PtB6Dsuz9LmzcixXgm7bDaeazF1t6SVaLQb2aeNVr9ZzHe1yRt9e4SLojDu4G/0/*)";
+    const DESC_B: &str = "wpkh(tpubDCkwqDKE5SnauJCXvZUUWYATRi6q2JFs3kTobbVdTFpEh2v5GaUWyf1uPAmHnDMG3jYQ3JCPgbwzAvqYj7BHaDChRVF4nq6wqk14P92LpPo/0/*)";
+
+    // Sparrow's "Scan for previous transactions?" re-imports the SAME descriptor with an
+    // earlier birthday; listdescriptors must then report that one entry with the new date.
+    #[tokio::test]
+    async fn reimport_same_descriptor_replaces_its_entry() {
+        let s = state();
+        dispatch(&s, Some("cormorant"), "createwallet", &json!(["cormorant"])).await.unwrap();
+        dispatch(&s, Some("cormorant"), "importdescriptors", &ext_only_with(DESC_A, json!("now")))
+            .await
+            .unwrap();
+        dispatch(&s, Some("cormorant"), "importdescriptors", &ext_only_with(DESC_A, json!(1739948014)))
+            .await
+            .unwrap();
+        let r = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false])).await.unwrap();
+        let descs = r["descriptors"].as_array().unwrap();
+        assert_eq!(descs.len(), 1, "same descriptor must not be duplicated");
+        assert_eq!(descs[0]["timestamp"], json!(1739948014));
+    }
+
+    // Previous behaviour still holds: different descriptors accumulate in the pooled wallet.
+    #[tokio::test]
+    async fn import_of_different_descriptors_accumulates() {
+        let s = state();
+        dispatch(&s, Some("cormorant"), "createwallet", &json!(["cormorant"])).await.unwrap();
+        dispatch(&s, Some("cormorant"), "importdescriptors", &ext_only_with(DESC_A, json!(0)))
+            .await
+            .unwrap();
+        dispatch(&s, Some("cormorant"), "importdescriptors", &ext_only_with(DESC_B, json!(0)))
+            .await
+            .unwrap();
+        let r = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false])).await.unwrap();
+        assert_eq!(r["descriptors"].as_array().unwrap().len(), 2);
     }
 
     #[tokio::test]

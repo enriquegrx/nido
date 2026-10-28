@@ -104,13 +104,18 @@ impl AppState {
         self.wallets.lock().unwrap().get(name).cloned().unwrap_or_default()
     }
 
+    /// Record imported descriptors. Re-importing a descriptor already present (Sparrow
+    /// does this to request a rescan from an earlier birthday) replaces its entry, so
+    /// listdescriptors reports the latest timestamp instead of a duplicate.
     pub fn import_descriptors(&self, name: &str, descs: Vec<Value>) {
-        self.wallets
-            .lock()
-            .unwrap()
-            .entry(name.to_string())
-            .or_default()
-            .extend(descs);
+        let mut wallets = self.wallets.lock().unwrap();
+        let list = wallets.entry(name.to_string()).or_default();
+        for d in descs {
+            match list.iter().position(|e| e.get("desc") == d.get("desc")) {
+                Some(pos) => list[pos] = d,
+                None => list.push(d),
+            }
+        }
     }
 }
 

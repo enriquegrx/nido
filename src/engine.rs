@@ -58,6 +58,10 @@ pub struct Engine {
     update_applied: Arc<AtomicBool>,
     progress_milli: Arc<AtomicU64>, // percentage * 1000
     started: Instant,
+    /// Height the recovery scan of this wallet started at (its birthday checkpoint).
+    start_height: u32,
+    /// Set by `shutdown` so the update task stops persisting for a replaced engine.
+    stopped: Arc<AtomicBool>,
 }
 
 impl Engine {
@@ -81,7 +85,18 @@ impl Engine {
             let key = sha256::Hash::hash(ext.as_bytes()).to_string();
             dir.join(format!("{}.json", &key[..16]))
         });
-        let resume = persist_path.as_ref().map(|p| p.exists()).unwrap_or(false);
+        // A persisted state only covers history from the height its scan started at. If
+        // the requested start is earlier (the user set an earlier birthday), discard it
+        // and recover from the new start instead.
+        let requested = start_cp.height;
+        let persisted_start = persist_path.as_deref().and_then(read_start_height);
+        let mut resume = persist_path.as_ref().map(|p| p.exists()).unwrap_or(false);
+        if let Some(h) = persisted_start {
+            if resume && needs_rescan(h, requested) {
+                tracing::info!("birthday anterior ({requested} < {h}); descarto el estado y recupero");
+                resume = false;
+            }
+        }
 
         // Load persisted state if present, else create fresh. `full_cs` keeps the
         // complete aggregate ChangeSet, rewritten on every update.
@@ -105,6 +120,9 @@ impl Engine {
                 full_cs.merge(cs);
             }
         }
+        // A loaded state keeps its original start; a state from before start heights were
+        // recorded is assumed to cover the requested start.
+        let start_height = if loaded { persisted_start.unwrap_or(requested) } else { requested };
         // Write the base state immediately so the file exists from the start.
         if let Some(p) = &persist_path {
             if let Some(dir) = p.parent() {
@@ -112,6 +130,9 @@ impl Engine {
             }
             if let Err(e) = persist_changeset(p, &full_cs) {
                 tracing::warn!("no se pudo persistir estado inicial en {p:?}: {e}");
+            }
+            if let Err(e) = write_start_height(p, start_height) {
+                tracing::warn!("no se pudo persistir la altura de inicio en {p:?}: {e}");
             }
         }
 
@@ -209,12 +230,15 @@ impl Engine {
             });
         }
 
+        let stopped = Arc::new(AtomicBool::new(false));
+
         // Update task: apply each update, persist the aggregate state, and record
         // that at least one update landed.
         {
             let w = wallet.clone();
             let update_applied = update_applied.clone();
             let persist_path = persist_path.clone();
+            let stopped = stopped.clone();
             tokio::spawn(async move {
                 let mut full_cs = full_cs;
                 loop {
@@ -222,6 +246,11 @@ impl Engine {
                         Ok(update) => {
                             {
                                 let mut g = w.lock().await;
+                                // Checked under the wallet lock, which shutdown() also takes,
+                                // so a replaced engine never overwrites its successor's file.
+                                if stopped.load(Ordering::Relaxed) {
+                                    break;
+                                }
                                 let _ = g.apply_update(update);
                                 if let Some(delta) = g.take_staged() {
                                     full_cs.merge(delta);
@@ -248,11 +277,27 @@ impl Engine {
             update_applied,
             progress_milli,
             started: Instant::now(),
+            start_height,
+            stopped,
         })
     }
 
     pub fn external(&self) -> &str {
         &self.external
+    }
+
+    pub fn start_height(&self) -> u32 {
+        self.start_height
+    }
+
+    /// Stop this engine's Kyoto node and its persistence, so a new engine can take
+    /// over the same descriptor pair (e.g. to rescan from an earlier birthday).
+    pub async fn shutdown(&self) {
+        {
+            let _g = self.wallet.lock().await;
+            self.stopped.store(true, Ordering::Relaxed);
+        }
+        let _ = self.requester.shutdown();
     }
 
     /// Synced once an update has landed. `update_subscriber.update()` returns only
@@ -476,6 +521,28 @@ fn persist_changeset(path: &Path, cs: &ChangeSet) -> Result<()> {
     Ok(())
 }
 
+/// Whether a wallet whose scan started at `current_start` must be rescanned to honour
+/// a request to start at `requested_start`: only an earlier start uncovers new history.
+pub fn needs_rescan(current_start: u32, requested_start: u32) -> bool {
+    requested_start < current_start
+}
+
+/// Sidecar file next to the persisted ChangeSet that records the scan start height.
+fn meta_path(path: &Path) -> PathBuf {
+    path.with_extension("meta.json")
+}
+
+fn read_start_height(path: &Path) -> Option<u32> {
+    let json = std::fs::read_to_string(meta_path(path)).ok()?;
+    let v: serde_json::Value = serde_json::from_str(&json).ok()?;
+    v.get("start_height")?.as_u64().map(|h| h as u32)
+}
+
+fn write_start_height(path: &Path, height: u32) -> Result<()> {
+    std::fs::write(meta_path(path), serde_json::json!({ "start_height": height }).to_string())?;
+    Ok(())
+}
+
 /// Current UNIX time in seconds, used as `last_seen` when inserting mempool txs.
 fn now_unix() -> u64 {
     SystemTime::now()
@@ -496,5 +563,28 @@ impl AnchorHeight for bdk_wallet::chain::ConfirmationBlockTime {
     }
     fn anchor_hash(&self) -> BlockHash {
         self.block_id.hash
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn rescan_only_when_requested_start_is_earlier() {
+        assert!(needs_rescan(320_000, 180_000), "earlier birthday must rescan");
+        assert!(!needs_rescan(180_000, 180_000), "same start is already covered");
+        assert!(!needs_rescan(180_000, 320_000), "later birthday is already covered");
+    }
+
+    #[test]
+    fn start_height_meta_roundtrip() {
+        let dir = std::env::temp_dir().join(format!("nido-meta-test-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("abcdef0123456789.json");
+        assert_eq!(read_start_height(&p), None, "no meta file yet");
+        write_start_height(&p, 240_000).unwrap();
+        assert_eq!(read_start_height(&p), Some(240_000));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }
