@@ -14,6 +14,7 @@ use serde_json::Value;
 use tokio::sync::RwLock;
 
 use crate::engine::Engine;
+use crate::headers::HeaderChain;
 
 /// Regtest genesis block hash (height 0), as returned by `getblockhash 0`.
 const REGTEST_GENESIS: &str = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206";
@@ -31,6 +32,9 @@ pub struct AppState {
     pub data_dir: Option<PathBuf>,
     /// Optional SOCKS5 proxy (e.g. Tor 127.0.0.1:9050) to route the P2P sync.
     pub socks5: Option<SocketAddr>,
+    /// Headers-only node that turns birthdays into start checkpoints. None in unit
+    /// tests (no network), where every wallet recovers from genesis.
+    pub headers: Option<HeaderChain>,
     start: Instant,
     /// wallet name -> imported descriptor objects (for listdescriptors + lifecycle).
     wallets: Mutex<HashMap<String, Vec<Value>>>,
@@ -65,6 +69,7 @@ impl AppState {
             birthday,
             data_dir,
             socks5,
+            headers: None,
             start: Instant::now(),
             wallets: Mutex::new(HashMap::new()),
             engines: RwLock::new(Vec::new()),

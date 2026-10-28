@@ -5,8 +5,8 @@
 //! connect, create its watch-only wallet and import descriptors. The real engine
 //! (Kyoto + BDK) and the mempool listener come in later layers.
 
-mod checkpoints;
 mod engine;
+mod headers;
 mod methods;
 mod rpc;
 mod state;
@@ -65,7 +65,7 @@ async fn main() {
         (Some(h), Some(hash)) => Some((h, hash)),
         _ => None,
     };
-    let state = Arc::new(AppState::new(
+    let mut state = AppState::new(
         &args.network,
         &args.rpc_user,
         &args.rpc_password,
@@ -73,7 +73,11 @@ async fn main() {
         birthday,
         args.data_dir.clone(),
         args.socks5,
-    ));
+    );
+    // Sync block headers from startup, before any wallet connects, so birthdays can
+    // be turned into start heights from the chain itself.
+    state.headers = Some(headers::HeaderChain::start(state.network_kind, &state.peers, state.socks5));
+    let state = Arc::new(state);
 
     let app = Router::new()
         .route("/", post(rpc::handle_root))

@@ -14,6 +14,7 @@ use bdk_wallet::bitcoin::{consensus, BlockHash, Transaction, Txid};
 use serde_json::{json, Value};
 
 use crate::engine::{Engine, TxInfo};
+use crate::headers::Birthday;
 use crate::state::{fake_txid, AppState};
 
 #[derive(Debug)]
@@ -101,47 +102,29 @@ fn extract_desc(entries: &[Value], internal: bool) -> Option<String> {
         .map(str::to_string)
 }
 
-fn now_unix() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
-
-/// Earliest birthday timestamp across the import entries ("now" -> current time).
-fn birthday_ts(entries: &[Value]) -> Option<i64> {
-    entries
-        .iter()
-        .filter_map(|e| e.get("timestamp"))
-        .filter_map(|v| {
-            if let Some(n) = v.as_i64() {
-                Some(n)
-            } else if v.as_str() == Some("now") {
-                Some(now_unix())
-            } else {
-                None
-            }
-        })
-        .min()
+/// Earliest birthday across the import entries: any numeric timestamp beats "now".
+fn birthday(entries: &[Value]) -> Option<Birthday> {
+    let stamps = entries.iter().filter_map(|e| e.get("timestamp"));
+    let earliest = stamps.clone().filter_map(Value::as_i64).min();
+    match earliest {
+        Some(ts) => Some(Birthday::At(ts)),
+        None if stamps.into_iter().any(|v| v.as_str() == Some("now")) => Some(Birthday::Now),
+        None => None,
+    }
 }
 
 /// Checkpoint to start the recovery scan: CLI override wins (demo/testing), else
-/// derived from the importdescriptors birthday timestamp, else genesis.
-fn compute_checkpoint(state: &AppState, entries: &[Value]) -> HashCheckpoint {
+/// derived from the birthday with the header chain, else genesis.
+async fn compute_checkpoint(state: &AppState, entries: &[Value], external: &str) -> HashCheckpoint {
     if let Some((h, hash)) = &state.birthday {
         if let Ok(cp) = HashCheckpoint::try_from((*h, hash.as_str())) {
             return cp;
         }
     }
-    if let Some(ts) = birthday_ts(entries) {
-        if let Some((h, hash)) = crate::checkpoints::checkpoint_for(state.network_kind, ts) {
-            if let Ok(cp) = HashCheckpoint::try_from((h, hash)) {
-                tracing::info!("nacimiento ts={ts} -> checkpoint altura {h}");
-                return cp;
-            }
-        }
+    match (birthday(entries), &state.headers) {
+        (Some(b), Some(headers)) => headers.checkpoint_for(b, external).await,
+        _ => HashCheckpoint::from_genesis(state.network_kind),
     }
-    HashCheckpoint::from_genesis(state.network_kind)
 }
 
 /// Start a new engine from the imported descriptor pair, unless one already runs
@@ -155,7 +138,9 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
         return;
     };
 
-    let cp = compute_checkpoint(state, entries);
+    // Waits for the header chain to reach the tip; Cormorant sets no read timeout
+    // on importdescriptors, as Core's import also blocks while it rescans.
+    let cp = compute_checkpoint(state, entries, &external).await;
 
     // One write lock for check + replace + start, so concurrent imports of the same
     // descriptor cannot start two engines.
@@ -270,6 +255,11 @@ pub async fn dispatch(
         "uptime" => Ok(json!(state.uptime_secs())),
         "getblockhash" => {
             let height = param_u64(params, 0);
+            if let Some(headers) = &state.headers {
+                if let Some(h) = headers.block_hash(height as u32).await {
+                    return Ok(json!(h.to_string()));
+                }
+            }
             for e in engines(state).await {
                 if let Some(h) = e.block_hash(height as u32).await {
                     return Ok(json!(h.to_string()));
@@ -281,27 +271,36 @@ pub async fn dispatch(
             let hash_str = param_str(params, 0);
             let verbose = params.get(1).and_then(Value::as_bool).unwrap_or(true);
             if let Ok(hash) = BlockHash::from_str(hash_str) {
-                for e in engines(state).await {
-                    if let Some((height, h)) = e.get_header(hash).await {
-                        let (tip_h, _) = e.tip().await;
-                        if !verbose {
-                            return Ok(json!(consensus::encode::serialize_hex(&h)));
+                let mut found = match &state.headers {
+                    Some(headers) => headers.header(hash).await,
+                    None => None,
+                };
+                if found.is_none() {
+                    for e in engines(state).await {
+                        if let Some((height, h)) = e.get_header(hash).await {
+                            found = Some((height, h, e.tip().await.0));
+                            break;
                         }
-                        return Ok(json!({
-                            "hash": hash_str,
-                            "confirmations": (tip_h as i64 - height as i64 + 1).max(0),
-                            "height": height,
-                            "version": h.version.to_consensus(),
-                            "versionHex": format!("{:08x}", h.version.to_consensus()),
-                            "merkleroot": h.merkle_root.to_string(),
-                            "time": h.time,
-                            "mediantime": h.time,
-                            "nonce": h.nonce,
-                            "bits": format!("{:08x}", h.bits.to_consensus()),
-                            "previousblockhash": h.prev_blockhash.to_string(),
-                            "nTx": 0,
-                        }));
                     }
+                }
+                if let Some((height, h, tip_h)) = found {
+                    if !verbose {
+                        return Ok(json!(consensus::encode::serialize_hex(&h)));
+                    }
+                    return Ok(json!({
+                        "hash": hash_str,
+                        "confirmations": (tip_h as i64 - height as i64 + 1).max(0),
+                        "height": height,
+                        "version": h.version.to_consensus(),
+                        "versionHex": format!("{:08x}", h.version.to_consensus()),
+                        "merkleroot": h.merkle_root.to_string(),
+                        "time": h.time,
+                        "mediantime": h.time,
+                        "nonce": h.nonce,
+                        "bits": format!("{:08x}", h.bits.to_consensus()),
+                        "previousblockhash": h.prev_blockhash.to_string(),
+                        "nTx": 0,
+                    }));
                 }
             }
             // Fallback (no engine / unknown hash): genesis-ish stub.
@@ -530,6 +529,21 @@ pub async fn dispatch(
 mod tests {
     use super::*;
     use crate::state::AppState;
+
+    #[test]
+    fn birthday_takes_the_earliest_timestamp_over_now() {
+        assert_eq!(birthday(&[json!({"timestamp": "now"})]), Some(Birthday::Now));
+        assert_eq!(
+            birthday(&[json!({"timestamp": "now"}), json!({"timestamp": 1739948014})]),
+            Some(Birthday::At(1739948014))
+        );
+        assert_eq!(
+            birthday(&[json!({"timestamp": 1800000000}), json!({"timestamp": 1739948014})]),
+            Some(Birthday::At(1739948014))
+        );
+        assert_eq!(birthday(&[json!({"timestamp": 0})]), Some(Birthday::At(0)));
+        assert_eq!(birthday(&[json!({"desc": "x"})]), None);
+    }
 
     fn state() -> AppState {
         AppState::new("regtest", "u", "p", vec![], None, None, None)
