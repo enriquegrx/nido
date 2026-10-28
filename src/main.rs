@@ -6,6 +6,7 @@
 //! (Kyoto + BDK) and the mempool listener come in later layers.
 
 mod engine;
+mod header_store;
 mod headers;
 mod methods;
 mod rpc;
@@ -65,6 +66,13 @@ async fn main() {
         (Some(h), Some(hash)) => Some((h, hash)),
         _ => None,
     };
+    // Bind first: loading the stored headers takes a few seconds, and clients that
+    // connect meanwhile wait in the accept backlog instead of being refused.
+    let addr = format!("{}:{}", args.listen_host, args.listen_port);
+    let listener = tokio::net::TcpListener::bind(&addr)
+        .await
+        .unwrap_or_else(|e| panic!("cannot bind {addr}: {e}"));
+
     let mut state = AppState::new(
         &args.network,
         &args.rpc_user,
@@ -76,18 +84,18 @@ async fn main() {
     );
     // Sync block headers from startup, before any wallet connects, so birthdays can
     // be turned into start heights from the chain itself.
-    state.headers = Some(headers::HeaderChain::start(state.network_kind, &state.peers, state.socks5));
+    state.headers = Some(headers::HeaderChain::start(
+        state.network_kind,
+        &state.peers,
+        state.socks5,
+        state.data_dir.as_deref(),
+    ));
     let state = Arc::new(state);
 
     let app = Router::new()
         .route("/", post(rpc::handle_root))
         .route("/wallet/{wallet}", post(rpc::handle_wallet))
         .with_state(state);
-
-    let addr = format!("{}:{}", args.listen_host, args.listen_port);
-    let listener = tokio::net::TcpListener::bind(&addr)
-        .await
-        .unwrap_or_else(|e| panic!("cannot bind {addr}: {e}"));
 
     tracing::info!("neutrino RPC emulator listening on http://{addr} (network={})", args.network);
     axum::serve(listener, app).await.expect("server error");

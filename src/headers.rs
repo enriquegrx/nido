@@ -8,11 +8,15 @@
 
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
+use std::path::Path;
 
 use anyhow::{anyhow, Result};
 use bdk_wallet::bitcoin::block::Header;
 use bdk_wallet::bitcoin::{BlockHash, Network};
+use bip157::chain::{BlockHeaderChanges, ChainState};
 use bip157::{Builder, Client, Event, HashCheckpoint, Requester, Socks5Proxy, TrustedPeer};
+
+use crate::header_store::{self, HeaderStore};
 use tokio::sync::watch;
 
 /// Block timestamps may be off by a couple of hours; Core uses the same window
@@ -88,8 +92,35 @@ pub struct HeaderChain {
 }
 
 impl HeaderChain {
-    pub fn start(network: Network, peers: &[IpAddr], socks5: Option<SocketAddr>) -> HeaderChain {
+    /// Start the headers node. With a `data_dir`, the chain is reloaded from disk
+    /// (only the missing headers are downloaded) and every new header is saved.
+    pub fn start(
+        network: Network,
+        peers: &[IpAddr],
+        socks5: Option<SocketAddr>,
+        data_dir: Option<&Path>,
+    ) -> HeaderChain {
         let mut builder = Builder::new(network).headers_only_sync();
+        let mut store = None;
+        if let Some(dir) = data_dir {
+            let path = header_store::path_for(dir, network);
+            let _ = std::fs::create_dir_all(dir);
+            let t0 = std::time::Instant::now();
+            let snapshot = header_store::load(&path, network).unwrap_or_else(|e| {
+                tracing::warn!("no se pudieron leer las cabeceras de {path:?}: {e}; las bajo de nuevo");
+                let _ = std::fs::remove_file(&path);
+                None
+            });
+            let tip = snapshot.as_ref().map(|s| s.len() as u32 - 1).unwrap_or(0);
+            if let Some(snapshot) = snapshot {
+                tracing::info!("cabeceras cargadas de disco hasta {tip} en {:.1} s", t0.elapsed().as_secs_f64());
+                builder = builder.chain_state(ChainState::Snapshot(snapshot));
+            }
+            match HeaderStore::open(&path, tip) {
+                Ok(s) => store = Some(s),
+                Err(e) => tracing::warn!("no se guardarán las cabeceras en {path:?}: {e}"),
+            }
+        }
         for ip in peers {
             builder = builder.add_peer(TrustedPeer::from_ip(*ip));
         }
@@ -115,11 +146,25 @@ impl HeaderChain {
         }
         tokio::spawn(async move {
             while let Some(event) = event_rx.recv().await {
-                if let Event::FiltersSynced(update) = event {
-                    if *tx.borrow() != SyncState::Synced {
-                        tracing::info!("cabeceras sincronizadas hasta {}", update.tip.height);
+                match event {
+                    Event::ChainUpdate(changes) => {
+                        if let Some(s) = store.as_mut() {
+                            if let Err(e) = save_changes(s, changes) {
+                                tracing::warn!("no se pudo guardar una cabecera: {e}; dejo de guardarlas");
+                                store = None;
+                            }
+                        }
                     }
-                    let _ = tx.send(SyncState::Synced);
+                    Event::FiltersSynced(update) => {
+                        if let Some(s) = store.as_mut() {
+                            let _ = s.flush();
+                        }
+                        if *tx.borrow() != SyncState::Synced {
+                            tracing::info!("cabeceras sincronizadas hasta {}", update.tip.height);
+                        }
+                        let _ = tx.send(SyncState::Synced);
+                    }
+                    _ => {}
                 }
             }
         });
@@ -197,6 +242,20 @@ impl HeaderChain {
         };
         tracing::info!("birthday {birthday:?} (suelo {floor}) -> escaneo desde {start}");
         Ok(cp)
+    }
+}
+
+/// Mirror one chain change into the store. A reorg's accepted headers start at the
+/// fork point, so storing them in height order replaces the reorganized tail.
+fn save_changes(store: &mut HeaderStore, changes: BlockHeaderChanges) -> Result<()> {
+    match changes {
+        BlockHeaderChanges::Connected(ih) => store.put(&ih),
+        BlockHeaderChanges::Reorganized { mut accepted, .. } => {
+            accepted.sort_by_key(|ih| ih.height);
+            accepted.iter().try_for_each(|ih| store.put(ih))?;
+            store.flush()
+        }
+        BlockHeaderChanges::ForkAdded(_) => Ok(()),
     }
 }
 
