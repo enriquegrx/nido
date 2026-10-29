@@ -93,12 +93,15 @@ const REORG_DEPTH: u32 = 100;
 const COMPACT_AFTER: u32 = 10_000;
 
 /// Root of the snapshot a Kyoto node starts from: below the first header of the
-/// current difficulty period (Kyoto checks the next retarget against it) and at
-/// least `REORG_DEPTH` below the tip.
+/// PREVIOUS difficulty period, and at least `REORG_DEPTH` below the tip. Kyoto takes
+/// the root without its difficulty and only learns the expected bits by computing a
+/// retarget from headers it holds; with this root it computes the current period's
+/// retarget while loading the snapshot, so every header above the tip has its bits
+/// checked.
 fn snapshot_root(tip: u32, network: Network) -> u32 {
     let period = network.params().difficulty_adjustment_interval() as u32;
-    let period_start = tip / period * period;
-    period_start.saturating_sub(1).min(tip.saturating_sub(REORG_DEPTH))
+    let previous_start = (tip / period * period).saturating_sub(period);
+    previous_start.saturating_sub(1).min(tip.saturating_sub(REORG_DEPTH))
 }
 
 type Store = Arc<RwLock<HeaderStore>>;
@@ -252,7 +255,8 @@ async fn follow(
                         tracing::info!("cabeceras sincronizadas hasta {}", update.tip.height);
                     }
                     let _ = tx.send(SyncState::Synced);
-                    if update.tip.height > tip + COMPACT_AFTER {
+                    // Only while saving: the new node starts from the store's tip.
+                    if saving && update.tip.height > tip + COMPACT_AFTER {
                         compact = true;
                         let _ = requester.shutdown();
                         break;
@@ -337,11 +341,12 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_root_covers_the_retarget_period_and_reorg_depth() {
-        // Mid-period: the root sits just below the period start (482 * 2016 = 971_712).
-        assert_eq!(snapshot_root(973_614, Network::Bitcoin), 971_711);
-        // Right after a retarget: the reorg depth reaches lower than the period start.
-        assert_eq!(snapshot_root(971_762, Network::Bitcoin), 971_662);
+    fn snapshot_root_includes_a_whole_retarget_period_below_the_tip() {
+        // The root sits below the previous period start (481 * 2016 = 969_696), so the
+        // retarget at 971_712 is computed inside the snapshot and the tip's bits are known.
+        assert_eq!(snapshot_root(973_614, Network::Bitcoin), 969_695);
+        assert_eq!(snapshot_root(971_762, Network::Bitcoin), 969_695);
+        assert_eq!(snapshot_root(971_711, Network::Bitcoin), 967_679);
         // Short chains start at genesis.
         assert_eq!(snapshot_root(50, Network::Bitcoin), 0);
         assert_eq!(snapshot_root(0, Network::Regtest), 0);
