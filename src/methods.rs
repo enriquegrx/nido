@@ -6,11 +6,13 @@
 //! aggregate across all engines, and `parent_descs` lets Sparrow route each tx back
 //! to its wallet. Response shapes follow docs/cormorant-rpc-spec.md (verified, paso 2).
 
+use std::net::{IpAddr, SocketAddr};
+use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 
 use bdk_kyoto::HashCheckpoint;
-use bdk_wallet::bitcoin::{consensus, BlockHash, Transaction, Txid};
+use bdk_wallet::bitcoin::{consensus, BlockHash, Network, Transaction, Txid};
 use serde_json::{json, Value};
 
 use crate::engine::{Engine, TxInfo};
@@ -160,16 +162,90 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
         &change,
         state.network_kind,
         cp,
-        1000,
+        SCAN_RANGE,
         &state.peers,
         state.data_dir.as_deref(),
         state.socks5,
     ) {
         Ok(eng) => {
-            guard.push(Arc::new(eng));
+            let eng = Arc::new(eng);
+            guard.push(eng.clone());
             tracing::info!("motor Kyoto arrancado ({} en total) external={external}", guard.len());
+            if state.data_dir.is_some() {
+                tokio::spawn(compact_when_synced(state.engine_spec(external, change, cp), eng));
+            }
         }
         Err(e) => tracing::error!("no se pudo arrancar el motor: {e}"),
+    }
+}
+
+/// Address lookahead of each keychain while scanning.
+const SCAN_RANGE: u32 = 1000;
+/// An engine whose Kyoto node holds more headers than this once synced is replaced
+/// by one that loads the saved state and follows from its last checkpoint, so the
+/// headers (and block data) kept for the scan are freed.
+const COMPACT_AFTER: u32 = 10_000;
+
+/// Everything needed to start an engine again for the same descriptors.
+pub struct EngineSpec {
+    engines: Arc<tokio::sync::RwLock<Vec<Arc<Engine>>>>,
+    external: String,
+    change: String,
+    cp: HashCheckpoint,
+    network: Network,
+    peers: Vec<IpAddr>,
+    data_dir: Option<PathBuf>,
+    socks5: Option<SocketAddr>,
+}
+
+impl AppState {
+    fn engine_spec(&self, external: String, change: String, cp: HashCheckpoint) -> EngineSpec {
+        EngineSpec {
+            engines: self.engines.clone(),
+            external,
+            change,
+            cp,
+            network: self.network_kind,
+            peers: self.peers.clone(),
+            data_dir: self.data_dir.clone(),
+            socks5: self.socks5,
+        }
+    }
+}
+
+async fn compact_when_synced(spec: EngineSpec, eng: Arc<Engine>) {
+    loop {
+        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
+        if !spec.engines.read().await.iter().any(|e| Arc::ptr_eq(e, &eng)) {
+            return; // replaced by a rescan
+        }
+        if eng.is_synced() {
+            break;
+        }
+    }
+    if eng.tip().await.0 <= eng.node_from() + COMPACT_AFTER {
+        return;
+    }
+    let mut guard = spec.engines.write().await;
+    let Some(pos) = guard.iter().position(|e| Arc::ptr_eq(e, &eng)) else { return };
+    eng.shutdown().await;
+    // The saved state covers the scan, so the new engine loads it instead of recovering.
+    match Engine::start(
+        &spec.external,
+        &spec.change,
+        spec.network,
+        spec.cp,
+        SCAN_RANGE,
+        &spec.peers,
+        spec.data_dir.as_deref(),
+        spec.socks5,
+    ) {
+        Ok(new) => {
+            guard[pos] = Arc::new(new);
+            tracing::info!("motor reiniciado desde su último checkpoint para liberar memoria");
+            crate::mem::release_freed_later();
+        }
+        Err(e) => tracing::error!("no se pudo reiniciar el motor: {e}"),
     }
 }
 

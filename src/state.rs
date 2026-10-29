@@ -40,7 +40,7 @@ pub struct AppState {
     wallets: Mutex<HashMap<String, Vec<Value>>>,
     /// Live sync engines, one per descriptor pair (Cormorant pools many Sparrow
     /// wallets into one Core wallet; each gets its own BDK wallet + Kyoto sync).
-    pub engines: RwLock<Vec<Arc<Engine>>>,
+    pub engines: Arc<RwLock<Vec<Arc<Engine>>>>,
 }
 
 /// The network named by `--network`; anything unknown is regtest.
@@ -77,7 +77,7 @@ impl AppState {
             headers: None,
             start: Instant::now(),
             wallets: Mutex::new(HashMap::new()),
-            engines: RwLock::new(Vec::new()),
+            engines: Arc::new(RwLock::new(Vec::new())),
         }
     }
 

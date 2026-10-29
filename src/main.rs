@@ -8,6 +8,7 @@
 mod engine;
 mod header_store;
 mod headers;
+mod mem;
 mod methods;
 mod peer_store;
 mod rpc;

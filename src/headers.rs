@@ -362,7 +362,10 @@ async fn follow(
             }
         }
         match running.await {
-            Ok(Ok(())) if replace => continue,
+            Ok(Ok(())) if replace => {
+                crate::mem::release_freed();
+                continue;
+            }
             Ok(Err(e)) => tracing::warn!("nodo de cabeceras detenido: {e:?}"),
             _ => {}
         }

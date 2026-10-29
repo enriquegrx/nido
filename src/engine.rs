@@ -61,6 +61,10 @@ pub struct Engine {
     started: Instant,
     /// Height the recovery scan of this wallet started at (its birthday checkpoint).
     start_height: u32,
+    /// Height this engine's Kyoto node started from: the birthday checkpoint for a
+    /// recovery, the last checkpoint of a loaded state. Kyoto keeps every header
+    /// above it in memory.
+    node_from: u32,
     /// Set by `shutdown` so the update task stops persisting for a replaced engine.
     stopped: Arc<AtomicBool>,
 }
@@ -149,6 +153,7 @@ impl Engine {
             tracing::info!("sync vía SOCKS5 en {proxy}");
         }
         // A loaded wallet catches up from its last checkpoint; a fresh one recovers.
+        let node_from = if loaded { wallet.local_chain().tip().height() } else { start_cp.height };
         let client = if loaded {
             tracing::info!("estado cargado de disco; sync incremental desde el último checkpoint");
             builder.build_with_wallet(&wallet, SyncConfig::sync_from_last_checkpoint().build())
@@ -288,8 +293,13 @@ impl Engine {
             progress_milli,
             started: Instant::now(),
             start_height,
+            node_from,
             stopped,
         })
+    }
+
+    pub fn node_from(&self) -> u32 {
+        self.node_from
     }
 
     pub fn external(&self) -> &str {
