@@ -241,6 +241,7 @@ async fn compact_when_synced(spec: EngineSpec, eng: Arc<Engine>) {
         spec.socks5,
     ) {
         Ok(new) => {
+            new.assume_synced();
             guard[pos] = Arc::new(new);
             tracing::info!("motor reiniciado desde su último checkpoint para liberar memoria");
             crate::mem::release_freed_later();

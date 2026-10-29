@@ -329,6 +329,13 @@ impl Engine {
         self.update_applied.load(Ordering::Relaxed)
     }
 
+    /// Report this engine as synced from the start: it replaces one that already was,
+    /// and loads that engine's saved state, so wallets never see it scanning again.
+    pub fn assume_synced(&self) {
+        self.update_applied.store(true, Ordering::Relaxed);
+        self.progress_milli.store(100_000, Ordering::Relaxed);
+    }
+
     pub fn progress(&self) -> f64 {
         self.progress_milli.load(Ordering::Relaxed) as f64 / 1000.0
     }
