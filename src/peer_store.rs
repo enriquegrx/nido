@@ -24,9 +24,10 @@ pub fn load(path: &Path) -> Vec<IpAddr> {
         .unwrap_or_default()
 }
 
-/// Remember `peers` (the first `MAX_PEERS`), replacing what was stored.
+/// Remember `peers` (the first `MAX_PEERS` distinct ones), replacing what was stored.
 pub fn save(path: &Path, peers: &[IpAddr]) -> Result<()> {
-    let text: String = peers.iter().take(MAX_PEERS).map(|ip| format!("{ip}\n")).collect();
+    let distinct = merge(&[], peers);
+    let text: String = distinct.iter().take(MAX_PEERS).map(|ip| format!("{ip}\n")).collect();
     // Write a sibling file and rename it, so a crash never leaves half a list.
     let tmp = path.with_extension("txt.tmp");
     std::fs::write(&tmp, text)?;
@@ -98,6 +99,14 @@ mod tests {
         assert_eq!(load(&dir.path()), many[..MAX_PEERS].to_vec());
         save(&dir.path(), &ips(&["9.9.9.9"])).unwrap();
         assert_eq!(load(&dir.path()), ips(&["9.9.9.9"]));
+    }
+
+    #[test]
+    fn save_drops_duplicate_peers() {
+        // Kyoto may hold several connections to the same node.
+        let dir = Scratch::new("dups");
+        save(&dir.path(), &ips(&["1.2.3.4", "1.2.3.4", "5.6.7.8", "1.2.3.4"])).unwrap();
+        assert_eq!(load(&dir.path()), ips(&["1.2.3.4", "5.6.7.8"]));
     }
 
     #[test]
