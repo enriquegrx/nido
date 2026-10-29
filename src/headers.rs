@@ -10,6 +10,7 @@ use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 use std::sync::{Arc, RwLock};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
 use bdk_wallet::bitcoin::block::Header;
@@ -91,6 +92,25 @@ const REORG_DEPTH: u32 = 100;
 /// A node that downloaded more headers than this is restarted once synced, so Kyoto
 /// drops the copies it accumulated (Nido reads them from its own store).
 const COMPACT_AFTER: u32 = 10_000;
+
+/// A tip older than this is treated as a peer that is behind, not as the chain tip.
+const STALE_TIP_SECS: u64 = 3 * 60 * 60;
+
+/// Whether a tip mined at `tip_time` can be the real chain tip at `now` (unix
+/// seconds). Regtest chains sit idle, so their tip is always accepted.
+fn tip_is_fresh(tip_time: u32, now: u64, network: Network) -> bool {
+    network == Network::Regtest || now.saturating_sub(tip_time as u64) <= STALE_TIP_SECS
+}
+
+/// How long a stale tip may go without new headers before the node is replaced.
+const STALE_GRACE: Duration = Duration::from_secs(5 * 60);
+/// Nodes started with fresh peers before a stale tip is accepted as it is.
+const STALE_RESTARTS: u32 = 3;
+/// Pause before replacing a headers node that stopped after the chain was synced.
+const RESTART_DELAY: Duration = Duration::from_secs(30);
+/// Peers the headers node keeps once its first download is done, so a peer that is
+/// behind is overtaken by the others.
+const HEADER_PEERS: u8 = 3;
 
 /// Root of the snapshot a Kyoto node starts from: below the first header of the
 /// PREVIOUS difficulty period, and at least `REORG_DEPTH` below the tip. Kyoto takes
@@ -185,7 +205,7 @@ impl HeaderChain {
     }
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, HeaderStore> {
-        self.store.read().unwrap_or_else(|e| e.into_inner())
+        read(&self.store)
     }
 
     async fn derive(&self, birthday: Birthday, desc: &str) -> Result<HashCheckpoint> {
@@ -215,13 +235,17 @@ async fn follow(
     store: Store,
     tx: watch::Sender<SyncState>,
 ) {
+    let mut stale_restarts = 0;
     loop {
         let (root, tip) = {
             let s = store.read().unwrap_or_else(|e| e.into_inner());
             (snapshot_root(s.tip(), network), s.tip())
         };
         let snapshot = store.read().unwrap_or_else(|e| e.into_inner()).snapshot(root);
-        let mut builder = Builder::new(network).headers_only_sync().chain_state(ChainState::Snapshot(snapshot));
+        let mut builder = Builder::new(network)
+            .headers_only_sync()
+            .required_peers(if network == Network::Regtest { 1 } else { HEADER_PEERS })
+            .chain_state(ChainState::Snapshot(snapshot));
         for ip in &peers {
             builder = builder.add_peer(TrustedPeer::from_ip(*ip));
         }
@@ -240,46 +264,124 @@ async fn follow(
         });
 
         let mut saving = true;
-        let mut compact = false;
-        while let Some(event) = event_rx.recv().await {
-            match event {
-                Event::ChainUpdate(changes) if saving => {
-                    let mut s = store.write().unwrap_or_else(|e| e.into_inner());
-                    if let Err(e) = save_changes(&mut s, changes) {
-                        tracing::warn!("no se pudo guardar una cabecera: {e}; dejo de guardarlas");
-                        saving = false;
-                    }
-                }
-                Event::FiltersSynced(update) => {
-                    if *tx.borrow() != SyncState::Synced {
-                        tracing::info!("cabeceras sincronizadas hasta {}", update.tip.height);
-                    }
-                    let _ = tx.send(SyncState::Synced);
-                    // Only while saving: the new node starts from the store's tip.
-                    if saving && update.tip.height > tip + COMPACT_AFTER {
-                        compact = true;
+        // Replace this node once it stops: to free memory, or to find other peers.
+        let mut replace = false;
+        // Set when Kyoto reports synced but the tip looks stale, and moved forward
+        // whenever headers arrive: wait for the other peers to bring the tip forward.
+        let mut stale_since: Option<tokio::time::Instant> = None;
+        loop {
+            let deadline = stale_since.map(|t| t + STALE_GRACE);
+            let event = tokio::select! {
+                event = event_rx.recv() => match event {
+                    Some(event) => event,
+                    None => break,
+                },
+                _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {
+                    stale_since = None;
+                    let minutes = STALE_GRACE.as_secs() / 60;
+                    if saving && stale_restarts < STALE_RESTARTS {
+                        stale_restarts += 1;
+                        tracing::warn!(
+                            "sin cabeceras nuevas en {minutes} min y la punta sigue atrasada; reinicio el nodo con otros peers ({stale_restarts}/{STALE_RESTARTS})"
+                        );
+                        replace = true;
                         let _ = requester.shutdown();
                         break;
+                    }
+                    tracing::warn!("ningún peer trae cabeceras más recientes; acepto la punta {}", read(&store).tip());
+                    if mark_synced(&store, &tx, saving, tip) {
+                        replace = true;
+                        let _ = requester.shutdown();
+                        break;
+                    }
+                    continue;
+                }
+            };
+            let synced = *tx.borrow() == SyncState::Synced;
+            match event {
+                Event::ChainUpdate(changes) => {
+                    if saving {
+                        let mut s = store.write().unwrap_or_else(|e| e.into_inner());
+                        if let Err(e) = save_changes(&mut s, changes) {
+                            tracing::warn!("no se pudo guardar una cabecera: {e}; dejo de guardarlas");
+                            saving = false;
+                        }
+                    }
+                    if stale_since.is_some() {
+                        if store_tip_is_fresh(&store, network) {
+                            stale_since = None;
+                            if mark_synced(&store, &tx, saving, tip) {
+                                replace = true;
+                                let _ = requester.shutdown();
+                                break;
+                            }
+                        } else {
+                            stale_since = Some(tokio::time::Instant::now());
+                        }
+                    }
+                }
+                Event::FiltersSynced(_) if !synced && stale_since.is_none() => {
+                    if store_tip_is_fresh(&store, network) {
+                        if mark_synced(&store, &tx, saving, tip) {
+                            replace = true;
+                            let _ = requester.shutdown();
+                            break;
+                        }
+                    } else {
+                        let s = read(&store);
+                        let age = now_secs().saturating_sub(s.header_at(s.tip()).map_or(0, |h| h.time as u64));
+                        tracing::warn!(
+                            "la punta {} tiene {} h; espero a que otros peers traigan cabeceras más recientes",
+                            s.tip(),
+                            age / 3600
+                        );
+                        stale_since = Some(tokio::time::Instant::now());
                     }
                 }
                 _ => {}
             }
         }
         match running.await {
-            Ok(Ok(())) if compact => {
-                tracing::info!("nodo de cabeceras reiniciado desde un checkpoint reciente para liberar memoria");
-                continue;
-            }
+            Ok(Ok(())) if replace => continue,
             Ok(Err(e)) => tracing::warn!("nodo de cabeceras detenido: {e:?}"),
             _ => {}
         }
-        tx.send_if_modified(|s| {
-            let was_synced = *s == SyncState::Synced;
-            *s = SyncState::Failed;
-            !was_synced
-        });
+        // The stored chain stays valid: once synced, keep following it with a new node.
+        if *tx.borrow() == SyncState::Synced {
+            tracing::info!("reinicio el nodo de cabeceras en {} s", RESTART_DELAY.as_secs());
+            tokio::time::sleep(RESTART_DELAY).await;
+            continue;
+        }
+        let _ = tx.send(SyncState::Failed);
         return;
     }
+}
+
+fn read(store: &Store) -> std::sync::RwLockReadGuard<'_, HeaderStore> {
+    store.read().unwrap_or_else(|e| e.into_inner())
+}
+
+fn now_secs() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+}
+
+fn store_tip_is_fresh(store: &Store, network: Network) -> bool {
+    let s = read(store);
+    s.header_at(s.tip()).is_some_and(|h| tip_is_fresh(h.time, now_secs(), network))
+}
+
+/// Publish that the headers reached the tip. Returns whether the node should be
+/// replaced to free the headers it downloaded since `started_at` (only while saving:
+/// the new node starts from the store's tip).
+fn mark_synced(store: &Store, tx: &watch::Sender<SyncState>, saving: bool, started_at: u32) -> bool {
+    let tip = read(store).tip();
+    tracing::info!("cabeceras sincronizadas hasta {tip}");
+    let _ = tx.send(SyncState::Synced);
+    let compact = saving && tip > started_at + COMPACT_AFTER;
+    if compact {
+        tracing::info!("reinicio el nodo de cabeceras desde un checkpoint reciente para liberar memoria");
+    }
+    compact
 }
 
 /// Mirror one chain change into the store. A reorg's accepted headers start at the
@@ -338,6 +440,17 @@ mod tests {
         assert_eq!(start(Birthday::At(0), 1_000, 700).await, 700);
         assert_eq!(start(Birthday::At(time(900)), 1_000, 700).await, 888, "later birthday wins");
         assert_eq!(start(Birthday::Now, 1_000, 999).await, 994, "now is respected");
+    }
+
+    #[test]
+    fn tip_is_fresh_within_three_hours_except_on_regtest() {
+        let now = 1_800_000_000;
+        assert!(tip_is_fresh(now as u32 - 600, now, Network::Bitcoin));
+        assert!(tip_is_fresh(now as u32 - 3 * 3600, now, Network::Signet));
+        assert!(!tip_is_fresh(now as u32 - 3 * 3600 - 1, now, Network::Bitcoin));
+        assert!(!tip_is_fresh(now as u32 - 83 * 86_400, now, Network::Bitcoin), "the stale peer of L9");
+        assert!(tip_is_fresh(now as u32 + 7_200, now, Network::Bitcoin), "clock skew ahead is fine");
+        assert!(tip_is_fresh(1_296_688_602, now, Network::Regtest));
     }
 
     #[test]
