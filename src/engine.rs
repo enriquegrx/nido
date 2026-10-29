@@ -200,7 +200,7 @@ impl Engine {
                         }
                         Info::FilterAdded(h) => {
                             if target > 0 {
-                                let pct = ((h as f64 / target as f64) * 100.0).min(100.0);
+                                let pct = scan_progress(h, node_from, target);
                                 progress.store((pct * 1000.0) as u64, Ordering::Relaxed);
                             }
                         }
@@ -622,8 +622,34 @@ impl AnchorHeight for bdk_wallet::chain::ConfirmationBlockTime {
     }
 }
 
+/// Percentage of the scan done when the filter at `height` was checked, over the
+/// blocks from `from` (where this engine's node started) to `target` (the tip), so
+/// a scan from an old birthday starts at 0 % instead of at `from / target`.
+fn scan_progress(height: u32, from: u32, target: u32) -> f64 {
+    if target <= from {
+        return 100.0;
+    }
+    let done = height.saturating_sub(from) as f64 / (target - from) as f64;
+    (done * 100.0).min(100.0)
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn scan_progress_counts_only_the_scanned_range() {
+        // A scan from the 2017 segwit floor to a tip near 973k.
+        assert_eq!(scan_progress(481_824, 481_824, 973_628), 0.0);
+        assert_eq!(scan_progress(727_726, 481_824, 973_628), 50.0);
+        assert_eq!(scan_progress(973_628, 481_824, 973_628), 100.0);
+        // From genesis it is the plain ratio.
+        assert_eq!(scan_progress(250, 0, 1_000), 25.0);
+        // A filter past the known tip, or one below the start, stays in range.
+        assert_eq!(scan_progress(1_100, 0, 1_000), 100.0);
+        assert_eq!(scan_progress(10, 100, 1_000), 0.0);
+        // Nothing to scan (already at the tip).
+        assert_eq!(scan_progress(500, 500, 500), 100.0);
+    }
+
     use super::*;
 
     #[test]
