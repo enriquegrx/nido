@@ -49,18 +49,27 @@ async fn handle(state: Arc<AppState>, wallet: Option<String>, headers: HeaderMap
         }
     };
 
-    let response = match parsed {
-        Value::Array(batch) => {
-            let mut out = Vec::with_capacity(batch.len());
-            for req in &batch {
-                out.push(handle_one(&state, wallet.as_deref(), req).await);
+    // Run the request in its own task: if the client disconnects (e.g. gives up on an
+    // importdescriptors that waits for the header chain), the work still completes.
+    let work = tokio::spawn(async move {
+        match parsed {
+            Value::Array(batch) => {
+                let mut out = Vec::with_capacity(batch.len());
+                for req in &batch {
+                    out.push(handle_one(&state, wallet.as_deref(), req).await);
+                }
+                Value::Array(out)
             }
-            Value::Array(out)
+            single => handle_one(&state, wallet.as_deref(), &single).await,
         }
-        single => handle_one(&state, wallet.as_deref(), &single).await,
-    };
-
-    Json(response).into_response()
+    });
+    match work.await {
+        Ok(response) => Json(response).into_response(),
+        Err(e) => {
+            tracing::error!("la petición falló: {e}");
+            (StatusCode::INTERNAL_SERVER_ERROR, "500 Internal Server Error").into_response()
+        }
+    }
 }
 
 async fn handle_one(state: &AppState, wallet: Option<&str>, req: &Value) -> Value {
