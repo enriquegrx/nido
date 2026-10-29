@@ -43,6 +43,17 @@ pub struct AppState {
     pub engines: RwLock<Vec<Arc<Engine>>>,
 }
 
+/// The network named by `--network`; anything unknown is regtest.
+pub fn network_kind(network: &str) -> Network {
+    match network {
+        "mainnet" | "bitcoin" => Network::Bitcoin,
+        "testnet" | "testnet3" => Network::Testnet,
+        "testnet4" => Network::Testnet4,
+        "signet" => Network::Signet,
+        _ => Network::Regtest,
+    }
+}
+
 impl AppState {
     pub fn new(
         network: &str,
@@ -53,13 +64,7 @@ impl AppState {
         data_dir: Option<PathBuf>,
         socks5: Option<SocketAddr>,
     ) -> Self {
-        let network_kind = match network {
-            "mainnet" | "bitcoin" => Network::Bitcoin,
-            "testnet" | "testnet3" => Network::Testnet,
-            "testnet4" => Network::Testnet4,
-            "signet" => Network::Signet,
-            _ => Network::Regtest,
-        };
+        let network_kind = network_kind(network);
         Self {
             network: network.to_string(),
             network_kind,

@@ -9,6 +9,7 @@ mod engine;
 mod header_store;
 mod headers;
 mod methods;
+mod peer_store;
 mod rpc;
 mod state;
 
@@ -44,7 +45,8 @@ struct Args {
     /// Birthday checkpoint block hash (with --birthday-height).
     #[arg(long)]
     birthday_hash: Option<String>,
-    /// Directory to persist each wallet's state (ChangeSet). Omit to disable persistence.
+    /// Directory to persist each wallet's state (ChangeSet), the block header chain and
+    /// the peers that served filters. Omit to disable persistence.
     #[arg(long)]
     data_dir: Option<PathBuf>,
     /// SOCKS5 proxy to route the P2P sync through (Tor default: 127.0.0.1:9050).
@@ -57,11 +59,20 @@ async fn main() {
     tracing_subscriber::fmt().with_target(false).init();
     let args = Args::parse();
 
-    let peers: Vec<IpAddr> = args
+    let configured: Vec<IpAddr> = args
         .peers
         .split(',')
         .filter_map(|s| s.trim().parse().ok())
         .collect();
+    // Peers that served filters last time go after the configured ones, so a restart
+    // need not ask the DNS seeds again.
+    let peers = match &args.data_dir {
+        Some(dir) => {
+            let remembered = peer_store::load(&peer_store::path_for(dir, state::network_kind(&args.network)));
+            peer_store::merge(&configured, &remembered)
+        }
+        None => configured,
+    };
     let birthday = match (args.birthday_height, args.birthday_hash.clone()) {
         (Some(h), Some(hash)) => Some((h, hash)),
         _ => None,
