@@ -115,7 +115,11 @@ GBH_HEIGHT=$(SRV /wallet/cormorant "{\"id\":1,\"method\":\"getblockheader\",\"pa
 # listdescriptors: range como array
 RANGE_OK=$(SRV /wallet/cormorant '{"id":1,"method":"listdescriptors","params":[false]}' | python3 -I -c "import sys,json;r=json.load(sys.stdin)['result']['descriptors'][0]['range'];print('yes' if isinstance(r,list) else 'no')")
 [ "$RANGE_OK" = "yes" ] || fail "listdescriptors range no es array"
+# getblockchaininfo: time y mediantime del mejor bloque, iguales a los de bitcoind
+read -r BEST N_TIME N_MTP < <(SRV / '{"id":1,"method":"getblockchaininfo","params":[]}' | python3 -I -c "import sys,json;r=json.load(sys.stdin)['result'];print(r['bestblockhash'],r['time'],r['mediantime'])")
+read -r C_TIME C_MTP < <(BCLI getblockheader "$BEST" | python3 -I -c "import sys,json;r=json.load(sys.stdin);print(r['time'],r['mediantime'])")
+[ "$N_TIME $N_MTP" = "$C_TIME $C_MTP" ] || fail "getblockchaininfo time/mediantime=$N_TIME/$N_MTP, bitcoind $C_TIME/$C_MTP"
 
 echo
-echo "PASS: txs=$GOT_TXS balance=$GOT_BTC getblockheader.height=$GBH_HEIGHT range=array"
+echo "PASS: txs=$GOT_TXS balance=$GOT_BTC getblockheader.height=$GBH_HEIGHT range=array mediantime=$N_MTP"
 exit 0

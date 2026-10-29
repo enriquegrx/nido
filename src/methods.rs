@@ -221,14 +221,20 @@ pub async fn dispatch(
                     min_prog = min_prog.min(e.progress());
                 }
             }
+            // Real block times from the header chain; the stub value only without it.
+            let (time, mediantime) = match &state.headers {
+                Some(headers) => headers.times(best_h).await,
+                None => None,
+            }
+            .unwrap_or((1296688602, 1296688602));
             Ok(json!({
                 "chain": state.network,
                 "blocks": best_h,
                 "headers": best_h,
                 "bestblockhash": best_hash,
                 "difficulty": 1,
-                "time": 1296688602,
-                "mediantime": 1296688602,
+                "time": time,
+                "mediantime": mediantime,
                 "verificationprogress": if all_synced { 1.0 } else { min_prog / 100.0 },
                 "initialblockdownload": !all_synced,
                 "pruned": false,

@@ -204,6 +204,17 @@ impl HeaderChain {
         Some((height, store.header_at(height)?, store.tip()))
     }
 
+    /// Time and median time past (median of the last 11 block times, as Core
+    /// reports `mediantime`) of the block at `height`.
+    pub async fn times(&self, height: u32) -> Option<(u32, u32)> {
+        let store = self.read();
+        let time = store.header_at(height)?.time;
+        let times: Vec<u32> = (height.saturating_sub(10)..=height)
+            .filter_map(|h| store.header_at(h).map(|hd| hd.time))
+            .collect();
+        Some((time, median_time(times)))
+    }
+
     fn read(&self) -> std::sync::RwLockReadGuard<'_, HeaderStore> {
         read(&self.store)
     }
@@ -357,6 +368,12 @@ async fn follow(
     }
 }
 
+/// Median of block times; Core takes the middle element of the sorted window.
+fn median_time(mut times: Vec<u32>) -> u32 {
+    times.sort_unstable();
+    times.get(times.len() / 2).copied().unwrap_or(0)
+}
+
 fn read(store: &Store) -> std::sync::RwLockReadGuard<'_, HeaderStore> {
     store.read().unwrap_or_else(|e| e.into_inner())
 }
@@ -440,6 +457,15 @@ mod tests {
         assert_eq!(start(Birthday::At(0), 1_000, 700).await, 700);
         assert_eq!(start(Birthday::At(time(900)), 1_000, 700).await, 888, "later birthday wins");
         assert_eq!(start(Birthday::Now, 1_000, 999).await, 994, "now is respected");
+    }
+
+    #[test]
+    fn median_time_is_the_middle_of_the_sorted_window() {
+        assert_eq!(median_time(vec![5, 1, 9, 3, 7, 11, 2, 8, 4, 10, 6]), 6);
+        assert_eq!(median_time(vec![30, 10, 20]), 20);
+        // Fewer than 11 near genesis; an even count takes the upper middle, like Core.
+        assert_eq!(median_time(vec![1, 4]), 4);
+        assert_eq!(median_time(vec![7]), 7);
     }
 
     #[test]
