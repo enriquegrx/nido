@@ -9,12 +9,13 @@
 use std::future::Future;
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
+use std::sync::{Arc, RwLock};
 
 use anyhow::{anyhow, Result};
 use bdk_wallet::bitcoin::block::Header;
 use bdk_wallet::bitcoin::{BlockHash, Network};
 use bip157::chain::{BlockHeaderChanges, ChainState};
-use bip157::{Builder, Client, Event, HashCheckpoint, Requester, Socks5Proxy, TrustedPeer};
+use bip157::{Builder, Client, Event, HashCheckpoint, Socks5Proxy, TrustedPeer};
 
 use crate::header_store::{self, HeaderStore};
 use tokio::sync::watch;
@@ -84,9 +85,28 @@ enum SyncState {
     Failed,
 }
 
-/// The headers-only Kyoto node shared by all wallets.
+/// Headers kept below the oldest one a Kyoto node starts from, so it can follow a
+/// reorg up to this deep.
+const REORG_DEPTH: u32 = 100;
+/// A node that downloaded more headers than this is restarted once synced, so Kyoto
+/// drops the copies it accumulated (Nido reads them from its own store).
+const COMPACT_AFTER: u32 = 10_000;
+
+/// Root of the snapshot a Kyoto node starts from: below the first header of the
+/// current difficulty period (Kyoto checks the next retarget against it) and at
+/// least `REORG_DEPTH` below the tip.
+fn snapshot_root(tip: u32, network: Network) -> u32 {
+    let period = network.params().difficulty_adjustment_interval() as u32;
+    let period_start = tip / period * period;
+    period_start.saturating_sub(1).min(tip.saturating_sub(REORG_DEPTH))
+}
+
+type Store = Arc<RwLock<HeaderStore>>;
+
+/// The verified header chain shared by all wallets, kept up to date by a
+/// headers-only Kyoto node.
 pub struct HeaderChain {
-    requester: Requester,
+    store: Store,
     network: Network,
     state: watch::Receiver<SyncState>,
 }
@@ -100,83 +120,34 @@ impl HeaderChain {
         socks5: Option<SocketAddr>,
         data_dir: Option<&Path>,
     ) -> HeaderChain {
-        let mut builder = Builder::new(network).headers_only_sync();
-        let mut store = None;
-        if let Some(dir) = data_dir {
-            let path = header_store::path_for(dir, network);
-            let _ = std::fs::create_dir_all(dir);
-            let t0 = std::time::Instant::now();
-            let snapshot = header_store::load(&path, network).unwrap_or_else(|e| {
-                tracing::warn!("no se pudieron leer las cabeceras de {path:?}: {e}; las bajo de nuevo");
-                let _ = std::fs::remove_file(&path);
-                None
-            });
-            let tip = snapshot.as_ref().map(|s| s.len() as u32 - 1).unwrap_or(0);
-            if let Some(snapshot) = snapshot {
-                tracing::info!("cabeceras cargadas de disco hasta {tip} en {:.1} s", t0.elapsed().as_secs_f64());
-                builder = builder.chain_state(ChainState::Snapshot(snapshot));
+        let store = match data_dir {
+            Some(dir) => {
+                let path = header_store::path_for(dir, network);
+                let _ = std::fs::create_dir_all(dir);
+                let t0 = std::time::Instant::now();
+                match HeaderStore::open(&path, network) {
+                    Ok(s) => {
+                        if s.tip() > 0 {
+                            tracing::info!(
+                                "cabeceras cargadas de disco hasta {} en {:.1} s",
+                                s.tip(),
+                                t0.elapsed().as_secs_f64()
+                            );
+                        }
+                        s
+                    }
+                    Err(e) => {
+                        tracing::warn!("no se guardarán las cabeceras en {path:?}: {e}");
+                        HeaderStore::in_memory(network)
+                    }
+                }
             }
-            match HeaderStore::open(&path, tip) {
-                Ok(s) => store = Some(s),
-                Err(e) => tracing::warn!("no se guardarán las cabeceras en {path:?}: {e}"),
-            }
-        }
-        for ip in peers {
-            builder = builder.add_peer(TrustedPeer::from_ip(*ip));
-        }
-        if let Some(proxy) = socks5 {
-            builder = builder.socks5_proxy(Socks5Proxy::new(proxy));
-        }
-        let (node, client) = builder.build();
-        let Client { requester, mut info_rx, mut warn_rx, mut event_rx } = client;
+            None => HeaderStore::in_memory(network),
+        };
+        let store = Arc::new(RwLock::new(store));
         let (tx, state) = watch::channel(SyncState::Syncing);
-
-        {
-            let tx = tx.clone();
-            tokio::spawn(async move {
-                if let Err(e) = node.run().await {
-                    tracing::warn!("nodo de cabeceras detenido: {e:?}");
-                }
-                tx.send_if_modified(|s| {
-                    let was_synced = *s == SyncState::Synced;
-                    *s = SyncState::Failed;
-                    !was_synced
-                });
-            });
-        }
-        tokio::spawn(async move {
-            while let Some(event) = event_rx.recv().await {
-                match event {
-                    Event::ChainUpdate(changes) => {
-                        if let Some(s) = store.as_mut() {
-                            if let Err(e) = save_changes(s, changes) {
-                                tracing::warn!("no se pudo guardar una cabecera: {e}; dejo de guardarlas");
-                                store = None;
-                            }
-                        }
-                    }
-                    Event::FiltersSynced(update) => {
-                        if let Some(s) = store.as_mut() {
-                            let _ = s.flush();
-                        }
-                        if *tx.borrow() != SyncState::Synced {
-                            tracing::info!("cabeceras sincronizadas hasta {}", update.tip.height);
-                        }
-                        let _ = tx.send(SyncState::Synced);
-                    }
-                    _ => {}
-                }
-            }
-        });
-        // Drain the logging channels so the node never waits on them.
-        tokio::spawn(async move { while info_rx.recv().await.is_some() {} });
-        tokio::spawn(async move {
-            while let Some(w) = warn_rx.recv().await {
-                tracing::debug!("cabeceras: {w}");
-            }
-        });
-
-        HeaderChain { requester, network, state }
+        tokio::spawn(follow(network, peers.to_vec(), socks5, store.clone(), tx));
+        HeaderChain { store, network, state }
     }
 
     /// Checkpoint to recover a wallet from: the block just before its start height.
@@ -200,48 +171,110 @@ impl HeaderChain {
 
     /// Hash of the block at `height` in the header chain, if synced that far.
     pub async fn block_hash(&self, height: u32) -> Option<BlockHash> {
-        if height == 0 {
-            return Some(HashCheckpoint::from_genesis(self.network).hash);
-        }
-        let ih = self.requester.get_header(height).await.ok().flatten()?;
-        Some(ih.header.block_hash())
+        Some(self.read().header_at(height)?.block_hash())
     }
 
     /// Height and header of the block with `hash`, plus the current tip height.
     pub async fn header(&self, hash: BlockHash) -> Option<(u32, Header, u32)> {
-        let height = self.requester.height_of_hash(hash).await.ok().flatten()?;
-        let ih = self.requester.get_header(height).await.ok().flatten()?;
-        let tip = self.requester.chain_tip().await.ok()?.height;
-        Some((height, ih.header, tip))
+        let store = self.read();
+        let height = store.height_of(hash)?;
+        Some((height, store.header_at(height)?, store.tip()))
+    }
+
+    fn read(&self) -> std::sync::RwLockReadGuard<'_, HeaderStore> {
+        self.store.read().unwrap_or_else(|e| e.into_inner())
     }
 
     async fn derive(&self, birthday: Birthday, desc: &str) -> Result<HashCheckpoint> {
-        let req = &self.requester;
-        let tip = req.chain_tip().await.map_err(|e| anyhow!("chain_tip: {e:?}"))?.height;
+        let tip = self.read().tip();
         let floor = script_floor(desc, self.network);
-        let time_at = |h: u32| async move {
-            req.get_header(h)
-                .await
-                .map_err(|e| anyhow!("get_header({h}): {e:?}"))?
-                .map(|ih| ih.header.time as i64)
-                .ok_or_else(|| anyhow!("no hay cabecera en {h}"))
-        };
-        let start = start_height(birthday, tip, floor, time_at).await?;
-        // Recovery scans the blocks after the checkpoint; the chain starts after genesis,
-        // so height 0 is not retrievable and maps to the genesis checkpoint.
+        let header_at = |h: u32| self.read().header_at(h).ok_or_else(|| anyhow!("no hay cabecera en {h}"));
+        let start = start_height(birthday, tip, floor, |h| {
+            let t = header_at(h).map(|hd| hd.time as i64);
+            async move { t }
+        })
+        .await?;
+        // Recovery scans the blocks after the checkpoint.
         let cp_height = start.saturating_sub(1);
-        let cp = if cp_height == 0 {
-            HashCheckpoint::from_genesis(self.network)
-        } else {
-            let ih = req
-                .get_header(cp_height)
-                .await
-                .map_err(|e| anyhow!("get_header({cp_height}): {e:?}"))?
-                .ok_or_else(|| anyhow!("no hay cabecera en {cp_height}"))?;
-            HashCheckpoint::new(cp_height, ih.header.block_hash())
-        };
+        let cp = HashCheckpoint::new(cp_height, header_at(cp_height)?.block_hash());
         tracing::info!("birthday {birthday:?} (suelo {floor}) -> escaneo desde {start}");
         Ok(cp)
+    }
+}
+
+/// Run headers-only Kyoto nodes that mirror every chain change into `store`. Each
+/// node starts from a recent snapshot of the store; one that had to download many
+/// headers is replaced once synced, so their copies in Kyoto are freed.
+async fn follow(
+    network: Network,
+    peers: Vec<IpAddr>,
+    socks5: Option<SocketAddr>,
+    store: Store,
+    tx: watch::Sender<SyncState>,
+) {
+    loop {
+        let (root, tip) = {
+            let s = store.read().unwrap_or_else(|e| e.into_inner());
+            (snapshot_root(s.tip(), network), s.tip())
+        };
+        let snapshot = store.read().unwrap_or_else(|e| e.into_inner()).snapshot(root);
+        let mut builder = Builder::new(network).headers_only_sync().chain_state(ChainState::Snapshot(snapshot));
+        for ip in &peers {
+            builder = builder.add_peer(TrustedPeer::from_ip(*ip));
+        }
+        if let Some(proxy) = socks5 {
+            builder = builder.socks5_proxy(Socks5Proxy::new(proxy));
+        }
+        let (node, client) = builder.build();
+        let Client { requester, mut info_rx, mut warn_rx, mut event_rx } = client;
+        let running = tokio::spawn(node.run());
+        // Drain the logging channels so the node never waits on them.
+        tokio::spawn(async move { while info_rx.recv().await.is_some() {} });
+        tokio::spawn(async move {
+            while let Some(w) = warn_rx.recv().await {
+                tracing::debug!("cabeceras: {w}");
+            }
+        });
+
+        let mut saving = true;
+        let mut compact = false;
+        while let Some(event) = event_rx.recv().await {
+            match event {
+                Event::ChainUpdate(changes) if saving => {
+                    let mut s = store.write().unwrap_or_else(|e| e.into_inner());
+                    if let Err(e) = save_changes(&mut s, changes) {
+                        tracing::warn!("no se pudo guardar una cabecera: {e}; dejo de guardarlas");
+                        saving = false;
+                    }
+                }
+                Event::FiltersSynced(update) => {
+                    if *tx.borrow() != SyncState::Synced {
+                        tracing::info!("cabeceras sincronizadas hasta {}", update.tip.height);
+                    }
+                    let _ = tx.send(SyncState::Synced);
+                    if update.tip.height > tip + COMPACT_AFTER {
+                        compact = true;
+                        let _ = requester.shutdown();
+                        break;
+                    }
+                }
+                _ => {}
+            }
+        }
+        match running.await {
+            Ok(Ok(())) if compact => {
+                tracing::info!("nodo de cabeceras reiniciado desde un checkpoint reciente para liberar memoria");
+                continue;
+            }
+            Ok(Err(e)) => tracing::warn!("nodo de cabeceras detenido: {e:?}"),
+            _ => {}
+        }
+        tx.send_if_modified(|s| {
+            let was_synced = *s == SyncState::Synced;
+            *s = SyncState::Failed;
+            !was_synced
+        });
+        return;
     }
 }
 
@@ -252,8 +285,7 @@ fn save_changes(store: &mut HeaderStore, changes: BlockHeaderChanges) -> Result<
         BlockHeaderChanges::Connected(ih) => store.put(&ih),
         BlockHeaderChanges::Reorganized { mut accepted, .. } => {
             accepted.sort_by_key(|ih| ih.height);
-            accepted.iter().try_for_each(|ih| store.put(ih))?;
-            store.flush()
+            accepted.iter().try_for_each(|ih| store.put(ih))
         }
         BlockHeaderChanges::ForkAdded(_) => Ok(()),
     }
@@ -302,6 +334,17 @@ mod tests {
         assert_eq!(start(Birthday::At(0), 1_000, 700).await, 700);
         assert_eq!(start(Birthday::At(time(900)), 1_000, 700).await, 888, "later birthday wins");
         assert_eq!(start(Birthday::Now, 1_000, 999).await, 994, "now is respected");
+    }
+
+    #[test]
+    fn snapshot_root_covers_the_retarget_period_and_reorg_depth() {
+        // Mid-period: the root sits just below the period start (482 * 2016 = 971_712).
+        assert_eq!(snapshot_root(973_614, Network::Bitcoin), 971_711);
+        // Right after a retarget: the reorg depth reaches lower than the period start.
+        assert_eq!(snapshot_root(971_762, Network::Bitcoin), 971_662);
+        // Short chains start at genesis.
+        assert_eq!(snapshot_root(50, Network::Bitcoin), 0);
+        assert_eq!(snapshot_root(0, Network::Regtest), 0);
     }
 
     #[test]
