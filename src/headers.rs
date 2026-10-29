@@ -209,6 +209,16 @@ impl HeaderChain {
         Some((height, store.header_at(height)?, store.tip()))
     }
 
+    /// Height and hash of the tip, and whether the headers are still downloading.
+    pub async fn tip(&self) -> (u32, BlockHash, bool) {
+        let store = self.read();
+        let tip = store.tip();
+        // header_at(0) is the genesis header, which is always present.
+        let header = store.header_at(tip).or_else(|| store.header_at(0)).expect("genesis header");
+        let hash = header.block_hash();
+        (tip, hash, *self.state.borrow() == SyncState::Syncing)
+    }
+
     /// Time and median time past (median of the last 11 block times, as Core
     /// reports `mediantime`) of the block at `height`.
     pub async fn times(&self, height: u32) -> Option<(u32, u32)> {

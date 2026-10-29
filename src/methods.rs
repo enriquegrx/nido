@@ -274,6 +274,24 @@ pub async fn dispatch(
         })),
         "getblockchaininfo" => {
             let engs = engines(state).await;
+            if let (true, Some(headers)) = (engs.is_empty(), &state.headers) {
+                // No wallet engine yet: report the header chain, like a node whose
+                // blocks are its headers, still in initial download while they arrive.
+                let (h, hash, downloading) = headers.tip().await;
+                let (time, mediantime) = headers.times(h).await.unwrap_or((0, 0));
+                let genesis_time = headers.times(0).await.map_or(0, |(t, _)| t);
+                let now = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map_or(0, |d| d.as_secs());
+                return Ok(json!({
+                    "chain": state.network, "blocks": h, "headers": h,
+                    "bestblockhash": hash.to_string(), "difficulty": 1,
+                    "time": time, "mediantime": mediantime,
+                    "verificationprogress": if downloading { chain_progress(time, genesis_time, now) } else { 1.0 },
+                    "initialblockdownload": downloading, "pruned": false,
+                    "size_on_disk": 0, "warnings": [],
+                }));
+            }
             if engs.is_empty() {
                 let (h, hash) = state.stub_tip();
                 return Ok(json!({
@@ -608,10 +626,30 @@ pub async fn dispatch(
     }
 }
 
+/// Share of the chain's history covered by a tip mined at `tip_time`, from 0 to 1:
+/// how far it is from genesis towards `now` (unix seconds).
+fn chain_progress(tip_time: u32, genesis_time: u32, now: u64) -> f64 {
+    let span = now.saturating_sub(genesis_time as u64);
+    if span == 0 {
+        return 1.0;
+    }
+    (tip_time.saturating_sub(genesis_time) as f64 / span as f64).min(1.0)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::state::AppState;
+
+    #[test]
+    fn chain_progress_is_the_share_of_time_since_genesis() {
+        assert_eq!(chain_progress(1_000, 1_000, 2_000), 0.0);
+        assert_eq!(chain_progress(1_500, 1_000, 2_000), 0.5);
+        assert_eq!(chain_progress(2_000, 1_000, 2_000), 1.0);
+        // A tip ahead of the local clock, or no time since genesis, is complete.
+        assert_eq!(chain_progress(2_500, 1_000, 2_000), 1.0);
+        assert_eq!(chain_progress(1_000, 1_000, 1_000), 1.0);
+    }
 
     #[test]
     fn birthday_takes_the_earliest_timestamp_over_now() {

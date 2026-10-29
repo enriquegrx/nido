@@ -86,6 +86,14 @@ SRV_PID=$!
 for i in $(seq 1 20); do
   SRV / '{"id":1,"method":"getnetworkinfo","params":[]}' | grep -q result && break; sleep 0.5
 done
+# Before any wallet: getblockchaininfo reports the header chain tip, as bitcoind does,
+# with initialblockdownload until the headers are synced.
+for i in $(seq 1 40); do
+  read -r PRE_IBD PRE_BLOCKS PRE_BEST < <(SRV / '{"id":1,"method":"getblockchaininfo","params":[]}' | python3 -I -c "import sys,json;r=json.load(sys.stdin)['result'];print(r['initialblockdownload'],r['blocks'],r['bestblockhash'])")
+  [ "$PRE_IBD" = "False" ] && break; sleep 0.5
+done
+[ "$PRE_IBD" = "False" ] || fail "getblockchaininfo sin wallet sigue en initialblockdownload"
+[ "$PRE_BLOCKS $PRE_BEST" = "$(BCLI getblockcount) $(BCLI getbestblockhash)" ] || fail "getblockchaininfo sin wallet: blocks/bestblockhash=$PRE_BLOCKS/$PRE_BEST, bitcoind $(BCLI getblockcount)/$(BCLI getbestblockhash)"
 
 echo "### 4. flujo Cormorant: createwallet + importdescriptors"
 SRV /wallet/cormorant '{"id":1,"method":"createwallet","params":["cormorant"]}' >/dev/null
