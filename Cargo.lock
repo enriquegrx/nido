@@ -228,9 +228,9 @@ checksum = "32637268377fc7b10a8c6d51de3e7fba1ce5dd371a96e342b34e6078db558e7f"
 
 [[package]]
 name = "bip157"
-version = "0.8.0"
+version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6f266f15d0ab3f322d0d9db39db442f148a407c840e5eb2a54074b0ff011f85f"
+checksum = "467c3414d72f1393576c2c86f13ae04dd55da722f1c364bbede5dc9805995421"
 dependencies = [
  "bip324",
  "bitcoin",
