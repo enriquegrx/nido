@@ -254,7 +254,8 @@ pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer) {
 fn ip_of(addr: AddrV2) -> Option<IpAddr> {
     match addr {
         AddrV2::Ipv4(ip) => Some(IpAddr::V4(ip)),
-        AddrV2::Ipv6(ip) => Some(IpAddr::V6(ip)),
+        // An IPv4 peer reported as IPv4-mapped IPv6 is stored as IPv4, once.
+        AddrV2::Ipv6(ip) => Some(IpAddr::V6(ip).to_canonical()),
         _ => None,
     }
 }
@@ -491,6 +492,14 @@ mod tests {
         let now = unix_now();
         std::fs::write(dir.path(), format!("1.0.0.1 {} 0\n2.0.0.1 {} 0\n", now + 11 * 60, now + 60)).unwrap();
         assert_eq!(all_sampled(&dir.book(&[])), ips(&["2.0.0.1"]));
+    }
+
+    #[test]
+    fn an_ipv4_mapped_peer_is_stored_as_ipv4() {
+        let mapped = "::ffff:1.2.3.4".parse::<std::net::Ipv6Addr>().unwrap();
+        assert_eq!(ip_of(AddrV2::Ipv6(mapped)), Some(ips(&["1.2.3.4"])[0]));
+        let v6 = "2001:db8::1".parse::<std::net::Ipv6Addr>().unwrap();
+        assert_eq!(ip_of(AddrV2::Ipv6(v6)), Some(IpAddr::V6(v6)));
     }
 
     #[test]

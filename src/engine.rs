@@ -165,7 +165,11 @@ impl Engine {
             builder
                 .build_with_wallet(&wallet, SyncConfig::wallet_recovery_sync(start_cp, range).build())
         }
-        .map_err(|e| anyhow!("build_with_wallet: {e:?}"))?;
+        .map_err(|e| {
+            // No node will run, so free the sampled peer for other nodes.
+            peer_book.release(offer.node);
+            anyhow!("build_with_wallet: {e:?}")
+        })?;
         let (client, logging, mut update_subscriber) = client.subscribe();
 
         let update_applied = Arc::new(AtomicBool::new(false));
