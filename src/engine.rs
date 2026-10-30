@@ -142,8 +142,8 @@ impl Engine {
         }
 
         let mut builder = Builder::new(network);
-        for ip in peers {
-            builder = builder.add_peer(bdk_kyoto::TrustedPeer::from_ip(*ip));
+        for ip in crate::peer_store::kyoto_order(peers) {
+            builder = builder.add_peer(bdk_kyoto::TrustedPeer::from_ip(ip));
         }
         // Route the P2P sync (and the C3 gossip connection) through a SOCKS5 proxy
         // when configured — e.g. Tor at 127.0.0.1:9050 — so the user's IP is not

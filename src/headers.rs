@@ -273,8 +273,8 @@ async fn follow(
             .headers_only_sync()
             .required_peers(if network == Network::Regtest { 1 } else { HEADER_PEERS })
             .chain_state(ChainState::Snapshot(snapshot));
-        for ip in &peers {
-            builder = builder.add_peer(TrustedPeer::from_ip(*ip));
+        for ip in peer_store::kyoto_order(&peers) {
+            builder = builder.add_peer(TrustedPeer::from_ip(ip));
         }
         if let Some(proxy) = socks5 {
             builder = builder.socks5_proxy(Socks5Proxy::new(proxy));

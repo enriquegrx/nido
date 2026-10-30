@@ -46,6 +46,12 @@ pub fn merge(configured: &[IpAddr], remembered: &[IpAddr]) -> Vec<IpAddr> {
     out
 }
 
+/// `peers` in the order to hand them to Kyoto's `add_peer`, so the first is tried first.
+pub fn kyoto_order(peers: &[IpAddr]) -> Vec<IpAddr> {
+    // Kyoto takes them with Vec::pop, last added first.
+    peers.iter().rev().copied().collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,5 +119,13 @@ mod tests {
     fn configured_peers_come_first_without_duplicates() {
         let merged = merge(&ips(&["1.1.1.1", "2.2.2.2"]), &ips(&["2.2.2.2", "3.3.3.3"]));
         assert_eq!(merged, ips(&["1.1.1.1", "2.2.2.2", "3.3.3.3"]));
+    }
+
+    #[test]
+    fn kyoto_tries_the_first_peer_first() {
+        // Kyoto takes its configured peers with Vec::pop, last added first.
+        let mut whitelist = kyoto_order(&ips(&["1.1.1.1", "2.2.2.2", "3.3.3.3"]));
+        let tried: Vec<IpAddr> = std::iter::from_fn(|| whitelist.pop()).collect();
+        assert_eq!(tried, ips(&["1.1.1.1", "2.2.2.2", "3.3.3.3"]));
     }
 }
