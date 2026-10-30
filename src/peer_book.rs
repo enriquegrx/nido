@@ -1,0 +1,469 @@
+//! Nido's own book of peers that served compact filters, after the "tried" table of
+//! Bitcoin Core's `addrman`, at a smaller scale.
+//!
+//! Every Kyoto node (the headers node and each wallet engine) gets its own sample
+//! from the book, at most one peer per network group. The sample is only as large as
+//! the peers the node needs, so when Kyoto rotates a connection it picks from its own
+//! address book (DNS seeds and `getaddr`), and the peers it finds land here through
+//! `peer_info()`. Kyoto does not expose the addresses it learns from `getaddr`, so
+//! this book only holds peers some node has connected to.
+//!
+//! Stored as plain text, one peer per line: `ip last_seen failures`, with the last
+//! time a node was connected to it (Unix seconds) and the offers since then that did
+//! not connect. A bare IP (the format of earlier versions) counts as seen now.
+
+use std::collections::HashMap;
+use std::hash::{BuildHasher, RandomState};
+use std::net::IpAddr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use anyhow::Result;
+use bdk_wallet::bitcoin::p2p::address::AddrV2;
+use bdk_wallet::bitcoin::Network;
+use bip157::Requester;
+
+/// At most this many peers are kept.
+pub const MAX_ENTRIES: usize = 256;
+const DAY: u64 = 24 * 60 * 60;
+/// A peer not connected to for this long is dropped (Core's ADDRMAN_HORIZON).
+const HORIZON: u64 = 30 * DAY;
+/// A peer that failed this many offers in a row (Core's ADDRMAN_MAX_FAILURES)...
+const MAX_FAILURES: u32 = 10;
+/// ...and has not connected for this long (Core's ADDRMAN_MIN_FAIL) is dropped.
+const MIN_FAIL: u64 = 7 * DAY;
+/// After this long, a sampled peer that is not connected counts as a failed offer.
+/// Kyoto gives up on a peer within a few seconds.
+const PROBE_AFTER: Duration = Duration::from_secs(60);
+/// How often the connected peers are recorded.
+const OBSERVE_EVERY: Duration = Duration::from_secs(2 * 60);
+
+pub fn path_for(dir: &Path, network: Network) -> PathBuf {
+    dir.join(format!("peers-{network}.txt"))
+}
+
+/// `peers` in the order to hand them to Kyoto's `add_peer`, so the first is tried first.
+pub fn kyoto_order(peers: &[IpAddr]) -> Vec<IpAddr> {
+    // Kyoto takes them with Vec::pop, last added first.
+    peers.iter().rev().copied().collect()
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Entry {
+    last_seen: u64,
+    failures: u32,
+}
+
+impl Entry {
+    /// Core's `IsTerrible`, for the rules that apply to peers that once connected.
+    fn is_terrible(&self, now: u64) -> bool {
+        let unseen = now.saturating_sub(self.last_seen);
+        unseen > HORIZON || (self.failures >= MAX_FAILURES && unseen > MIN_FAIL)
+    }
+}
+
+/// The peers to give one Kyoto node.
+pub struct Offer {
+    /// Identifies the node in the book while it runs.
+    pub node: u64,
+    /// For `add_peer`, in that order: configured peers are tried first.
+    pub peers: Vec<IpAddr>,
+    /// Sampled peers Kyoto dials straight away; if they are not connected after a
+    /// minute, the offer failed.
+    probed: Vec<IpAddr>,
+}
+
+pub struct PeerBook {
+    path: Option<PathBuf>,
+    /// From `--peers`: always offered first, never stored or sampled.
+    configured: Vec<IpAddr>,
+    inner: Mutex<Inner>,
+}
+
+#[derive(Default)]
+struct Inner {
+    entries: HashMap<IpAddr, Entry>,
+    /// Peers each running node is connected to (or was offered, until it connects).
+    in_use: HashMap<u64, Vec<IpAddr>>,
+    next_node: u64,
+}
+
+impl PeerBook {
+    /// Load the book from `path` (none: keep it in memory only). A missing or
+    /// unreadable file is an empty book; unparseable lines are skipped.
+    pub fn open(path: Option<PathBuf>, configured: Vec<IpAddr>) -> PeerBook {
+        let now = unix_now();
+        let mut entries = HashMap::new();
+        if let Some(text) = path.as_deref().and_then(|p| std::fs::read_to_string(p).ok()) {
+            for line in text.lines() {
+                if let Some((ip, entry)) = parse_line(line, now) {
+                    if !entry.is_terrible(now) && !configured.contains(&ip) {
+                        entries.insert(ip, entry);
+                    }
+                }
+            }
+        }
+        let book = PeerBook { path, configured, inner: Mutex::new(Inner { entries, ..Default::default() }) };
+        book.lock().trim(now);
+        book
+    }
+
+    /// Peers for a node that needs `required` connections: the configured ones,
+    /// then a sample of the book with at most one peer per network group, none in
+    /// the group of a configured peer, preferring peers no other node uses.
+    pub fn offer(&self, required: usize) -> Offer {
+        let mut inner = self.lock();
+        let node = inner.next_node;
+        inner.next_node += 1;
+        let wanted = required.saturating_sub(self.configured.len()).max(1);
+        let sample = inner.sample(wanted, &self.configured, unix_now());
+        inner.in_use.insert(node, sample.clone());
+        let try_order: Vec<IpAddr> = self.configured.iter().chain(&sample).copied().collect();
+        let probed = try_order.iter().take(required).filter(|ip| sample.contains(ip)).copied().collect();
+        Offer { node, peers: kyoto_order(&try_order), probed }
+    }
+
+    /// Record the peers `node` is connected to now.
+    pub fn observe(&self, node: u64, connected: &[IpAddr]) {
+        let now = unix_now();
+        let mut inner = self.lock();
+        for ip in connected {
+            if !self.configured.contains(ip) {
+                inner.entries.insert(*ip, Entry { last_seen: now, failures: 0 });
+            }
+        }
+        inner.in_use.insert(node, connected.to_vec());
+        inner.trim(now);
+        self.save(&inner);
+    }
+
+    /// Count a failed offer for each of `peers`.
+    fn missed(&self, peers: &[IpAddr]) {
+        if peers.is_empty() {
+            return;
+        }
+        let now = unix_now();
+        let mut inner = self.lock();
+        for ip in peers {
+            if let Some(e) = inner.entries.get_mut(ip) {
+                e.failures += 1;
+            }
+        }
+        inner.trim(now);
+        self.save(&inner);
+    }
+
+    /// `node` stopped: its peers are free for other nodes.
+    pub fn release(&self, node: u64) {
+        self.lock().in_use.remove(&node);
+    }
+
+    /// Number of peers in the book.
+    pub fn len(&self) -> usize {
+        self.lock().entries.len()
+    }
+
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn save(&self, inner: &Inner) {
+        let Some(path) = &self.path else { return };
+        let mut lines: Vec<(&IpAddr, &Entry)> = inner.entries.iter().collect();
+        lines.sort_by(|a, b| b.1.last_seen.cmp(&a.1.last_seen).then(a.0.cmp(b.0)));
+        let text: String =
+            lines.iter().map(|(ip, e)| format!("{ip} {} {}\n", e.last_seen, e.failures)).collect();
+        if let Err(e) = write_atomically(path, &text) {
+            tracing::warn!("no se pudieron guardar los peers en {path:?}: {e}");
+        }
+    }
+}
+
+impl Inner {
+    fn sample(&self, n: usize, configured: &[IpAddr], now: u64) -> Vec<IpAddr> {
+        let busy = |ip: &IpAddr| self.in_use.values().any(|v| v.contains(ip));
+        // Random order, peers in use by another node last.
+        let random = RandomState::new();
+        let mut candidates: Vec<IpAddr> = self
+            .entries
+            .iter()
+            .filter(|(ip, e)| !e.is_terrible(now) && !configured.contains(ip))
+            .map(|(ip, _)| *ip)
+            .collect();
+        candidates.sort_by_key(|ip| (busy(ip), random.hash_one(ip)));
+        let mut groups: Vec<Vec<u8>> = configured.iter().map(net_group).collect();
+        let mut out = Vec::new();
+        for ip in candidates {
+            if out.len() == n {
+                break;
+            }
+            let group = net_group(&ip);
+            if !groups.contains(&group) {
+                groups.push(group);
+                out.push(ip);
+            }
+        }
+        out
+    }
+
+    /// Drop terrible peers, then the least recently seen beyond `MAX_ENTRIES`.
+    fn trim(&mut self, now: u64) {
+        self.entries.retain(|_, e| !e.is_terrible(now));
+        if self.entries.len() > MAX_ENTRIES {
+            let mut by_age: Vec<(IpAddr, u64)> = self.entries.iter().map(|(ip, e)| (*ip, e.last_seen)).collect();
+            by_age.sort_by_key(|(_, seen)| *seen);
+            let excess = self.entries.len() - MAX_ENTRIES;
+            for (ip, _) in by_age.into_iter().take(excess) {
+                self.entries.remove(&ip);
+            }
+        }
+    }
+}
+
+/// While the node behind `requester` runs, record its peers in `book`, and count a
+/// failed offer for the sampled peers it did not connect to.
+pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer) {
+    tokio::time::sleep(PROBE_AFTER).await;
+    let mut first = true;
+    // peer_info fails once the node stops.
+    while let Ok(info) = requester.peer_info().await {
+        let connected: Vec<IpAddr> = info.into_iter().filter_map(|(addr, _)| ip_of(addr)).collect();
+        if first {
+            let missed: Vec<IpAddr> = offer.probed.iter().filter(|ip| !connected.contains(ip)).copied().collect();
+            book.missed(&missed);
+            first = false;
+        }
+        book.observe(offer.node, &connected);
+        tokio::time::sleep(OBSERVE_EVERY).await;
+    }
+    book.release(offer.node);
+}
+
+fn ip_of(addr: AddrV2) -> Option<IpAddr> {
+    match addr {
+        AddrV2::Ipv4(ip) => Some(IpAddr::V4(ip)),
+        AddrV2::Ipv6(ip) => Some(IpAddr::V6(ip)),
+        _ => None,
+    }
+}
+
+/// The /16 of an IPv4 address or the /32 of an IPv6 one, as Core groups peers
+/// without an asmap.
+fn net_group(ip: &IpAddr) -> Vec<u8> {
+    match ip.to_canonical() {
+        IpAddr::V4(v4) => vec![4, v4.octets()[0], v4.octets()[1]],
+        IpAddr::V6(v6) => [&[6u8][..], &v6.octets()[..4]].concat(),
+    }
+}
+
+fn parse_line(line: &str, now: u64) -> Option<(IpAddr, Entry)> {
+    let mut parts = line.split_whitespace();
+    let ip = parts.next()?.parse().ok()?;
+    let entry = match (parts.next(), parts.next()) {
+        (None, _) => Entry { last_seen: now, failures: 0 },
+        (Some(seen), Some(failures)) => Entry { last_seen: seen.parse().ok()?, failures: failures.parse().ok()? },
+        (Some(_), None) => return None,
+    };
+    Some((ip, entry))
+}
+
+fn write_atomically(path: &Path, text: &str) -> Result<()> {
+    // Write a sibling file and rename it, so a crash never leaves half a book.
+    let tmp = path.with_extension("txt.tmp");
+    std::fs::write(&tmp, text)?;
+    std::fs::rename(&tmp, path)?;
+    Ok(())
+}
+
+fn unix_now() -> u64 {
+    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Scratch(PathBuf);
+
+    impl Scratch {
+        fn new(name: &str) -> Scratch {
+            let dir = std::env::temp_dir().join(format!("nido-peers-{}-{name}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&dir);
+            std::fs::create_dir_all(&dir).unwrap();
+            Scratch(dir)
+        }
+
+        fn path(&self) -> PathBuf {
+            path_for(&self.0, Network::Bitcoin)
+        }
+
+        fn book(&self, configured: &[&str]) -> PeerBook {
+            PeerBook::open(Some(self.path()), ips(configured))
+        }
+    }
+
+    impl Drop for Scratch {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn ips(v: &[&str]) -> Vec<IpAddr> {
+        v.iter().map(|s| s.parse().unwrap()).collect()
+    }
+
+    fn sorted(mut v: Vec<IpAddr>) -> Vec<IpAddr> {
+        v.sort();
+        v
+    }
+
+    /// Every peer the book would ever sample, taking one per offer until none is left.
+    fn all_sampled(book: &PeerBook) -> Vec<IpAddr> {
+        let mut out = Vec::new();
+        loop {
+            let offer = book.offer(1);
+            match offer.peers.first() {
+                Some(ip) if !out.contains(ip) && !book.configured.contains(ip) => out.push(*ip),
+                // Each offer keeps its peer busy, so the next prefers another.
+                _ => return sorted(out),
+            }
+        }
+    }
+
+    #[test]
+    fn kyoto_tries_the_first_peer_first() {
+        // Kyoto takes its configured peers with Vec::pop, last added first.
+        let mut whitelist = kyoto_order(&ips(&["1.1.1.1", "2.2.2.2", "3.3.3.3"]));
+        let tried: Vec<IpAddr> = std::iter::from_fn(|| whitelist.pop()).collect();
+        assert_eq!(tried, ips(&["1.1.1.1", "2.2.2.2", "3.3.3.3"]));
+    }
+
+    #[test]
+    fn observed_peers_are_saved_and_load_back() {
+        let dir = Scratch::new("roundtrip");
+        let book = dir.book(&[]);
+        let offer = book.offer(3);
+        book.observe(offer.node, &ips(&["1.2.3.4", "2001:db8::1", "5.6.7.8"]));
+        let again = dir.book(&[]);
+        assert_eq!(again.len(), 3);
+        assert_eq!(all_sampled(&again), sorted(ips(&["1.2.3.4", "2001:db8::1", "5.6.7.8"])));
+    }
+
+    #[test]
+    fn a_file_from_an_earlier_version_still_loads() {
+        // One IP per line, as peer_store wrote it; bad lines are skipped.
+        let dir = Scratch::new("old");
+        std::fs::write(dir.path(), "1.2.3.4\nnot an ip\n\n 5.6.7.8 \n").unwrap();
+        let book = dir.book(&[]);
+        assert_eq!(all_sampled(&book), ips(&["1.2.3.4", "5.6.7.8"]));
+        // Loaded peers count as seen now, so the next save keeps them.
+        book.observe(book.offer(1).node, &[]);
+        assert_eq!(dir.book(&[]).len(), 2);
+    }
+
+    #[test]
+    fn peers_are_dropped_by_cores_rules() {
+        let dir = Scratch::new("terrible");
+        let now = unix_now();
+        let text = format!(
+            "1.0.0.1 {} 0\n1.1.0.1 {} 0\n1.2.0.1 {} 10\n1.3.0.1 {} 10\n1.4.0.1 {} 9\n",
+            now - 31 * DAY, // not seen in 30 days: dropped
+            now - 29 * DAY, // kept
+            now - 8 * DAY,  // 10 failures and not seen in 7 days: dropped
+            now - DAY,      // 10 failures but seen recently: kept
+            now - 8 * DAY,  // 9 failures: kept, until one more
+        );
+        std::fs::write(dir.path(), text).unwrap();
+        let book = dir.book(&[]);
+        assert_eq!(all_sampled(&book), ips(&["1.1.0.1", "1.3.0.1", "1.4.0.1"]));
+        book.missed(&ips(&["1.4.0.1"]));
+        assert_eq!(all_sampled(&dir.book(&[])), ips(&["1.1.0.1", "1.3.0.1"]));
+    }
+
+    #[test]
+    fn a_connection_clears_the_failures() {
+        let dir = Scratch::new("clear");
+        std::fs::write(dir.path(), format!("1.4.0.1 {} 9\n", unix_now() - 8 * DAY)).unwrap();
+        let book = dir.book(&[]);
+        book.observe(book.offer(1).node, &ips(&["1.4.0.1"]));
+        book.missed(&ips(&["1.4.0.1"]));
+        assert_eq!(dir.book(&[]).len(), 1);
+    }
+
+    #[test]
+    fn the_book_keeps_at_most_max_entries_most_recent_first() {
+        let dir = Scratch::new("cap");
+        let now = unix_now();
+        let text: String = (0..MAX_ENTRIES + 10)
+            .map(|i| format!("10.{}.{}.1 {} 0\n", i / 256, i % 256, now - i as u64))
+            .collect();
+        std::fs::write(dir.path(), text).unwrap();
+        let book = dir.book(&[]);
+        assert_eq!(book.len(), MAX_ENTRIES);
+        book.observe(book.offer(1).node, &[]);
+        let saved = std::fs::read_to_string(dir.path()).unwrap();
+        assert_eq!(saved.lines().count(), MAX_ENTRIES);
+        // The 10 oldest went.
+        assert!(!saved.contains(&format!("10.1.{}.1 ", MAX_ENTRIES + 9 - 256)));
+        assert!(saved.starts_with("10.0.0.1 "));
+    }
+
+    #[test]
+    fn configured_peers_go_first_and_are_not_stored() {
+        let dir = Scratch::new("configured");
+        let book = dir.book(&["9.9.9.9", "8.8.8.8"]);
+        let offer = book.offer(1);
+        book.observe(offer.node, &ips(&["9.9.9.9", "1.2.3.4"]));
+        let offer = book.offer(3);
+        // add_peer order: Kyoto pops 9.9.9.9 first, then 8.8.8.8, then the sample.
+        assert_eq!(offer.peers, ips(&["1.2.3.4", "8.8.8.8", "9.9.9.9"]));
+        assert_eq!(offer.probed, ips(&["1.2.3.4"]));
+        assert_eq!(std::fs::read_to_string(dir.path()).unwrap().lines().count(), 1);
+    }
+
+    #[test]
+    fn a_sample_takes_one_peer_per_network_group() {
+        let dir = Scratch::new("groups");
+        let book = dir.book(&["7.7.0.1"]);
+        let offer = book.offer(1);
+        book.observe(
+            offer.node,
+            &ips(&["1.1.0.1", "1.1.200.2", "2.2.0.1", "7.7.9.9", "2001:db8:1::1", "2001:db8:2::1", "3.3.0.1"]),
+        );
+        book.release(offer.node);
+        let sample: Vec<IpAddr> = book.offer(10).peers.into_iter().filter(|ip| *ip != ips(&["7.7.0.1"])[0]).collect();
+        let groups: Vec<Vec<u8>> = sample.iter().map(net_group).collect();
+        // 1.1/16 counts once, 7.7/16 is the configured peer's, the IPv6 pair share a /32.
+        assert_eq!(sample.len(), 4, "{sample:?}");
+        for (i, g) in groups.iter().enumerate() {
+            assert!(!groups[..i].contains(g), "{sample:?}");
+        }
+        assert!(!sample.contains(&ips(&["7.7.9.9"])[0]));
+    }
+
+    #[test]
+    fn each_node_prefers_peers_no_other_node_uses() {
+        let dir = Scratch::new("in-use");
+        let book = dir.book(&[]);
+        let seed = book.offer(1);
+        book.observe(seed.node, &ips(&["1.0.0.1", "2.0.0.1", "3.0.0.1"]));
+        book.release(seed.node);
+        let a = book.offer(1);
+        let b = book.offer(1);
+        let c = book.offer(1);
+        let taken = sorted([&a, &b, &c].iter().flat_map(|o| o.peers.clone()).collect());
+        assert_eq!(taken, ips(&["1.0.0.1", "2.0.0.1", "3.0.0.1"]));
+        // Once a node stops, its peer is free again.
+        book.release(a.node);
+        assert_eq!(book.offer(1).peers, a.peers);
+    }
+
+    #[test]
+    fn an_empty_book_offers_only_the_configured_peers() {
+        let book = PeerBook::open(None, ips(&["9.9.9.9"]));
+        let offer = book.offer(3);
+        assert_eq!(offer.peers, ips(&["9.9.9.9"]));
+        assert!(offer.probed.is_empty());
+    }
+}

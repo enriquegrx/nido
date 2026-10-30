@@ -10,6 +10,7 @@ mod header_store;
 mod headers;
 mod mem;
 mod methods;
+mod peer_book;
 mod peer_store;
 mod rpc;
 mod state;
