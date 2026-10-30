@@ -27,6 +27,8 @@ use bip157::Requester;
 /// At most this many peers are kept.
 pub const MAX_ENTRIES: usize = 256;
 const DAY: u64 = 24 * 60 * 60;
+/// A peer seen further than this in the future is dropped, as Core does.
+const MAX_AHEAD: u64 = 10 * 60;
 /// A peer not connected to for this long is dropped (Core's ADDRMAN_HORIZON).
 const HORIZON: u64 = 30 * DAY;
 /// A peer that failed this many offers in a row (Core's ADDRMAN_MAX_FAILURES)...
@@ -62,7 +64,9 @@ impl Entry {
     /// Core's `IsTerrible`, for the rules that apply to peers that once connected.
     fn is_terrible(&self, now: u64) -> bool {
         let unseen = now.saturating_sub(self.last_seen);
-        unseen > HORIZON || (self.failures >= MAX_FAILURES && unseen > MIN_FAIL)
+        self.last_seen > now + MAX_AHEAD
+            || unseen > HORIZON
+            || (self.failures >= MAX_FAILURES && unseen > MIN_FAIL)
     }
 }
 
@@ -72,7 +76,7 @@ pub struct Offer {
     pub node: u64,
     /// For `add_peer`, in that order: configured peers are tried first.
     pub peers: Vec<IpAddr>,
-    /// Sampled peers Kyoto dials straight away; if they are not connected after a
+    /// The sampled peer Kyoto dials first, if any; if it is not connected after a
     /// minute, the offer failed.
     probed: Vec<IpAddr>,
 }
@@ -123,7 +127,9 @@ impl PeerBook {
         let sample = inner.sample(wanted, &self.configured, unix_now());
         inner.in_use.insert(node, sample.clone());
         let try_order: Vec<IpAddr> = self.configured.iter().chain(&sample).copied().collect();
-        let probed = try_order.iter().take(required).filter(|ip| sample.contains(ip)).copied().collect();
+        // Kyoto dials one peer while behind on headers, and the rest only once
+        // synced, so only the first is sure to be tried within the probe.
+        let probed = try_order.iter().take(1).filter(|ip| sample.contains(ip)).copied().collect();
         Offer { node, peers: kyoto_order(&try_order), probed }
     }
 
@@ -423,7 +429,8 @@ mod tests {
         let offer = book.offer(3);
         // add_peer order: Kyoto pops 9.9.9.9 first, then 8.8.8.8, then the sample.
         assert_eq!(offer.peers, ips(&["1.2.3.4", "8.8.8.8", "9.9.9.9"]));
-        assert_eq!(offer.probed, ips(&["1.2.3.4"]));
+        // Kyoto dials a configured peer first, so the sample cannot fail this offer.
+        assert!(offer.probed.is_empty());
         assert_eq!(std::fs::read_to_string(dir.path()).unwrap().lines().count(), 1);
     }
 
@@ -462,6 +469,28 @@ mod tests {
         // Once a node stops, its peer is free again.
         book.release(a.node);
         assert_eq!(book.offer(1).peers, a.peers);
+    }
+
+    #[test]
+    fn only_the_peer_kyoto_dials_first_can_fail_its_offer() {
+        // While behind on headers Kyoto dials a single peer, so the rest of the sample
+        // may sit untried for longer than the probe.
+        let dir = Scratch::new("probed");
+        let book = dir.book(&[]);
+        let seed = book.offer(1);
+        book.observe(seed.node, &ips(&["1.0.0.1", "2.0.0.1", "3.0.0.1"]));
+        let offer = book.offer(3);
+        assert_eq!(offer.peers.len(), 3);
+        assert_eq!(offer.probed, vec![*offer.peers.last().unwrap()]);
+    }
+
+    #[test]
+    fn a_peer_seen_in_the_future_is_dropped() {
+        // Core's IsTerrible: more than 10 minutes ahead means a bad clock or a bad file.
+        let dir = Scratch::new("future");
+        let now = unix_now();
+        std::fs::write(dir.path(), format!("1.0.0.1 {} 0\n2.0.0.1 {} 0\n", now + 11 * 60, now + 60)).unwrap();
+        assert_eq!(all_sampled(&dir.book(&[])), ips(&["2.0.0.1"]));
     }
 
     #[test]
