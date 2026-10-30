@@ -25,10 +25,9 @@ tracing-subscriber = "0.3.23"
 # bip157 0.8.1 abre varias conexiones al mismo peer cuando saca direcciones de su
 # libreta (en mainnet, las 3 conexiones de cabeceras iban a una sola IP). Usamos
 # solo el commit del fork que lo evita (93f8830, rama fix/peer-selection de
-# ~/projects/kyoto), aún sin publicar. Pendiente de PR upstream; al publicarlo,
-# cambiar la URL local por la de GitHub.
+# semillabitcoin/kyoto). Pendiente de PR upstream.
 [patch.crates-io]
-bip157 = { git = "file:///home/user/projects/kyoto", rev = "93f88302001b74c5dd4db8063cc955cb3032737e" }
+bip157 = { git = "https://github.com/semillabitcoin/kyoto", rev = "93f88302001b74c5dd4db8063cc955cb3032737e" }
 
 # malloc_trim: hand freed memory back to the OS after replacing a Kyoto node.
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
