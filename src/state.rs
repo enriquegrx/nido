@@ -15,6 +15,7 @@ use tokio::sync::RwLock;
 
 use crate::engine::Engine;
 use crate::headers::HeaderChain;
+use crate::peer_book::{self, PeerBook};
 
 /// Regtest genesis block hash (height 0), as returned by `getblockhash 0`.
 const REGTEST_GENESIS: &str = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206";
@@ -24,8 +25,9 @@ pub struct AppState {
     pub network_kind: Network,
     pub rpc_user: String,
     pub rpc_password: String,
-    /// Trusted filter-serving peers for Kyoto (signet discovery is sparse).
-    pub peers: Vec<IpAddr>,
+    /// Peers to give each Kyoto node: the `--peers` ones first, then a sample of
+    /// those that served filters before.
+    pub peer_book: Arc<PeerBook>,
     /// Optional birthday checkpoint (height, blockhash) to bound the recovery scan.
     pub birthday: Option<(u32, String)>,
     /// Optional data directory for persisting each wallet's ChangeSet (opt-in).
@@ -70,7 +72,10 @@ impl AppState {
             network_kind,
             rpc_user: user.to_string(),
             rpc_password: pass.to_string(),
-            peers,
+            peer_book: Arc::new(PeerBook::open(
+                data_dir.as_deref().map(|dir| peer_book::path_for(dir, network_kind)),
+                peers,
+            )),
             birthday,
             data_dir,
             socks5,

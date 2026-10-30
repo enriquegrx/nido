@@ -11,7 +11,6 @@ mod headers;
 mod mem;
 mod methods;
 mod peer_book;
-mod peer_store;
 mod rpc;
 mod state;
 
@@ -38,7 +37,8 @@ struct Args {
     /// Bitcoin network reported to the client (mainnet | regtest | signet | testnet)
     #[arg(long, default_value = "regtest")]
     network: String,
-    /// Comma-separated trusted filter-serving peer IPs for Kyoto (signet).
+    /// Comma-separated trusted filter-serving peer IPs, tried first by every Kyoto node
+    /// (in this order) before the peers remembered in the data dir.
     #[arg(long, default_value = "")]
     peers: String,
     /// Birthday checkpoint height to bound the recovery scan (with --birthday-hash).
@@ -66,15 +66,6 @@ async fn main() {
         .split(',')
         .filter_map(|s| s.trim().parse().ok())
         .collect();
-    // Peers that served filters last time go after the configured ones, so a restart
-    // need not ask the DNS seeds again.
-    let peers = match &args.data_dir {
-        Some(dir) => {
-            let remembered = peer_store::load(&peer_store::path_for(dir, state::network_kind(&args.network)));
-            peer_store::merge(&configured, &remembered)
-        }
-        None => configured,
-    };
     let birthday = match (args.birthday_height, args.birthday_hash.clone()) {
         (Some(h), Some(hash)) => Some((h, hash)),
         _ => None,
@@ -90,7 +81,7 @@ async fn main() {
         &args.network,
         &args.rpc_user,
         &args.rpc_password,
-        peers,
+        configured,
         birthday,
         args.data_dir.clone(),
         args.socks5,
@@ -99,7 +90,7 @@ async fn main() {
     // be turned into start heights from the chain itself.
     state.headers = Some(headers::HeaderChain::start(
         state.network_kind,
-        &state.peers,
+        state.peer_book.clone(),
         state.socks5,
         state.data_dir.as_deref(),
     ));

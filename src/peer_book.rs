@@ -33,6 +33,9 @@ const HORIZON: u64 = 30 * DAY;
 const MAX_FAILURES: u32 = 10;
 /// ...and has not connected for this long (Core's ADDRMAN_MIN_FAIL) is dropped.
 const MIN_FAIL: u64 = 7 * DAY;
+/// Kyoto drops a connection this old and dials another, so peers rotate (its default
+/// is 2 hours).
+pub const ROTATE_AFTER: Duration = Duration::from_secs(45 * 60);
 /// After this long, a sampled peer that is not connected counts as a failed offer.
 /// Kyoto gives up on a peer within a few seconds.
 const PROBE_AFTER: Duration = Duration::from_secs(60);
@@ -129,8 +132,10 @@ impl PeerBook {
         let now = unix_now();
         let mut inner = self.lock();
         for ip in connected {
-            if !self.configured.contains(ip) {
-                inner.entries.insert(*ip, Entry { last_seen: now, failures: 0 });
+            if !self.configured.contains(ip)
+                && inner.entries.insert(*ip, Entry { last_seen: now, failures: 0 }).is_none()
+            {
+                tracing::info!("peer nuevo en la libreta: {ip} ({} en total)", inner.entries.len());
             }
         }
         inner.in_use.insert(node, connected.to_vec());
@@ -159,8 +164,8 @@ impl PeerBook {
         self.lock().in_use.remove(&node);
     }
 
-    /// Number of peers in the book.
-    pub fn len(&self) -> usize {
+    #[cfg(test)]
+    fn len(&self) -> usize {
         self.lock().entries.len()
     }
 

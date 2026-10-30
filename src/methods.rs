@@ -6,7 +6,7 @@
 //! aggregate across all engines, and `parent_descs` lets Sparrow route each tx back
 //! to its wallet. Response shapes follow docs/cormorant-rpc-spec.md (verified, paso 2).
 
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
@@ -16,6 +16,7 @@ use bdk_wallet::bitcoin::{consensus, BlockHash, Network, Transaction, Txid};
 use serde_json::{json, Value};
 
 use crate::engine::{Engine, TxInfo};
+use crate::peer_book::PeerBook;
 use crate::headers::Birthday;
 use crate::state::{fake_txid, AppState};
 
@@ -163,7 +164,7 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
         state.network_kind,
         cp,
         SCAN_RANGE,
-        &state.peers,
+        &state.peer_book,
         state.data_dir.as_deref(),
         state.socks5,
     ) {
@@ -193,7 +194,7 @@ pub struct EngineSpec {
     change: String,
     cp: HashCheckpoint,
     network: Network,
-    peers: Vec<IpAddr>,
+    peer_book: Arc<PeerBook>,
     data_dir: Option<PathBuf>,
     socks5: Option<SocketAddr>,
 }
@@ -206,7 +207,7 @@ impl AppState {
             change,
             cp,
             network: self.network_kind,
-            peers: self.peers.clone(),
+            peer_book: self.peer_book.clone(),
             data_dir: self.data_dir.clone(),
             socks5: self.socks5,
         }
@@ -236,7 +237,7 @@ async fn compact_when_synced(spec: EngineSpec, eng: Arc<Engine>) {
         spec.network,
         spec.cp,
         SCAN_RANGE,
-        &spec.peers,
+        &spec.peer_book,
         spec.data_dir.as_deref(),
         spec.socks5,
     ) {

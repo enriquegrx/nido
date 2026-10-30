@@ -7,8 +7,8 @@
 //! recovers from the checkpoint derived here.
 
 use std::future::Future;
-use std::net::{IpAddr, SocketAddr};
-use std::path::{Path, PathBuf};
+use std::net::SocketAddr;
+use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -16,11 +16,10 @@ use anyhow::{anyhow, Result};
 use bdk_wallet::bitcoin::block::Header;
 use bdk_wallet::bitcoin::{BlockHash, Network};
 use bip157::chain::{BlockHeaderChanges, ChainState};
-use bdk_wallet::bitcoin::p2p::address::AddrV2;
-use bip157::{Builder, Client, Event, HashCheckpoint, Requester, Socks5Proxy, TrustedPeer};
+use bip157::{Builder, Client, Event, HashCheckpoint, Socks5Proxy, TrustedPeer};
 
 use crate::header_store::{self, HeaderStore};
-use crate::peer_store;
+use crate::peer_book::{self, PeerBook};
 use tokio::sync::watch;
 
 /// Block timestamps may be off by a couple of hours; Core uses the same window
@@ -108,8 +107,6 @@ fn tip_is_fresh(tip_time: u32, now: u64, network: Network) -> bool {
 const STALE_GRACE: Duration = Duration::from_secs(5 * 60);
 /// Nodes started with fresh peers before a stale tip is accepted as it is.
 const STALE_RESTARTS: u32 = 3;
-/// How often the connected peers are written down for the next start.
-const PEER_SAVE_EVERY: Duration = Duration::from_secs(2 * 60);
 /// Pause before replacing a headers node that stopped after the chain was synced.
 const RESTART_DELAY: Duration = Duration::from_secs(30);
 /// Peers the headers node keeps once its first download is done, so a peer that is
@@ -143,7 +140,7 @@ impl HeaderChain {
     /// (only the missing headers are downloaded) and every new header is saved.
     pub fn start(
         network: Network,
-        peers: &[IpAddr],
+        peer_book: Arc<PeerBook>,
         socks5: Option<SocketAddr>,
         data_dir: Option<&Path>,
     ) -> HeaderChain {
@@ -173,8 +170,7 @@ impl HeaderChain {
         };
         let store = Arc::new(RwLock::new(store));
         let (tx, state) = watch::channel(SyncState::Syncing);
-        let peers_file = data_dir.map(|dir| peer_store::path_for(dir, network));
-        tokio::spawn(follow(network, peers.to_vec(), socks5, store.clone(), tx, peers_file));
+        tokio::spawn(follow(network, peer_book, socks5, store.clone(), tx));
         HeaderChain { store, network, state }
     }
 
@@ -256,11 +252,10 @@ impl HeaderChain {
 /// headers is replaced once synced, so their copies in Kyoto are freed.
 async fn follow(
     network: Network,
-    peers: Vec<IpAddr>,
+    peer_book: Arc<PeerBook>,
     socks5: Option<SocketAddr>,
     store: Store,
     tx: watch::Sender<SyncState>,
-    peers_file: Option<PathBuf>,
 ) {
     let mut stale_restarts = 0;
     loop {
@@ -269,12 +264,16 @@ async fn follow(
             (snapshot_root(s.tip(), network), s.tip())
         };
         let snapshot = store.read().unwrap_or_else(|e| e.into_inner()).snapshot(root);
+        let required = if network == Network::Regtest { 1 } else { HEADER_PEERS };
+        // Each new node gets a fresh sample from the book.
+        let offer = peer_book.offer(required as usize);
         let mut builder = Builder::new(network)
             .headers_only_sync()
-            .required_peers(if network == Network::Regtest { 1 } else { HEADER_PEERS })
+            .required_peers(required)
+            .maximum_connection_time(peer_book::ROTATE_AFTER)
             .chain_state(ChainState::Snapshot(snapshot));
-        for ip in peer_store::kyoto_order(&peers) {
-            builder = builder.add_peer(TrustedPeer::from_ip(ip));
+        for ip in &offer.peers {
+            builder = builder.add_peer(TrustedPeer::from_ip(*ip));
         }
         if let Some(proxy) = socks5 {
             builder = builder.socks5_proxy(Socks5Proxy::new(proxy));
@@ -282,9 +281,7 @@ async fn follow(
         let (node, client) = builder.build();
         let Client { requester, mut info_rx, mut warn_rx, mut event_rx } = client;
         let running = tokio::spawn(node.run());
-        if let Some(path) = peers_file.clone() {
-            tokio::spawn(remember_peers(requester.clone(), path));
-        }
+        tokio::spawn(peer_book::watch(peer_book.clone(), requester.clone(), offer));
         // Drain the logging channels so the node never waits on them.
         tokio::spawn(async move { while info_rx.recv().await.is_some() {} });
         tokio::spawn(async move {
@@ -387,28 +384,6 @@ async fn follow(
         }
         let _ = tx.send(SyncState::Failed);
         return;
-    }
-}
-
-/// Every few minutes, store the peers this node is connected to (all serve compact
-/// filters: Kyoto drops the rest), until the node stops.
-async fn remember_peers(requester: Requester, path: PathBuf) {
-    loop {
-        tokio::time::sleep(PEER_SAVE_EVERY).await;
-        let Ok(info) = requester.peer_info().await else { return };
-        let ips: Vec<IpAddr> = info
-            .into_iter()
-            .filter_map(|(addr, _)| match addr {
-                AddrV2::Ipv4(ip) => Some(IpAddr::V4(ip)),
-                AddrV2::Ipv6(ip) => Some(IpAddr::V6(ip)),
-                _ => None,
-            })
-            .collect();
-        if !ips.is_empty() {
-            if let Err(e) = peer_store::save(&path, &ips) {
-                tracing::warn!("no se pudieron guardar los peers en {path:?}: {e}");
-            }
-        }
     }
 }
 

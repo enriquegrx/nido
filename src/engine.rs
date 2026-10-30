@@ -6,7 +6,7 @@
 //! to answer Cormorant, and broadcasts via the Kyoto requester. No full node.
 
 use std::collections::BTreeSet;
-use std::net::{IpAddr, SocketAddr};
+use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
@@ -20,6 +20,8 @@ use bdk_wallet::bitcoin::{consensus, Address, BlockHash, Network, ScriptBuf, Tra
 use bdk_wallet::chain::{ChainPosition, Merge};
 use bdk_wallet::{ChangeSet, KeychainKind, Wallet};
 use bip157::{GossipMonitorRequestBuilder, Socks5Proxy};
+
+use crate::peer_book::{self, PeerBook};
 use tokio::sync::Mutex;
 
 /// Addresses per keychain whose scripts we watch for unconfirmed (mempool) payments.
@@ -78,7 +80,7 @@ impl Engine {
         network: Network,
         start_cp: HashCheckpoint,
         range: u32,
-        peers: &[IpAddr],
+        peer_book: &Arc<PeerBook>,
         data_dir: Option<&Path>,
         socks5: Option<SocketAddr>,
     ) -> Result<Engine> {
@@ -141,9 +143,11 @@ impl Engine {
             }
         }
 
-        let mut builder = Builder::new(network);
-        for ip in crate::peer_store::kyoto_order(peers) {
-            builder = builder.add_peer(bdk_kyoto::TrustedPeer::from_ip(ip));
+        // One peer: Kyoto asks the one that answered for every filter.
+        let offer = peer_book.offer(1);
+        let mut builder = Builder::new(network).maximum_connection_time(peer_book::ROTATE_AFTER);
+        for ip in &offer.peers {
+            builder = builder.add_peer(bdk_kyoto::TrustedPeer::from_ip(*ip));
         }
         // Route the P2P sync (and the C3 gossip connection) through a SOCKS5 proxy
         // when configured — e.g. Tor at 127.0.0.1:9050 — so the user's IP is not
@@ -212,6 +216,7 @@ impl Engine {
 
         let client = client.start();
         let requester = client.requester();
+        tokio::spawn(peer_book::watch(peer_book.clone(), requester.clone(), offer));
 
         // Mempool listener (C3): subscribe to transaction gossip and insert any
         // unconfirmed tx paying our scripts, so Cormorant sees it before a block.
