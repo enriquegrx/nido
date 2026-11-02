@@ -222,6 +222,8 @@ impl Engine {
             let mut info_sub = logging.info_subscriber;
             tokio::spawn(async move {
                 let mut target: u32 = 0;
+                // Logged once, so a reconnect shows whether it rescans or resumes.
+                let mut first_filter = true;
                 while let Some(info) = info_sub.recv().await {
                     match info {
                         Info::NewChainHeight(h) => {
@@ -230,6 +232,10 @@ impl Engine {
                             }
                         }
                         Info::FilterAdded(h) => {
+                            if first_filter {
+                                first_filter = false;
+                                tracing::info!("filtros desde la altura {h}");
+                            }
                             if target > 0 {
                                 let pct = scan_progress(h, node_from, target);
                                 progress.store((pct * 1000.0) as u64, Ordering::Relaxed);
