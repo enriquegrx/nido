@@ -1,7 +1,7 @@
 {
-  "commit": "41c5c26",
+  "commit": "690198c",
   "rule": "worse if metric > median + max(20%, 2*spread); better symmetric",
-  "runs": 1,
+  "runs": 3,
   "scenarios": {
     "engine": {
       "counts": {
@@ -9,29 +9,29 @@
         "txs": 3
       },
       "rss_kb": {
-        "median": 16784,
-        "n": 1,
-        "spread": 0
+        "median": 16804,
+        "n": 3,
+        "spread": 48
       },
       "status": "pass",
       "wall_s": {
-        "median": 6.53,
-        "n": 1,
-        "spread": 0.0
+        "median": 6.43,
+        "n": 3,
+        "spread": 0.34
       }
     },
     "mempool": {
       "counts": {},
       "rss_kb": {
-        "median": 16580,
-        "n": 1,
-        "spread": 0
+        "median": 16800,
+        "n": 3,
+        "spread": 48
       },
       "status": "fail",
       "wall_s": {
-        "median": 46.76,
-        "n": 1,
-        "spread": 0.0
+        "median": 46.85,
+        "n": 3,
+        "spread": 0.13
       }
     },
     "multiwallet": {
@@ -41,15 +41,15 @@
         "txs": 2
       },
       "rss_kb": {
-        "median": 18048,
-        "n": 1,
-        "spread": 0
+        "median": 18316,
+        "n": 3,
+        "spread": 252
       },
       "status": "pass",
       "wall_s": {
-        "median": 7.17,
-        "n": 1,
-        "spread": 0.0
+        "median": 7.21,
+        "n": 3,
+        "spread": 0.22
       }
     },
     "persistence": {
@@ -58,15 +58,31 @@
         "txs": 4
       },
       "rss_kb": {
-        "median": 16844,
-        "n": 1,
-        "spread": 0
+        "median": 16884,
+        "n": 3,
+        "spread": 52
       },
       "status": "pass",
       "wall_s": {
-        "median": 11.5,
-        "n": 1,
-        "spread": 0.0
+        "median": 11.42,
+        "n": 3,
+        "spread": 1.02
+      }
+    },
+    "reconnect": {
+      "counts": {
+        "balance": 1.25
+      },
+      "rss_kb": {
+        "median": 16808,
+        "n": 3,
+        "spread": 84
+      },
+      "status": "pass",
+      "wall_s": {
+        "median": 9.74,
+        "n": 3,
+        "spread": 0.18
       }
     },
     "send-change": {
@@ -76,15 +92,29 @@
         "send": 2
       },
       "rss_kb": {
-        "median": 16664,
-        "n": 1,
-        "spread": 0
+        "median": 16752,
+        "n": 3,
+        "spread": 60
       },
       "status": "pass",
       "wall_s": {
-        "median": 7.15,
-        "n": 1,
-        "spread": 0.0
+        "median": 7.22,
+        "n": 3,
+        "spread": 0.21
+      }
+    },
+    "wallet-states": {
+      "counts": {},
+      "rss_kb": {
+        "median": 18144,
+        "n": 3,
+        "spread": 160
+      },
+      "status": "pass",
+      "wall_s": {
+        "median": 12.4,
+        "n": 3,
+        "spread": 0.29
       }
     }
   }
