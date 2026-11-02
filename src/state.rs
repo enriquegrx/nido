@@ -134,11 +134,3 @@ impl AppState {
     }
 }
 
-/// Deterministic placeholder txid for the skeleton's `sendrawtransaction` fallback.
-pub fn fake_txid(raw_hex: &str) -> String {
-    use std::hash::{Hash, Hasher};
-    let mut h = std::collections::hash_map::DefaultHasher::new();
-    raw_hex.hash(&mut h);
-    let a = h.finish();
-    format!("{a:016x}{:048x}", 0u64)
-}

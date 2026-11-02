@@ -25,7 +25,7 @@ PORT_WAIT_S="${PORT_WAIT_S:-600}"
 POLL_S=0.2
 
 # Regtest tier: scenario name -> existing script (wrapped unchanged).
-SCENARIOS=(engine persistence reconnect send-change multiwallet wallet-states mempool)
+SCENARIOS=(engine persistence reconnect send-change multiwallet wallet-states send-no-engine mempool)
 # Known failures: reported as "known-fail", flagged as "better" if they start passing.
 # mempool: an unconfirmed tx is not delivered by gossip yet.
 KNOWN_FAIL=(mempool)

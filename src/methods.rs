@@ -18,7 +18,7 @@ use serde_json::{json, Value};
 use crate::engine::{Engine, TxInfo};
 use crate::peer_book::PeerBook;
 use crate::headers::Birthday;
-use crate::state::{fake_txid, AppState};
+use crate::state::AppState;
 
 #[derive(Debug)]
 pub struct RpcError {
@@ -611,23 +611,27 @@ pub async fn dispatch(
         // --- broadcast ---
         "sendrawtransaction" => {
             let hex = param_str(params, 0);
+            let tx: Transaction = consensus::encode::deserialize_hex(hex)
+                .map_err(|e| RpcError::new(-22, format!("TX decode failed: {e}")))?;
             let engs = engines(state).await;
-            if let Some(e) = engs.first() {
-                let tx: Transaction = consensus::encode::deserialize_hex(hex)
-                    .map_err(|e| RpcError::new(-22, format!("TX decode failed: {e}")))?;
-                let txid = e
-                    .broadcast(tx.clone())
-                    .await
-                    .map_err(|e| RpcError::new(-25, format!("broadcast failed: {e}")))?;
-                // Track our own send as unconfirmed so getmempoolentry sees it at once;
-                // each engine keeps it only if it is relevant to that wallet.
-                for eng in &engs {
-                    eng.track_unconfirmed(tx.clone()).await;
-                }
-                Ok(json!(txid.to_string()))
-            } else {
-                Ok(json!(fake_txid(hex)))
+            // Only an engine's node talks to peers: without one the tx would go nowhere, so
+            // say so (Core's -9, not connected) rather than return a txid that was never sent.
+            let Some(e) = engs.first() else {
+                return Err(RpcError::new(
+                    -9,
+                    "Nido no está conectado a la red: importa una wallet para arrancar el motor antes de enviar",
+                ));
+            };
+            let txid = e
+                .broadcast(tx.clone())
+                .await
+                .map_err(|e| RpcError::new(-25, format!("broadcast failed: {e}")))?;
+            // Track our own send as unconfirmed so getmempoolentry sees it at once;
+            // each engine keeps it only if it is relevant to that wallet.
+            for eng in &engs {
+                eng.track_unconfirmed(tx.clone()).await;
             }
+            Ok(json!(txid.to_string()))
         }
 
         other => Err(RpcError::new(-32601, format!("Method not found: {other}"))),
@@ -698,6 +702,25 @@ mod tests {
             .await
             .unwrap();
         assert!(r.get("transactions").is_some());
+    }
+
+    #[tokio::test]
+    async fn sendrawtransaction_without_an_engine_fails_instead_of_faking_a_txid() {
+        let tx = &bdk_wallet::bitcoin::constants::genesis_block(Network::Regtest).txdata[0];
+        let hex = consensus::encode::serialize_hex(tx);
+        let e = dispatch(&state(), None, "sendrawtransaction", &json!([hex]))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, -9);
+        assert!(e.message.contains("importa una wallet"), "{}", e.message);
+    }
+
+    #[tokio::test]
+    async fn sendrawtransaction_rejects_bad_hex_without_an_engine() {
+        let e = dispatch(&state(), None, "sendrawtransaction", &json!(["zz"]))
+            .await
+            .unwrap_err();
+        assert_eq!(e.code, -22);
     }
 
     #[tokio::test]
