@@ -19,6 +19,7 @@ use bdk_wallet::bitcoin::hashes::{sha256, Hash};
 use bdk_wallet::bitcoin::{consensus, Address, BlockHash, Network, ScriptBuf, Transaction, Txid};
 use bdk_wallet::chain::{ChainPosition, Merge};
 use bdk_wallet::{ChangeSet, KeychainKind, Wallet};
+use bip157::chain::IndexedHeader;
 use bip157::{GossipMonitorRequestBuilder, Socks5Proxy};
 
 use crate::peer_book::{self, PeerBook};
@@ -79,6 +80,7 @@ impl Engine {
         change: &str,
         network: Network,
         start_cp: HashCheckpoint,
+        headers: Vec<IndexedHeader>,
         range: u32,
         peer_book: &Arc<PeerBook>,
         data_dir: Option<&Path>,
@@ -161,9 +163,18 @@ impl Engine {
         let client = if loaded {
             tracing::info!("estado cargado de disco; sync incremental desde el último checkpoint");
             builder.build_with_wallet(&wallet, SyncConfig::sync_from_last_checkpoint().build())
-        } else {
+        } else if headers.is_empty() {
             builder
                 .build_with_wallet(&wallet, SyncConfig::wallet_recovery_sync(start_cp, range).build())
+        } else {
+            // Nido already holds the headers: the node starts from them instead of
+            // downloading them again.
+            tracing::info!("el motor arranca con {} cabeceras de Nido", headers.len());
+            builder.build_with_wallet_and_headers(
+                &wallet,
+                SyncConfig::wallet_recovery_sync(start_cp, range).build(),
+                headers,
+            )
         }
         .map_err(|e| {
             // No node will run, so free the sampled peer for other nodes.

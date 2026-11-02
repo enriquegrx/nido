@@ -15,7 +15,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use anyhow::{anyhow, Result};
 use bdk_wallet::bitcoin::block::Header;
 use bdk_wallet::bitcoin::{BlockHash, Network};
-use bip157::chain::{BlockHeaderChanges, ChainState};
+use bip157::chain::{BlockHeaderChanges, ChainState, IndexedHeader};
 use bip157::{Builder, Client, Event, HashCheckpoint, Socks5Proxy, TrustedPeer};
 
 use crate::header_store::{self, HeaderStore};
@@ -191,6 +191,18 @@ impl HeaderChain {
                 HashCheckpoint::from_genesis(self.network)
             }
         }
+    }
+
+    /// Headers from `height` to the tip, so a wallet engine starts from them instead of
+    /// downloading them again. They start lower when `height` is in the last difficulty
+    /// periods, so the engine checks the bits of every header above the tip (see
+    /// `snapshot_root`). Empty while the headers are still downloading.
+    pub async fn snapshot_from(&self, height: u32) -> Vec<IndexedHeader> {
+        if *self.state.borrow() != SyncState::Synced {
+            return Vec::new();
+        }
+        let store = self.read();
+        store.snapshot(height.min(snapshot_root(store.tip(), self.network)))
     }
 
     /// Hash of the block at `height` in the header chain, if synced that far.

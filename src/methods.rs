@@ -158,11 +158,16 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
         old.shutdown().await;
     }
 
+    let headers = match &state.headers {
+        Some(chain) => chain.snapshot_from(cp.height).await,
+        None => Vec::new(),
+    };
     match Engine::start(
         &external,
         &change,
         state.network_kind,
         cp,
+        headers,
         SCAN_RANGE,
         &state.peer_book,
         state.data_dir.as_deref(),
@@ -236,6 +241,8 @@ async fn compact_when_synced(spec: EngineSpec, eng: Arc<Engine>) {
         &spec.change,
         spec.network,
         spec.cp,
+        // The saved state is loaded, so no headers are needed.
+        Vec::new(),
         SCAN_RANGE,
         &spec.peer_book,
         spec.data_dir.as_deref(),
