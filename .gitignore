@@ -23,3 +23,6 @@ signet/
 test-regtest/
 # Estado persistido de wallets (--data-dir); no versionar
 neutrino-data/
+
+# Resultados del ejecutor de escenarios (scenarios/run.sh)
+scenarios/results/

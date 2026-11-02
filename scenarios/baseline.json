@@ -1,0 +1,91 @@
+{
+  "commit": "41c5c26",
+  "rule": "worse if metric > median + max(20%, 2*spread); better symmetric",
+  "runs": 1,
+  "scenarios": {
+    "engine": {
+      "counts": {
+        "balance": 0.875,
+        "txs": 3
+      },
+      "rss_kb": {
+        "median": 16784,
+        "n": 1,
+        "spread": 0
+      },
+      "status": "pass",
+      "wall_s": {
+        "median": 6.53,
+        "n": 1,
+        "spread": 0.0
+      }
+    },
+    "mempool": {
+      "counts": {},
+      "rss_kb": {
+        "median": 16580,
+        "n": 1,
+        "spread": 0
+      },
+      "status": "fail",
+      "wall_s": {
+        "median": 46.76,
+        "n": 1,
+        "spread": 0.0
+      }
+    },
+    "multiwallet": {
+      "counts": {
+        "balance": 0.8,
+        "parent_descs_distintos": 2,
+        "txs": 2
+      },
+      "rss_kb": {
+        "median": 18048,
+        "n": 1,
+        "spread": 0
+      },
+      "status": "pass",
+      "wall_s": {
+        "median": 7.17,
+        "n": 1,
+        "spread": 0.0
+      }
+    },
+    "persistence": {
+      "counts": {
+        "balance": 0.975,
+        "txs": 4
+      },
+      "rss_kb": {
+        "median": 16844,
+        "n": 1,
+        "spread": 0
+      },
+      "status": "pass",
+      "wall_s": {
+        "median": 11.5,
+        "n": 1,
+        "spread": 0.0
+      }
+    },
+    "send-change": {
+      "counts": {
+        "receive": 1,
+        "receive_cambio": 1,
+        "send": 2
+      },
+      "rss_kb": {
+        "median": 16664,
+        "n": 1,
+        "spread": 0
+      },
+      "status": "pass",
+      "wall_s": {
+        "median": 7.15,
+        "n": 1,
+        "spread": 0.0
+      }
+    }
+  }
+}
