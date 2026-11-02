@@ -27,6 +27,10 @@ use tokio::sync::Mutex;
 
 /// Addresses per keychain whose scripts we watch for unconfirmed (mempool) payments.
 const GOSSIP_LOOKAHEAD: usize = 100;
+/// Book peers handed to Kyoto besides the one it starts with. Kyoto tries six for the
+/// filters and falls back to random addresses once these run out, and most of those do
+/// not serve filters: hand it enough known peers to replace the ones that drop.
+const BOOK_PEERS: usize = 24;
 
 /// One `listtransactions`-style entry: a single (output, category) pair, matching
 /// Bitcoin Core. A send-with-change tx yields several entries (a `send` per output
@@ -145,9 +149,14 @@ impl Engine {
             }
         }
 
-        // One peer: Kyoto asks the one that answered for every filter.
-        let offer = peer_book.offer(1);
-        let mut builder = Builder::new(network).maximum_connection_time(peer_book::ROTATE_AFTER);
+        // One peer downloads the filters. Kyoto first tries several and keeps the fastest:
+        // hand it the fastest peers the book knows serve filters, so the trial starts with
+        // them. Once every one was tried, it tries them again rather than random addresses,
+        // most of which do not serve filters.
+        let offer = peer_book.offer_filter_peers(1 + BOOK_PEERS);
+        let mut builder = Builder::new(network)
+            .retry_whitelist()
+            .maximum_connection_time(peer_book::ROTATE_AFTER);
         for ip in &offer.peers {
             builder = builder.add_peer(bdk_kyoto::TrustedPeer::from_ip(*ip));
         }
@@ -205,8 +214,11 @@ impl Engine {
         // for the "scanning" display. Sync completion is NOT derived here: the
         // update() that returns is the reliable fully-synced signal (see is_synced),
         // whereas filter height vs a moving tip never settles once new blocks arrive.
+        // It also keeps the filter speeds Kyoto measures in the book, so later engines try
+        // the fastest peers first.
         {
             let progress = progress_milli.clone();
+            let peer_book = peer_book.clone();
             let mut info_sub = logging.info_subscriber;
             tokio::spawn(async move {
                 let mut target: u32 = 0;
@@ -222,6 +234,24 @@ impl Engine {
                                 let pct = scan_progress(h, node_from, target);
                                 progress.store((pct * 1000.0) as u64, Ordering::Relaxed);
                             }
+                        }
+                        Info::PeerSpeed { peer, filters_per_second }
+                        | Info::SlowPeerDropped { peer, filters_per_second } => {
+                            peer_book.record_speed(peer, filters_per_second);
+                        }
+                        Info::RaceSettled { principal, filters_per_second, backups } => {
+                            tracing::info!("peer de filtros elegido: {principal:?} a {filters_per_second} filtros/s");
+                            peer_book.record_speed(principal, filters_per_second);
+                            for (peer, filters_per_second) in backups {
+                                peer_book.record_speed(peer, filters_per_second);
+                            }
+                        }
+                        Info::RaceReopened { principal, filters_per_second } => {
+                            tracing::info!("el peer de filtros {principal:?} bajó a {filters_per_second} filtros/s; pruebo otros");
+                            peer_book.record_speed(principal, filters_per_second);
+                        }
+                        Info::PrincipalChanged { peer, filters_per_second } => {
+                            tracing::info!("nuevo peer de filtros: {peer:?} a {filters_per_second} filtros/s");
                         }
                         _ => {}
                     }

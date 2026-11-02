@@ -5,6 +5,7 @@
 //! connect, create its watch-only wallet and import descriptors. The real engine
 //! (Kyoto + BDK) and the mempool listener come in later layers.
 
+mod cbf_probe;
 mod engine;
 mod header_store;
 mod headers;
@@ -94,6 +95,11 @@ async fn main() {
         state.socks5,
         state.data_dir.as_deref(),
     ));
+    // Meanwhile, look for peers that serve compact filters, so the wallet engine never
+    // runs out of them. Probes connect directly: never behind a proxy.
+    if state.socks5.is_none() {
+        tokio::spawn(cbf_probe::discover(state.peer_book.clone(), state.network_kind));
+    }
     let state = Arc::new(state);
 
     let app = Router::new()

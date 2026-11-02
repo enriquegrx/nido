@@ -6,11 +6,15 @@
 //! the peers the node needs, so when Kyoto rotates a connection it picks from its own
 //! address book (DNS seeds and `getaddr`), and the peers it finds land here through
 //! `peer_info()`. Kyoto does not expose the addresses it learns from `getaddr`, so
-//! this book only holds peers some node has connected to.
+//! besides the peers some node has connected to, the book holds the ones a probe at
+//! startup verified (see `cbf_probe`). Wallet engines are offered only peers known to
+//! serve compact filters; the headers node may use any.
 //!
-//! Stored as plain text, one peer per line: `ip last_seen failures`, with the last
-//! time a node was connected to it (Unix seconds) and the offers since then that did
-//! not connect. A bare IP (the format of earlier versions) counts as seen now.
+//! Stored as plain text, one peer per line: `ip last_seen failures [speed|cbf]`, with
+//! the last time a node was connected to it (Unix seconds), the offers since then that
+//! did not connect and, once Kyoto measured it, the compact filters per second it
+//! served, or `cbf` for a peer known to serve filters but not measured. A bare IP (the
+//! format of earlier versions) counts as seen now.
 
 use std::collections::HashMap;
 use std::hash::{BuildHasher, RandomState};
@@ -21,6 +25,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
 use bdk_wallet::bitcoin::p2p::address::AddrV2;
+use bdk_wallet::bitcoin::p2p::ServiceFlags;
 use bdk_wallet::bitcoin::Network;
 use bip157::Requester;
 
@@ -43,6 +48,9 @@ pub const ROTATE_AFTER: Duration = Duration::from_secs(45 * 60);
 const PROBE_AFTER: Duration = Duration::from_secs(60);
 /// How often the connected peers are recorded.
 const OBSERVE_EVERY: Duration = Duration::from_secs(2 * 60);
+/// Filters per second ranked for a peer never measured: an ordinary peer, so measured
+/// faster ones go before it and slower ones after.
+const UNMEASURED_SPEED: u32 = 500;
 
 pub fn path_for(dir: &Path, network: Network) -> PathBuf {
     dir.join(format!("peers-{network}.txt"))
@@ -58,6 +66,10 @@ pub fn kyoto_order(peers: &[IpAddr]) -> Vec<IpAddr> {
 struct Entry {
     last_seen: u64,
     failures: u32,
+    /// Compact filters per second, from the last time Kyoto measured the peer.
+    speed: Option<u32>,
+    /// The peer announced compact filters (BIP157) when it last connected.
+    filters: bool,
 }
 
 impl Entry {
@@ -120,11 +132,21 @@ impl PeerBook {
     /// then a sample of the book with at most one peer per network group, none in
     /// the group of a configured peer, preferring peers no other node uses.
     pub fn offer(&self, required: usize) -> Offer {
+        self.offer_from(required, false)
+    }
+
+    /// Like `offer`, sampling only peers known to serve compact filters: a node that
+    /// downloads filters drops every other peer.
+    pub fn offer_filter_peers(&self, required: usize) -> Offer {
+        self.offer_from(required, true)
+    }
+
+    fn offer_from(&self, required: usize, filters_only: bool) -> Offer {
         let mut inner = self.lock();
         let node = inner.next_node;
         inner.next_node += 1;
         let wanted = required.saturating_sub(self.configured.len()).max(1);
-        let sample = inner.sample(wanted, &self.configured, unix_now());
+        let sample = inner.sample(wanted, &self.configured, unix_now(), filters_only);
         inner.in_use.insert(node, sample.clone());
         let try_order: Vec<IpAddr> = self.configured.iter().chain(&sample).copied().collect();
         // Kyoto dials one peer while behind on headers, and the rest only once
@@ -138,15 +160,46 @@ impl PeerBook {
         let now = unix_now();
         let mut inner = self.lock();
         for ip in connected {
-            if !self.configured.contains(ip)
-                && inner.entries.insert(*ip, Entry { last_seen: now, failures: 0 }).is_none()
-            {
-                tracing::info!("peer nuevo en la libreta: {ip} ({} en total)", inner.entries.len());
+            if self.configured.contains(ip) {
+                continue;
+            }
+            match inner.entries.get_mut(ip) {
+                Some(e) => {
+                    e.last_seen = now;
+                    e.failures = 0;
+                }
+                None => {
+                    inner.entries.insert(*ip, Entry { last_seen: now, failures: 0, speed: None, filters: false });
+                    tracing::info!("peer nuevo en la libreta: {ip} ({} en total)", inner.entries.len());
+                }
             }
         }
         inner.in_use.insert(node, connected.to_vec());
         inner.trim(now);
         self.save(&inner);
+    }
+
+    /// `peers` announced compact filters, to Kyoto or to a probe.
+    pub fn serves_filters(&self, peers: &[IpAddr]) {
+        let now = unix_now();
+        let mut inner = self.lock();
+        for ip in peers {
+            if self.configured.contains(ip) {
+                continue;
+            }
+            let entry = inner.entries.entry(*ip).or_insert(Entry { last_seen: now, failures: 0, speed: None, filters: true });
+            entry.last_seen = now;
+            entry.failures = 0;
+            entry.filters = true;
+        }
+        inner.trim(now);
+        self.save(&inner);
+    }
+
+    /// How many peers in the book serve compact filters.
+    pub fn filter_peers(&self) -> usize {
+        let now = unix_now();
+        self.lock().entries.values().filter(|e| e.filters && !e.is_terrible(now)).count()
     }
 
     /// Count a failed offer for each of `peers`.
@@ -163,6 +216,27 @@ impl PeerBook {
         }
         inner.trim(now);
         self.save(&inner);
+    }
+
+    /// Kyoto measured `addr` serving `filters_per_second`; later offers start with the
+    /// fastest peers.
+    pub fn record_speed(&self, addr: AddrV2, filters_per_second: u32) {
+        let Some(ip) = ip_of(addr) else { return };
+        if self.configured.contains(&ip) {
+            return;
+        }
+        let now = unix_now();
+        let mut inner = self.lock();
+        let entry = inner.entries.entry(ip).or_insert(Entry { last_seen: now, failures: 0, speed: None, filters: true });
+        entry.speed = Some(filters_per_second);
+        entry.filters = true;
+        inner.trim(now);
+        self.save(&inner);
+    }
+
+    #[cfg(test)]
+    fn speed(&self, ip: IpAddr) -> Option<u32> {
+        self.lock().entries.get(&ip).and_then(|e| e.speed)
     }
 
     /// `node` stopped: its peers are free for other nodes.
@@ -183,8 +257,15 @@ impl PeerBook {
         let Some(path) = &self.path else { return };
         let mut lines: Vec<(&IpAddr, &Entry)> = inner.entries.iter().collect();
         lines.sort_by(|a, b| b.1.last_seen.cmp(&a.1.last_seen).then(a.0.cmp(b.0)));
-        let text: String =
-            lines.iter().map(|(ip, e)| format!("{ip} {} {}\n", e.last_seen, e.failures)).collect();
+        let text: String = lines
+            .iter()
+            // A measured speed implies filters; "cbf" marks filters without a speed.
+            .map(|(ip, e)| match (e.speed, e.filters) {
+                (Some(speed), _) => format!("{ip} {} {} {speed}\n", e.last_seen, e.failures),
+                (None, true) => format!("{ip} {} {} cbf\n", e.last_seen, e.failures),
+                (None, false) => format!("{ip} {} {}\n", e.last_seen, e.failures),
+            })
+            .collect();
         if let Err(e) = write_atomically(path, &text) {
             tracing::warn!("no se pudieron guardar los peers en {path:?}: {e}");
         }
@@ -192,17 +273,19 @@ impl PeerBook {
 }
 
 impl Inner {
-    fn sample(&self, n: usize, configured: &[IpAddr], now: u64) -> Vec<IpAddr> {
+    fn sample(&self, n: usize, configured: &[IpAddr], now: u64, filters_only: bool) -> Vec<IpAddr> {
         let busy = |ip: &IpAddr| self.in_use.values().any(|v| v.contains(ip));
-        // Random order, peers in use by another node last.
+        // Fastest first, peers never measured as ordinary ones, ties in random order;
+        // peers in use by another node last.
         let random = RandomState::new();
-        let mut candidates: Vec<IpAddr> = self
+        let mut candidates: Vec<(IpAddr, u32)> = self
             .entries
             .iter()
-            .filter(|(ip, e)| !e.is_terrible(now) && !configured.contains(ip))
-            .map(|(ip, _)| *ip)
+            .filter(|(ip, e)| !e.is_terrible(now) && !configured.contains(ip) && (e.filters || !filters_only))
+            .map(|(ip, e)| (*ip, e.speed.unwrap_or(UNMEASURED_SPEED)))
             .collect();
-        candidates.sort_by_key(|ip| (busy(ip), random.hash_one(ip)));
+        candidates.sort_by_key(|(ip, speed)| (busy(ip), std::cmp::Reverse(*speed), random.hash_one(ip)));
+        let candidates = candidates.into_iter().map(|(ip, _)| ip);
         let mut groups: Vec<Vec<u8>> = configured.iter().map(net_group).collect();
         let mut out = Vec::new();
         for ip in candidates {
@@ -239,6 +322,11 @@ pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer) {
     let mut first = true;
     // peer_info fails once the node stops.
     while let Ok(info) = requester.peer_info().await {
+        let filters: Vec<IpAddr> = info
+            .iter()
+            .filter(|(_, services)| services.has(ServiceFlags::COMPACT_FILTERS))
+            .filter_map(|(addr, _)| ip_of(addr.clone()))
+            .collect();
         let connected: Vec<IpAddr> = info.into_iter().filter_map(|(addr, _)| ip_of(addr)).collect();
         if first {
             let missed: Vec<IpAddr> = offer.probed.iter().filter(|ip| !connected.contains(ip)).copied().collect();
@@ -246,6 +334,7 @@ pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer) {
             first = false;
         }
         book.observe(offer.node, &connected);
+        book.serves_filters(&filters);
         tokio::time::sleep(OBSERVE_EVERY).await;
     }
     book.release(offer.node);
@@ -273,8 +362,15 @@ fn parse_line(line: &str, now: u64) -> Option<(IpAddr, Entry)> {
     let mut parts = line.split_whitespace();
     let ip = parts.next()?.parse().ok()?;
     let entry = match (parts.next(), parts.next()) {
-        (None, _) => Entry { last_seen: now, failures: 0 },
-        (Some(seen), Some(failures)) => Entry { last_seen: seen.parse().ok()?, failures: failures.parse().ok()? },
+        (None, _) => Entry { last_seen: now, failures: 0, speed: None, filters: false },
+        (Some(seen), Some(failures)) => {
+            let (speed, filters) = match parts.next() {
+                Some("cbf") => (None, true),
+                Some(speed) => (Some(speed.parse().ok()?), true),
+                None => (None, false),
+            };
+            Entry { last_seen: seen.parse().ok()?, failures: failures.parse().ok()?, speed, filters }
+        }
         (Some(_), None) => return None,
     };
     Some((ip, entry))
@@ -500,6 +596,63 @@ mod tests {
         assert_eq!(ip_of(AddrV2::Ipv6(mapped)), Some(ips(&["1.2.3.4"])[0]));
         let v6 = "2001:db8::1".parse::<std::net::Ipv6Addr>().unwrap();
         assert_eq!(ip_of(AddrV2::Ipv6(v6)), Some(IpAddr::V6(v6)));
+    }
+
+    fn v4(s: &str) -> AddrV2 {
+        AddrV2::Ipv4(s.parse().unwrap())
+    }
+
+    #[test]
+    fn a_measured_speed_is_saved_and_loads_back() {
+        let dir = Scratch::new("speed");
+        let book = dir.book(&[]);
+        book.record_speed(v4("1.2.3.4"), 2600);
+        let saved = std::fs::read_to_string(dir.path()).unwrap();
+        assert!(saved.starts_with("1.2.3.4 "), "{saved}");
+        assert!(saved.trim_end().ends_with(" 0 2600"), "{saved}");
+        assert_eq!(dir.book(&[]).speed(ips(&["1.2.3.4"])[0]), Some(2600));
+    }
+
+    #[test]
+    fn a_peer_known_to_serve_filters_is_saved_and_loads_back() {
+        let dir = Scratch::new("filters");
+        let book = dir.book(&[]);
+        book.serves_filters(&ips(&["1.2.3.4"]));
+        let saved = std::fs::read_to_string(dir.path()).unwrap();
+        assert!(saved.trim_end().ends_with(" 0 cbf"), "{saved}");
+        assert_eq!(dir.book(&[]).filter_peers(), 1);
+    }
+
+    #[test]
+    fn the_engine_is_offered_only_peers_that_serve_filters() {
+        let dir = Scratch::new("filters-offer");
+        let book = dir.book(&[]);
+        let seed = book.offer(1);
+        book.observe(seed.node, &ips(&["1.0.0.1", "2.0.0.1", "3.0.0.1"]));
+        book.release(seed.node);
+        book.serves_filters(&ips(&["2.0.0.1"]));
+        // A measured speed means the peer served filters.
+        book.record_speed(v4("3.0.0.1"), 900);
+        assert_eq!(sorted(book.offer_filter_peers(5).peers), ips(&["2.0.0.1", "3.0.0.1"]));
+        // The header node may use any peer.
+        book.release(1);
+        assert_eq!(all_sampled(&book), ips(&["1.0.0.1", "2.0.0.1", "3.0.0.1"]));
+    }
+
+    #[test]
+    fn offers_start_with_the_fastest_known_peers_and_end_with_the_slow_ones() {
+        let dir = Scratch::new("fastest");
+        let book = dir.book(&[]);
+        let seed = book.offer(1);
+        book.observe(seed.node, &ips(&["1.0.0.1", "2.0.0.1", "3.0.0.1", "4.0.0.1"]));
+        book.release(seed.node);
+        book.record_speed(v4("1.0.0.1"), 40);
+        book.record_speed(v4("2.0.0.1"), 2600);
+        book.record_speed(v4("3.0.0.1"), 900);
+        // 4.0.0.1 was never measured: it goes before the slow peer.
+        let offer = book.offer(4);
+        let tried: Vec<IpAddr> = offer.peers.into_iter().rev().collect();
+        assert_eq!(tried, ips(&["2.0.0.1", "3.0.0.1", "4.0.0.1", "1.0.0.1"]));
     }
 
     #[test]
