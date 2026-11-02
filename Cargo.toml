@@ -12,8 +12,8 @@ base64 = "0.23.1"
 # crates.io. Apuntamos a nuestro fork, que sobre el merge upstream 7abe482
 # añade el fix de orden de bloques (aplicar en orden ascendente para no dejar
 # UTXOs fantasma en la recuperación). Pendiente de PR upstream.
-# Temporal: forks locales sin publicar (bdk-kyoto feat/header-snapshot f134b03, Kyoto
-# feat/peer-speed 03b8168). Volver a dependencias git cuando se suban.
+# Temporal: forks locales sin publicar (bdk-kyoto feat/header-snapshot 29e8859, Kyoto
+# feat/peer-speed dcf42d9). Volver a dependencias git cuando se suban.
 bdk_kyoto = { path = "../bdk-kyoto-fork" }
 bdk_wallet = "3.2"
 bip157 = "0.8.1"
@@ -26,8 +26,9 @@ tracing-subscriber = "0.3.23"
 
 # Fork de bip157 (Kyoto), rama feat/peer-speed, local y sin publicar: sobre el fix de
 # conexiones repetidas al mismo peer (93f8830, fix/peer-selection), añade la carrera
-# de peers para los filtros, las cabeceras de filtros por checkpoints y el reintento
-# de los peers configurados. Pendiente de subir y de PR upstream.
+# de peers para los filtros, las cabeceras de filtros por checkpoints, el reintento
+# de los peers configurados, varios bloques en vuelo y el tope en bytes de los filtros
+# por delante. Pendiente de subir y de PR upstream.
 [patch.crates-io]
 bip157 = { path = "../kyoto" }
 
