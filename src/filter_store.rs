@@ -115,6 +115,27 @@ impl FilterStore {
         Self::open(dir, start, anchor).map(Some)
     }
 
+    /// Open the store in `dir` for filters from `from` on. A store that starts above `from`
+    /// cannot fill gaps below its start: it is emptied, and the follower starts it again at
+    /// `from`. Kyoto delivers no filter for genesis, so `from` 0 means height 1.
+    pub fn open_from(dir: &Path, from: u32) -> Result<Option<FilterStore>> {
+        let from = from.max(1);
+        match Self::open_existing(dir)? {
+            Some(store) if store.start > from => {
+                tracing::info!(
+                    "el almacén de filtros empieza en la altura {}, por encima de {from}: lo vacío y empiezo de nuevo",
+                    store.start
+                );
+                drop(store);
+                for name in ["meta.json", "filters.dat", "index.dat", "headers.dat"] {
+                    let _ = std::fs::remove_file(dir.join(name));
+                }
+                Ok(None)
+            }
+            store => Ok(store),
+        }
+    }
+
     /// Keep the entries whose filter, header and index entry were all written, and cut the
     /// files to them.
     fn recover(&mut self) -> Result<()> {
@@ -420,6 +441,24 @@ mod tests {
         drop(store);
         let store = FilterStore::open(&d, 2, anchor()).unwrap();
         assert_eq!((store.start(), store.tip()), (2, None));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_store_above_the_requested_start_is_started_again() {
+        let d = dir("from");
+        let mut store = FilterStore::open(&d, 500, anchor()).unwrap();
+        store.append(500, &filter(1)).unwrap();
+        drop(store);
+        // Asked to start at 100 now: the store from 500 cannot fill gaps below it.
+        assert!(FilterStore::open_from(&d, 100).unwrap().is_none());
+        assert!(!d.join("meta.json").exists(), "the old store is gone");
+        // One that already starts low enough is kept.
+        let mut store = FilterStore::open(&d, 50, anchor()).unwrap();
+        store.append(50, &filter(1)).unwrap();
+        drop(store);
+        let kept = FilterStore::open_from(&d, 100).unwrap().expect("kept");
+        assert_eq!((kept.start(), kept.tip()), (50, Some(50)));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

@@ -108,7 +108,7 @@ async fn main() {
     ));
     if args.filter_store {
         let dir = args.data_dir.clone().expect("--filter-store requires --data-dir").join("filtros");
-        let store = match filter_store::FilterStore::open_existing(&dir) {
+        let store = match filter_store::FilterStore::open_from(&dir, args.filter_store_from) {
             Ok(store) => store,
             Err(e) => {
                 tracing::warn!("almacén de filtros en {dir:?} ilegible: {e}; empiezo uno nuevo");
