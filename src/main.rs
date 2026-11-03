@@ -7,6 +7,7 @@
 
 mod cbf_probe;
 mod engine;
+mod filter_store;
 mod header_store;
 mod headers;
 mod mem;
@@ -56,6 +57,15 @@ struct Args {
     /// SOCKS5 proxy to route the P2P sync through (Tor default: 127.0.0.1:9050).
     #[arg(long)]
     socks5: Option<SocketAddr>,
+    /// Keep the compact block filters and their headers on disk (in <data-dir>/filtros),
+    /// from --filter-store-from up to the tip, so a wallet that joins later scans them
+    /// there and only downloads its blocks. Needs --data-dir; mainnet takes about 13 GB
+    /// from genesis, 11 GB from segwit and 6 GB from taproot.
+    #[arg(long, requires = "data_dir")]
+    filter_store: bool,
+    /// Height the filter store starts at (default: genesis).
+    #[arg(long, default_value_t = 0, requires = "filter_store")]
+    filter_store_from: u32,
 }
 
 #[tokio::main]
@@ -96,6 +106,26 @@ async fn main() {
         state.socks5,
         state.data_dir.as_deref(),
     ));
+    if args.filter_store {
+        let dir = args.data_dir.clone().expect("--filter-store requires --data-dir").join("filtros");
+        let store = match filter_store::FilterStore::open_existing(&dir) {
+            Ok(store) => store,
+            Err(e) => {
+                tracing::warn!("almacén de filtros en {dir:?} ilegible: {e}; empiezo uno nuevo");
+                None
+            }
+        };
+        let store: filter_store::SharedStore = Arc::new(std::sync::Mutex::new(store));
+        state.scanner.set_filter_store(store.clone());
+        state.filter_store = Some(store.clone());
+        let config = scanner::NodeConfig::new(
+            state.network_kind,
+            state.peer_book.clone(),
+            state.socks5,
+            state.headers.clone(),
+        );
+        tokio::spawn(filter_store::follow(config, store, dir, args.filter_store_from));
+    }
     // Meanwhile, look for peers that serve compact filters, so the wallet engine never
     // runs out of them. Probes connect directly: never behind a proxy.
     if state.socks5.is_none() {

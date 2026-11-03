@@ -19,6 +19,7 @@ use bdk_kyoto::bip157::tokio::sync::oneshot;
 use bdk_kyoto::builder::Builder;
 use bdk_kyoto::prefetch::Prefetch;
 use bdk_kyoto::{HashCheckpoint, Info, Requester, TrustedPeer, WalletScan};
+use bdk_wallet::bitcoin::bip158::BlockFilter;
 use bdk_wallet::bitcoin::{BlockHash, Network, ScriptBuf, Transaction};
 use bip157::chain::{BlockHeaderChanges, ChainState};
 use bip157::error::FetchBlockError;
@@ -26,7 +27,8 @@ use bip157::{Event, GossipMonitorRequestBuilder, IndexedBlock, IndexedFilter, So
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use crate::engine::{Engine, ScanLink};
+use crate::engine::{Engine, Gap, ScanLink};
+use crate::filter_store::SharedStore;
 use crate::headers::HeaderChain;
 use crate::peer_book::{self, PeerBook};
 
@@ -69,7 +71,7 @@ impl Scanner {
         let (tx, rx) = mpsc::unbounded_channel();
         let link = Arc::new(ScanLink::default());
         let task = Task {
-            config: NodeConfig { network, peer_book, socks5, headers: None },
+            config: NodeConfig::new(network, peer_book, socks5, None),
             link: link.clone(),
             tx: tx.clone(),
             rx,
@@ -89,6 +91,14 @@ impl Scanner {
         self.link.clone()
     }
 
+    /// Fill gaps from the filters kept on disk when they cover them. Takes effect if set
+    /// before the first wallet joins.
+    pub fn set_filter_store(&self, store: SharedStore) {
+        if let Some(task) = self.task.lock().unwrap().as_mut() {
+            task.config.store = Some(store);
+        }
+    }
+
     /// Scan for this wallet too. `headers` lets a node start from Nido's header chain
     /// instead of downloading the headers again.
     pub fn join(&self, engine: Arc<Engine>, headers: Option<HeaderChain>) {
@@ -106,24 +116,51 @@ impl Scanner {
 
 /// What every node is built from.
 #[derive(Clone)]
-struct NodeConfig {
+pub struct NodeConfig {
     network: Network,
     peer_book: Arc<PeerBook>,
     socks5: Option<SocketAddr>,
-    headers: Option<HeaderChain>,
+    pub headers: Option<HeaderChain>,
+    /// Filters kept on disk, read instead of downloaded when they cover a gap.
+    store: Option<SharedStore>,
 }
 
 /// A node just started: its requester and the channels it talks through.
-struct Started {
-    requester: Requester,
-    events: mpsc::UnboundedReceiver<Event>,
-    info: mpsc::Receiver<Info>,
+pub struct Started {
+    pub requester: Requester,
+    pub events: mpsc::UnboundedReceiver<Event>,
+    pub info: mpsc::Receiver<Info>,
 }
 
 impl NodeConfig {
+    pub fn new(
+        network: Network,
+        peer_book: Arc<PeerBook>,
+        socks5: Option<SocketAddr>,
+        headers: Option<HeaderChain>,
+    ) -> NodeConfig {
+        NodeConfig { network, peer_book, socks5, headers, store: None }
+    }
+
+    pub fn network(&self) -> Network {
+        self.network
+    }
+
+    /// Record the peer speeds a node reports, until it stops.
+    pub fn drain_info(&self, mut info: mpsc::Receiver<Info>) {
+        let peer_book = self.peer_book.clone();
+        tokio::spawn(async move {
+            while let Some(i) = info.recv().await {
+                // Only the shared scan keeps the chain tip.
+                record_info(&peer_book, &ScanLink::default(), i);
+            }
+        });
+    }
+
     /// Start a node that scans from `start`. With `snapshot`, it starts from Nido's
-    /// header chain instead of downloading the headers again.
-    async fn start(&self, start: HashCheckpoint, snapshot: bool) -> Started {
+    /// header chain instead of downloading the headers again; with `headers_only`, it
+    /// downloads no filters, to fetch blocks.
+    pub async fn start(&self, start: HashCheckpoint, snapshot: bool, headers_only: bool) -> Started {
         // One peer downloads the filters. Kyoto first tries several and keeps the fastest:
         // hand it the fastest peers the book knows serve filters, so the trial starts with
         // them. Once every one was tried, it tries them again rather than random addresses,
@@ -154,6 +191,9 @@ impl NodeConfig {
         } else {
             builder.chain_state(ChainState::Checkpoint(start))
         };
+        if headers_only {
+            builder = builder.headers_only_sync();
+        }
         let (node, client) = builder.build();
         tokio::spawn(async move {
             let _ = node.run().await;
@@ -333,7 +373,7 @@ impl Task {
         // A recovery starts from Nido's headers. A wallet synced before resumes from its
         // last checkpoint, a few blocks below the tip, and needs none.
         let recovering = self.slots.iter().any(|s| s.start.height == start.height && s.engine.is_recovering());
-        let started = self.config.start(start, recovering).await;
+        let started = self.config.start(start, recovering, false).await;
         self.link.set_requester(Some(started.requester.clone()));
         self.events = Some(started.events);
         self.info = Some(started.info);
@@ -586,17 +626,18 @@ impl Task {
 /// stops at the end of the gap, then report what it found to the scanner.
 async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSender<Command>) {
     let Some(gap) = engine.gap() else { return };
-    let started = config.start(engine.scan_from(), engine.is_recovering()).await;
+    let stored = config.store.as_ref().is_some_and(|store| {
+        store.lock().unwrap().as_ref().is_some_and(|s| s.covers(first_filter(gap.from), gap.until))
+    });
+    if stored {
+        let update = fill_gap_from_store(&config, &engine, gap).await;
+        let _ = tx.send(Command::GapDone(engine, update));
+        return;
+    }
+    let started = config.start(engine.scan_from(), engine.is_recovering(), false).await;
     let requester = started.requester;
     let mut events = started.events;
-    let mut info = started.info;
-    let peer_book = config.peer_book.clone();
-    tokio::spawn(async move {
-        while let Some(i) = info.recv().await {
-            // The shared scan keeps the chain tip; this node only reports peer speeds.
-            record_info(&peer_book, &ScanLink::default(), i);
-        }
-    });
+    config.drain_info(started.info);
     engine.gap_progress(gap.from);
     tracing::info!("rellenando las alturas {} a {}", gap.from, gap.until);
     let mut scan = engine.scan().await;
@@ -646,6 +687,66 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSe
     let _ = requester.shutdown();
     crate::mem::release_freed_later();
     let _ = tx.send(Command::GapDone(engine, update));
+}
+
+/// Fill a gap from the filters kept on disk: only its blocks come from the network, through
+/// a node that downloads no filters.
+async fn fill_gap_from_store(config: &NodeConfig, engine: &Arc<Engine>, gap: Gap) -> Option<bdk_wallet::Update> {
+    let (Some(store), Some(headers)) = (&config.store, &config.headers) else { return None };
+    let started = config.start(engine.scan_from(), true, true).await;
+    let requester = started.requester;
+    config.drain_info(started.info);
+    let mut events = started.events;
+    tokio::spawn(async move { while events.recv().await.is_some() {} });
+    engine.gap_progress(gap.from);
+    tracing::info!("relleno desde el almacén de filtros: alturas {} a {}", gap.from, gap.until);
+    let mut scan = engine.scan().await;
+    let mut blocks: Prefetch<BlockReceiver> = Prefetch::new();
+    let mut complete = true;
+    for height in first_filter(gap.from)..gap.until {
+        let read = store.lock().unwrap().as_ref().map(|s| s.read(height));
+        let content = match read {
+            Some(Ok(content)) => content,
+            Some(Err(e)) => {
+                tracing::warn!("{e}");
+                complete = false;
+                break;
+            }
+            None => {
+                complete = false;
+                break;
+            }
+        };
+        let Some(hash) = headers.block_hash(height).await else {
+            complete = false;
+            break;
+        };
+        let filter = BlockFilter::new(&content);
+        // A filter that cannot be decoded is checked by its block instead.
+        if filter.match_any(&hash, scan.scripts().iter().map(|s| s.as_bytes())).unwrap_or(true) {
+            blocks.push(hash, |hash| requester.request_block(hash).ok());
+        }
+        if height % 1_000 == 0 {
+            engine.gap_progress(height);
+        }
+    }
+    while complete {
+        let Some((hash, pending)) = blocks.pop(|hash| requester.request_block(hash).ok()) else { break };
+        match fetch(&requester, hash, pending).await {
+            Fetched::Block(block) => scan.apply_block(&block),
+            Fetched::Reorganized => {}
+            Fetched::Failed | Fetched::Stopped => complete = false,
+        }
+    }
+    let _ = requester.shutdown();
+    crate::mem::release_freed_later();
+    complete.then(|| scan.finish())
+}
+
+/// The first height with a filter from `from` on: there is none for genesis, whose outputs
+/// cannot be spent.
+fn first_filter(from: u32) -> u32 {
+    from.max(1)
 }
 
 /// What fetching a matched block came to.

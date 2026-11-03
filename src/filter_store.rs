@@ -1,0 +1,471 @@
+//! Compact block filters and their BIP157 headers kept on disk (the optional filter store).
+//!
+//! A user with disk to spare keeps every filter from a starting height, so a wallet that
+//! joins later finds its history in them and only downloads its blocks. Three files, one
+//! entry per height from `start`:
+//!
+//! - `filters.dat`: the filters, one after another;
+//! - `index.dat`: where each filter ends in `filters.dat` (8 bytes, little endian);
+//! - `headers.dat`: the filter header of each height (32 bytes).
+//!
+//! `meta.json` holds `start` and the filter header below it, which anchors the chain. A
+//! filter is written before its header and its index entry, and the index entry last, so an
+//! interrupted write leaves an incomplete tail that `open` cuts off. Every filter read is
+//! checked against its stored header, so a corrupted file is noticed instead of used.
+
+use std::fs::{File, OpenOptions};
+use std::os::unix::fs::FileExt;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use anyhow::{anyhow, bail, Context, Result};
+use bdk_kyoto::HashCheckpoint;
+use bdk_wallet::bitcoin::bip158::{self, BlockFilter, FilterHeader};
+use bdk_wallet::bitcoin::constants::genesis_block;
+use bdk_wallet::bitcoin::Network;
+use bdk_wallet::bitcoin::hashes::Hash;
+use bip157::chain::BlockHeaderChanges;
+use bip157::Event;
+
+use crate::scanner::NodeConfig;
+
+const INDEX_BYTES: u64 = 8;
+const HEADER_BYTES: u64 = 32;
+/// Filters written between two syncs of the files to disk, and between two progress lines.
+const SYNC_EVERY: u32 = 10_000;
+/// Blocks dropped below a filter header that does not match the node's, to go back to a
+/// height both agree on (a reorganization while Nido was off).
+const MISMATCH_BACKOFF: u32 = 144;
+/// Wait before starting the node again after it stopped.
+const RETRY_AFTER: Duration = Duration::from_secs(10);
+
+/// The store, once its first filter is known, shared between the node that fills it and
+/// the wallets that read it.
+pub type SharedStore = Arc<Mutex<Option<FilterStore>>>;
+
+pub struct FilterStore {
+    dir: PathBuf,
+    /// Height of the first filter.
+    start: u32,
+    /// Filter header of the height below `start`.
+    anchor: FilterHeader,
+    /// Filters stored.
+    count: u32,
+    filters: File,
+    index: File,
+    headers: File,
+    /// Bytes of `filters.dat` in use.
+    filters_len: u64,
+    /// Header of the last filter stored, `anchor` while empty.
+    last_header: FilterHeader,
+}
+
+impl FilterStore {
+    /// Open the store in `dir`, or start one there whose first filter is at `start` and
+    /// whose chain of headers continues `anchor`, the filter header at `start - 1`. An
+    /// existing store keeps its own start; one that starts above `start` is emptied and
+    /// started again lower.
+    pub fn open(dir: &Path, start: u32, anchor: FilterHeader) -> Result<FilterStore> {
+        std::fs::create_dir_all(dir).with_context(|| format!("no se pudo crear {dir:?}"))?;
+        let meta_path = dir.join("meta.json");
+        let existing = std::fs::read_to_string(&meta_path).ok().and_then(|json| parse_meta(&json));
+        let (start, anchor) = match existing {
+            Some((s, a)) if s <= start => (s, a),
+            _ => {
+                for name in ["filters.dat", "index.dat", "headers.dat"] {
+                    let _ = std::fs::remove_file(dir.join(name));
+                }
+                std::fs::write(&meta_path, meta_json(start, anchor))?;
+                (start, anchor)
+            }
+        };
+        let file = |name: &str| -> Result<File> {
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(dir.join(name))
+                .with_context(|| format!("no se pudo abrir {name} en {dir:?}"))
+        };
+        let (filters, index, headers) = (file("filters.dat")?, file("index.dat")?, file("headers.dat")?);
+        let mut store = FilterStore {
+            dir: dir.to_path_buf(),
+            start,
+            anchor,
+            count: 0,
+            filters,
+            index,
+            headers,
+            filters_len: 0,
+            last_header: anchor,
+        };
+        store.recover()?;
+        Ok(store)
+    }
+
+    /// Open the store in `dir` if one was started there.
+    pub fn open_existing(dir: &Path) -> Result<Option<FilterStore>> {
+        let Some((start, anchor)) =
+            std::fs::read_to_string(dir.join("meta.json")).ok().and_then(|json| parse_meta(&json))
+        else {
+            return Ok(None);
+        };
+        Self::open(dir, start, anchor).map(Some)
+    }
+
+    /// Keep the entries whose filter, header and index entry were all written, and cut the
+    /// files to them.
+    fn recover(&mut self) -> Result<()> {
+        let indexed = (self.index.metadata()?.len() / INDEX_BYTES) as u32;
+        let headed = (self.headers.metadata()?.len() / HEADER_BYTES) as u32;
+        let mut count = indexed.min(headed);
+        let filters_len = self.filters.metadata()?.len();
+        while count > 0 && self.end_of(count - 1)? > filters_len {
+            count -= 1;
+        }
+        self.cut(count)
+    }
+
+    pub fn start(&self) -> u32 {
+        self.start
+    }
+
+    /// Height the next filter must have.
+    pub fn next_height(&self) -> u32 {
+        self.start + self.count
+    }
+
+    /// Height of the last filter stored.
+    pub fn tip(&self) -> Option<u32> {
+        (self.count > 0).then(|| self.start + self.count - 1)
+    }
+
+    /// Whether every filter from `from` to `until` (excluded) is stored.
+    pub fn covers(&self, from: u32, until: u32) -> bool {
+        from >= self.start && until <= self.next_height()
+    }
+
+    /// Bytes the filters take on disk.
+    pub fn filter_bytes(&self) -> u64 {
+        self.filters_len
+    }
+
+    /// The filter header at `height`: the anchor below the first filter, else the stored one.
+    pub fn header(&self, height: u32) -> Option<FilterHeader> {
+        if height.checked_add(1) == Some(self.start) {
+            return Some(self.anchor);
+        }
+        if height < self.start || height >= self.next_height() {
+            return None;
+        }
+        let mut buf = [0u8; HEADER_BYTES as usize];
+        self.headers.read_exact_at(&mut buf, (height - self.start) as u64 * HEADER_BYTES).ok()?;
+        Some(FilterHeader::from_byte_array(buf))
+    }
+
+    /// Store the filter of the next height and return its header.
+    pub fn append(&mut self, height: u32, content: &[u8]) -> Result<FilterHeader> {
+        if height != self.next_height() {
+            bail!("filtro de la altura {height} cuando el almacén espera la {}", self.next_height());
+        }
+        let header = BlockFilter::new(content).filter_header(&self.last_header);
+        self.filters.write_all_at(content, self.filters_len)?;
+        let end = self.filters_len + content.len() as u64;
+        let at = self.count as u64;
+        self.headers.write_all_at(header.as_byte_array(), at * HEADER_BYTES)?;
+        // Last: an index entry means the filter and its header are complete.
+        self.index.write_all_at(&end.to_le_bytes(), at * INDEX_BYTES)?;
+        self.filters_len = end;
+        self.count += 1;
+        self.last_header = header;
+        Ok(header)
+    }
+
+    /// Drop the filters from `height` up, e.g. those of blocks a reorganization replaced.
+    pub fn truncate(&mut self, height: u32) -> Result<()> {
+        if height < self.next_height() {
+            self.cut(height.saturating_sub(self.start))?;
+        }
+        Ok(())
+    }
+
+    /// Make sure the files are on disk.
+    pub fn sync(&self) -> Result<()> {
+        self.filters.sync_data()?;
+        self.headers.sync_data()?;
+        self.index.sync_data()?;
+        Ok(())
+    }
+
+    /// The filter at `height`, checked against its stored header and the one below it.
+    pub fn read(&self, height: u32) -> Result<Vec<u8>> {
+        if !self.covers(height, height + 1) {
+            bail!("el almacén no tiene el filtro de la altura {height}");
+        }
+        let i = height - self.start;
+        let begin = if i == 0 { 0 } else { self.end_of(i - 1)? };
+        let end = self.end_of(i)?;
+        let mut content = vec![0u8; (end - begin) as usize];
+        self.filters.read_exact_at(&mut content, begin)?;
+        let prev = match height.checked_sub(1) {
+            Some(below) => self.header(below).ok_or_else(|| anyhow!("sin cabecera bajo {height}"))?,
+            None => self.anchor,
+        };
+        let stored = self.header(height).ok_or_else(|| anyhow!("sin cabecera en {height}"))?;
+        if BlockFilter::new(&content).filter_header(&prev) != stored {
+            bail!("el filtro de la altura {height} no coincide con su cabecera: almacén dañado en {:?}", self.dir);
+        }
+        Ok(content)
+    }
+
+    fn end_of(&self, i: u32) -> Result<u64> {
+        let mut buf = [0u8; INDEX_BYTES as usize];
+        self.index.read_exact_at(&mut buf, i as u64 * INDEX_BYTES)?;
+        Ok(u64::from_le_bytes(buf))
+    }
+
+    /// Keep the first `count` entries.
+    fn cut(&mut self, count: u32) -> Result<()> {
+        let filters_len = if count == 0 { 0 } else { self.end_of(count - 1)? };
+        self.index.set_len(count as u64 * INDEX_BYTES)?;
+        self.headers.set_len(count as u64 * HEADER_BYTES)?;
+        self.filters.set_len(filters_len)?;
+        self.count = count;
+        self.filters_len = filters_len;
+        self.last_header = if count == 0 { self.anchor } else { self.header(self.start + count - 1).unwrap() };
+        Ok(())
+    }
+}
+
+/// Fill the store with a node of its own, from `from` (or where the store got to) up to the
+/// tip, then keep following the tip. Its filter headers are checked against the node's,
+/// which it checked against several peers: where the node starts, and at every tip.
+pub async fn follow(config: NodeConfig, store: SharedStore, dir: PathBuf, from: u32) {
+    // Kyoto delivers no filter for genesis: the first one is at height 1.
+    let from = from.max(1);
+    loop {
+        let next = store.lock().unwrap().as_ref().map_or(from, |s| s.next_height());
+        if let Err(e) = follow_once(&config, &store, &dir, next).await {
+            tracing::warn!("almacén de filtros: {e}; vuelvo a arrancar su nodo en {} s", RETRY_AFTER.as_secs());
+        }
+        tokio::time::sleep(RETRY_AFTER).await;
+    }
+}
+
+/// Run one node that delivers the filters from `next` on, until it stops or disagrees with
+/// the store.
+async fn follow_once(config: &NodeConfig, store: &SharedStore, dir: &Path, next: u32) -> Result<()> {
+    let headers = config.headers.as_ref().ok_or_else(|| anyhow!("sin cadena de cabeceras"))?;
+    // The node holds the filter header of every height above the one it starts at: start
+    // it two below `next`, so it holds the one under `next` that the store continues. Below
+    // height 2 that is genesis, whose filter header is computed here.
+    let (start_at, anchor) = match next {
+        0 | 1 => (0, Some(genesis_filter_header(config.network()))),
+        _ => (next - 2, None),
+    };
+    let hash = headers.block_hash(start_at).await.ok_or_else(|| anyhow!("cabeceras aún bajando"))?;
+    let started = config.start(HashCheckpoint::new(start_at, hash), false, false).await;
+    let requester = started.requester;
+    config.drain_info(started.info);
+    let mut events = started.events;
+    let mut checked = false;
+    tracing::info!("almacén de filtros: nodo desde la altura {next}");
+    let result = loop {
+        let Some(event) = events.recv().await else { break Err(anyhow!("el nodo se detuvo")) };
+        match event {
+            Event::IndexedFilter(filter) => {
+                if !checked {
+                    // The store must continue the chain of filter headers the node holds.
+                    checked = true;
+                    let theirs = match anchor {
+                        Some(anchor) => Some(anchor),
+                        None => requester.get_filter_header(next - 1).await?,
+                    };
+                    let Some(theirs) = theirs else {
+                        break Err(anyhow!("el nodo no tiene la cabecera de filtro {}", next - 1));
+                    };
+                    let mut guard = store.lock().unwrap();
+                    match guard.as_mut() {
+                        None => {
+                            *guard = Some(FilterStore::open(dir, next, theirs)?);
+                            tracing::info!("almacén de filtros empezado en la altura {next}");
+                        }
+                        Some(s) if s.header(next - 1) != Some(theirs) => {
+                            let back = (next - 1).saturating_sub(MISMATCH_BACKOFF);
+                            s.truncate(back)?;
+                            break Err(anyhow!("la cabecera de filtro {} no coincide con la del nodo; recorto a {back}", next - 1));
+                        }
+                        Some(_) => {}
+                    }
+                }
+                let height = filter.height();
+                let mut guard = store.lock().unwrap();
+                let s = guard.as_mut().expect("opened above");
+                if height < s.next_height() {
+                    continue;
+                }
+                if height > s.next_height() {
+                    break Err(anyhow!("falta el filtro {} (llegó el {height})", s.next_height()));
+                }
+                s.append(height, &filter.into_contents())?;
+                if height % SYNC_EVERY == 0 {
+                    s.sync()?;
+                    tracing::info!("almacén de filtros en la altura {height}, {} MB", s.filter_bytes() / 1_000_000);
+                }
+            }
+            Event::ChainUpdate(BlockHeaderChanges::Reorganized { reorganized, .. }) => {
+                if let Some(lowest) = reorganized.iter().map(|h| h.height).min() {
+                    if let Some(s) = store.lock().unwrap().as_mut() {
+                        s.truncate(lowest)?;
+                    }
+                }
+            }
+            Event::ChainUpdate(_) => {}
+            Event::FiltersSynced(update) => {
+                let tip = update.tip.height;
+                let theirs = requester.get_filter_header(tip).await?;
+                let mut guard = store.lock().unwrap();
+                let Some(s) = guard.as_mut() else { continue };
+                s.sync()?;
+                if s.tip() == Some(tip) && s.header(tip) != theirs {
+                    let back = tip.saturating_sub(MISMATCH_BACKOFF);
+                    s.truncate(back)?;
+                    break Err(anyhow!("la cabecera de filtro del tip {tip} no coincide con la del nodo; recorto a {back}"));
+                }
+                tracing::info!("almacén de filtros al día en la altura {tip}, {} MB", s.filter_bytes() / 1_000_000);
+            }
+        }
+    };
+    let _ = requester.shutdown();
+    result
+}
+
+/// The BIP157 filter header of the genesis block: its basic filter (its coinbase input has
+/// no previous script) chained to the all-zero header.
+fn genesis_filter_header(network: Network) -> FilterHeader {
+    let genesis = genesis_block(network);
+    let filter = BlockFilter::new_script_filter(&genesis, |_| Err::<bdk_wallet::bitcoin::ScriptBuf, _>(bip158::Error::UtxoMissing(Default::default())))
+        .expect("genesis spends no previous output");
+    filter.filter_header(&FilterHeader::all_zeros())
+}
+
+fn meta_json(start: u32, anchor: FilterHeader) -> String {
+    serde_json::json!({ "start": start, "anchor": anchor.to_string() }).to_string()
+}
+
+fn parse_meta(json: &str) -> Option<(u32, FilterHeader)> {
+    let v: serde_json::Value = serde_json::from_str(json).ok()?;
+    let start = v.get("start")?.as_u64()? as u32;
+    let anchor = v.get("anchor")?.as_str()?.parse().ok()?;
+    Some((start, anchor))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn dir(name: &str) -> PathBuf {
+        let d = std::env::temp_dir().join(format!("nido-filtros-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&d);
+        d
+    }
+
+    fn filter(n: u8) -> Vec<u8> {
+        vec![n; 10 + n as usize]
+    }
+
+    fn anchor() -> FilterHeader {
+        FilterHeader::from_byte_array([7; 32])
+    }
+
+    #[test]
+    fn filters_come_back_as_stored_with_their_bip157_headers() {
+        let d = dir("roundtrip");
+        let mut store = FilterStore::open(&d, 100, anchor()).unwrap();
+        assert_eq!((store.tip(), store.next_height()), (None, 100));
+        let h100 = store.append(100, &filter(1)).unwrap();
+        let h101 = store.append(101, &filter(2)).unwrap();
+        assert_eq!(h100, BlockFilter::new(&filter(1)).filter_header(&anchor()));
+        assert_eq!(h101, BlockFilter::new(&filter(2)).filter_header(&h100));
+        assert_eq!(store.read(100).unwrap(), filter(1));
+        assert_eq!(store.read(101).unwrap(), filter(2));
+        assert_eq!((store.header(99), store.header(101)), (Some(anchor()), Some(h101)));
+        assert_eq!(store.tip(), Some(101));
+        assert!(store.covers(100, 102) && !store.covers(99, 101) && !store.covers(100, 103));
+        assert!(store.append(103, &filter(3)).is_err(), "heights go one after another");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_reopened_store_continues_where_it_was() {
+        let d = dir("reopen");
+        let mut store = FilterStore::open(&d, 5, anchor()).unwrap();
+        store.append(5, &filter(1)).unwrap();
+        let h6 = store.append(6, &filter(2)).unwrap();
+        drop(store);
+        // A later start keeps the existing, lower one.
+        let mut store = FilterStore::open(&d, 50, anchor()).unwrap();
+        assert_eq!((store.start(), store.tip()), (5, Some(6)));
+        assert_eq!(store.append(7, &filter(3)).unwrap(), BlockFilter::new(&filter(3)).filter_header(&h6));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_lower_start_empties_the_store() {
+        let d = dir("lower");
+        let mut store = FilterStore::open(&d, 5, anchor()).unwrap();
+        store.append(5, &filter(1)).unwrap();
+        drop(store);
+        let store = FilterStore::open(&d, 2, anchor()).unwrap();
+        assert_eq!((store.start(), store.tip()), (2, None));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn an_interrupted_write_is_cut_off_on_open() {
+        let d = dir("torn");
+        let mut store = FilterStore::open(&d, 0, anchor()).unwrap();
+        store.append(0, &filter(1)).unwrap();
+        store.append(1, &filter(2)).unwrap();
+        drop(store);
+        // The last filter lost its tail before its index entry reached the disk.
+        let f = OpenOptions::new().write(true).open(d.join("filters.dat")).unwrap();
+        let len = f.metadata().unwrap().len();
+        f.set_len(len - 3).unwrap();
+        let mut store = FilterStore::open(&d, 0, anchor()).unwrap();
+        assert_eq!(store.tip(), Some(0));
+        assert_eq!(store.read(0).unwrap(), filter(1));
+        store.append(1, &filter(9)).unwrap();
+        assert_eq!(store.read(1).unwrap(), filter(9));
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_reorganization_drops_the_replaced_filters() {
+        let d = dir("reorg");
+        let mut store = FilterStore::open(&d, 10, anchor()).unwrap();
+        for h in 10..15 {
+            store.append(h, &filter(h as u8)).unwrap();
+        }
+        store.truncate(13).unwrap();
+        assert_eq!(store.tip(), Some(12));
+        store.append(13, &filter(99)).unwrap();
+        assert_eq!(store.read(13).unwrap(), filter(99));
+        store.truncate(3).unwrap();
+        assert_eq!(store.tip(), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_filter_is_refused() {
+        let d = dir("damaged");
+        let mut store = FilterStore::open(&d, 0, anchor()).unwrap();
+        store.append(0, &filter(1)).unwrap();
+        store.filters.write_all_at(&[0xff], 2).unwrap();
+        let err = store.read(0).unwrap_err().to_string();
+        assert!(err.contains("no coincide con su cabecera"), "{err}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+}

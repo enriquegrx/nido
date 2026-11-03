@@ -226,6 +226,7 @@ campos que faltan rompen**.
 | Método | Parámetros | Devuelve |
 |---|---|---|
 | `getscanstatus` | `[]` | una entrada por wallet: `wallet` (16 primeros dígitos hex del sha256 de su descriptor externo, el nombre de su estado guardado), `state`, `progress` (0-1) y según el estado `from`, `to`, `height`, `tip` |
+| `getfilterstoreinfo` | `[]` | `enabled` (si Nido corre con `--filter-store`), `start` y `tip` (primera y última altura guardadas, `null` mientras está vacío) y `filter_bytes` |
 
 Estados de `getscanstatus`:
 
@@ -234,6 +235,14 @@ Estados de `getscanstatus`:
   el escaneo compartido llegue al tip y a que terminen los rellenos anteriores.
 - `filling`: un nodo aparte rellena ese tramo; va por `height`.
 - `synced`: al día hasta `tip`.
+
+Almacén de filtros (`--filter-store`, necesita `--data-dir`; `--filter-store-from <altura>`,
+por defecto génesis): un nodo propio guarda en `<data-dir>/filtros` los filtros y sus cabeceras
+BIP157 desde esa altura hasta el tip, y sigue el tip. Cuando cubre el tramo de una wallet que
+llega tarde, el relleno lee los filtros del disco y solo baja sus bloques. Tamaño medido el
+2026-11-03 (filtros + cabeceras de filtros + cabeceras de bloque): mainnet 13,3 GB desde
+génesis, 13,3 GB desde BIP16 (173.805), 10,9 GB desde segwit (481.824) y 6,0 GB desde
+taproot (709.632); signet 385 MB; testnet4 63 MB.
 
 ## Huecos restantes
 

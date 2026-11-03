@@ -46,6 +46,8 @@ pub struct AppState {
     pub engines: Arc<RwLock<Vec<Arc<Engine>>>>,
     /// The one Kyoto node that scans the filters for every wallet.
     pub scanner: Scanner,
+    /// Filters kept on disk, with --filter-store.
+    pub filter_store: Option<crate::filter_store::SharedStore>,
 }
 
 /// The network named by `--network`; anything unknown is regtest.
@@ -80,6 +82,7 @@ impl AppState {
             rpc_user: user.to_string(),
             rpc_password: pass.to_string(),
             scanner: Scanner::new(network_kind, peer_book.clone(), socks5),
+            filter_store: None,
             peer_book,
             birthday,
             data_dir,

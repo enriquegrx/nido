@@ -287,6 +287,19 @@ pub async fn dispatch(
             }
             Ok(json!(out))
         }
+        // Nido's own: the filters kept on disk with --filter-store.
+        "getfilterstoreinfo" => {
+            let Some(store) = &state.filter_store else {
+                return Ok(json!({ "enabled": false }));
+            };
+            let guard = store.lock().unwrap();
+            Ok(match guard.as_ref() {
+                Some(s) => json!({
+                    "enabled": true, "start": s.start(), "tip": s.tip(), "filter_bytes": s.filter_bytes(),
+                }),
+                None => json!({ "enabled": true, "start": null, "tip": null, "filter_bytes": 0 }),
+            })
+        }
         "getwalletinfo" => {
             let w = require_wallet(state, wallet)?;
             let engs = engines(state).await;
