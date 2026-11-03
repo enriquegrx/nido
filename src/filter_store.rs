@@ -258,18 +258,25 @@ impl FilterStore {
 
     /// Keep the first `count` entries.
     fn cut(&mut self, count: u32) -> Result<()> {
+        // Everything the new end needs is read before any file changes, so a failed read
+        // leaves the store as it was.
         let filters_len = if count == 0 { 0 } else { self.end_of(count - 1)? };
+        let last_header = match count {
+            0 => self.anchor,
+            _ => {
+                let mut buf = [0u8; HEADER_BYTES as usize];
+                self.headers
+                    .read_exact_at(&mut buf, (count - 1) as u64 * HEADER_BYTES)
+                    .map_err(|e| anyhow!("no se pudo leer la cabecera {} del almacén: {e}", self.start + count - 1))?;
+                FilterHeader::from_byte_array(buf)
+            }
+        };
         self.index.set_len(count as u64 * INDEX_BYTES)?;
         self.headers.set_len(count as u64 * HEADER_BYTES)?;
         self.filters.set_len(filters_len)?;
         self.count = count;
         self.filters_len = filters_len;
-        self.last_header = match count {
-            0 => self.anchor,
-            _ => self
-                .header(self.start + count - 1)
-                .ok_or_else(|| anyhow!("no se pudo leer la cabecera {} del almacén", self.start + count - 1))?,
-        };
+        self.last_header = last_header;
         Ok(())
     }
 }
