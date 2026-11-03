@@ -53,6 +53,8 @@ enum Command {
     GapDone(Arc<Engine>, Option<bdk_wallet::Update>),
     /// Start the next gap in the queue if none is being filled.
     NextGap,
+    /// Try again to apply the shared scan's blocks to this wallet after its gap.
+    Replay(Arc<Engine>),
 }
 
 pub struct Scanner {
@@ -263,6 +265,7 @@ impl Task {
             }
             Command::GapDone(engine, update) => self.gap_done(engine, update).await,
             Command::NextGap => self.next_gap(),
+            Command::Replay(engine) => self.replay(engine).await,
         }
     }
 
@@ -427,9 +430,13 @@ impl Task {
             };
             let ids = node.matched.pop_front().unwrap_or_default();
             let block = match fetch(requester, hash, pending).await {
-                Ok(Some(block)) => block,
-                Ok(None) => continue,
-                Err(()) => {
+                Fetched::Block(block) => block,
+                Fetched::Reorganized => continue,
+                Fetched::Failed => {
+                    tracing::warn!("no se pudo bajar el bloque {hash}; sigo sin él");
+                    continue;
+                }
+                Fetched::Stopped => {
                     self.node_stopped();
                     return;
                 }
@@ -494,34 +501,48 @@ impl Task {
         let Some(update) = update else {
             tracing::warn!("no se pudo rellenar; lo intento de nuevo en {} s", RETRY_AFTER.as_secs());
             self.gaps.push_front(engine);
-            let tx = self.tx.clone();
-            tokio::spawn(async move {
-                tokio::time::sleep(RETRY_AFTER).await;
-                let _ = tx.send(Command::NextGap);
-            });
+            retry(&self.tx, Command::NextGap);
             return;
         };
         engine.apply_gap(update).await;
-        // Apply again the blocks the shared scan gave the wallet since it joined: their spends
-        // of outputs received in the gap were not known as the wallet's then.
         slot.scan = engine.scan().await;
-        let replay = slot.replay.take().unwrap_or_default();
-        if let Some(node) = &self.node {
-            for hash in &replay {
-                if let Ok(Some(block)) = fetch(&node.requester, *hash, None).await {
-                    slot.scan.apply_block(&block);
+        self.replay(engine).await;
+        self.next_gap();
+    }
+
+    /// Apply again the blocks the shared scan gave a wallet since it joined: their spends
+    /// of outputs received in its gap were not known as the wallet's then. Tried again
+    /// until every block is applied; meanwhile the wallet keeps its gap, saved as pending,
+    /// so a restart recovers it rather than lose those spends.
+    async fn replay(&mut self, engine: Arc<Engine>) {
+        let Some(slot) = self.slots.iter_mut().find(|s| Arc::ptr_eq(&s.engine, &engine)) else {
+            return;
+        };
+        let Some(node) = &self.node else {
+            retry(&self.tx, Command::Replay(engine));
+            return;
+        };
+        let replay = slot.replay.clone().unwrap_or_default();
+        for hash in &replay {
+            match fetch(&node.requester, *hash, None).await {
+                Fetched::Block(block) => slot.scan.apply_block(&block),
+                Fetched::Reorganized => {}
+                Fetched::Failed | Fetched::Stopped => {
+                    tracing::warn!("no se pudo volver a aplicar el bloque {hash}; lo intento de nuevo en {} s", RETRY_AFTER.as_secs());
+                    retry(&self.tx, Command::Replay(engine));
+                    return;
                 }
             }
-            if let Some(at_tip) = &node.at_tip {
-                slot.scan.insert_synced(at_tip);
-            }
+        }
+        if let Some(at_tip) = &node.at_tip {
+            slot.scan.insert_synced(at_tip);
         }
         let wallet_update = slot.scan.finish();
         engine.apply_update(wallet_update).await;
         engine.end_gap();
+        slot.replay = None;
         slot.start = engine.near_tip().await;
         tracing::info!("relleno aplicado; {} bloques del escaneo compartido aplicados de nuevo", replay.len());
-        self.next_gap();
     }
 
     fn rebuild_union(&mut self) {
@@ -599,9 +620,11 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSe
         let mut complete = true;
         while let Some((hash, pending)) = blocks.pop(|hash| requester.request_block(hash).ok()) {
             match fetch(&requester, hash, pending).await {
-                Ok(Some(block)) => scan.apply_block(&block),
-                Ok(None) => {}
-                Err(()) => {
+                Fetched::Block(block) => scan.apply_block(&block),
+                Fetched::Reorganized => {}
+                // A block of the gap that cannot be had: fill the gap again rather than
+                // without it.
+                Fetched::Failed | Fetched::Stopped => {
                     complete = false;
                     break;
                 }
@@ -616,34 +639,49 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSe
     let _ = tx.send(Command::GapDone(engine, update));
 }
 
-/// Fetch a matched block, through its request if one was sent. `Ok(None)` when it was
-/// reorganized out of the best chain after its filter matched (the blocks that replace it
-/// have their own filters), or kept failing while the node runs. `Err` when the node stopped.
-async fn fetch(
-    requester: &Requester,
-    hash: BlockHash,
-    pending: Option<BlockReceiver>,
-) -> Result<Option<IndexedBlock>, ()> {
+/// What fetching a matched block came to.
+enum Fetched {
+    Block(IndexedBlock),
+    /// Reorganized out of the best chain after its filter matched: the blocks that replace
+    /// it have their own filters.
+    Reorganized,
+    /// Failed twice while the node runs.
+    Failed,
+    /// The node stopped.
+    Stopped,
+}
+
+/// Fetch a matched block, through its request if one was sent, asking once more if that
+/// request was dropped (e.g. its peer disconnected).
+async fn fetch(requester: &Requester, hash: BlockHash, pending: Option<BlockReceiver>) -> Fetched {
     let first = match pending {
         Some(receiver) => receiver.await.unwrap_or(Err(FetchBlockError::RecvError)),
         None => requester.get_block(hash).await,
     };
     match first {
-        Ok(block) => return Ok(Some(block)),
-        Err(FetchBlockError::UnknownHash) => return Ok(None),
-        Err(_) if !requester.is_running() => return Err(()),
-        // A dropped request, e.g. its peer disconnected: ask once more.
+        Ok(block) => return Fetched::Block(block),
+        Err(FetchBlockError::UnknownHash) => return Fetched::Reorganized,
+        Err(_) if !requester.is_running() => return Fetched::Stopped,
         Err(_) => {}
     }
     match requester.get_block(hash).await {
-        Ok(block) => Ok(Some(block)),
-        Err(FetchBlockError::UnknownHash) => Ok(None),
-        Err(_) if !requester.is_running() => Err(()),
+        Ok(block) => Fetched::Block(block),
+        Err(FetchBlockError::UnknownHash) => Fetched::Reorganized,
+        Err(_) if !requester.is_running() => Fetched::Stopped,
         Err(e) => {
             tracing::warn!("no se pudo bajar el bloque {hash}: {e:?}");
-            Ok(None)
+            Fetched::Failed
         }
     }
+}
+
+/// Send `command` to the scanner after `RETRY_AFTER`.
+fn retry(tx: &mpsc::UnboundedSender<Command>, command: Command) {
+    let tx = tx.clone();
+    tokio::spawn(async move {
+        tokio::time::sleep(RETRY_AFTER).await;
+        let _ = tx.send(command);
+    });
 }
 
 fn record_info(peer_book: &PeerBook, link: &ScanLink, info: Info) {
