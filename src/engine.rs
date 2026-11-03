@@ -1,36 +1,29 @@
-//! Kyoto + BDK sync engine (phase C2.2).
+//! One wallet synced over the P2P network (phase C2.2).
 //!
-//! Wraps a `bdk_wallet::Wallet` synced over the P2P network with compact block
-//! filters (`bdk_kyoto`). The sync runs in a background task behind a shared lock;
-//! the RPC server reads wallet state (tip, scanning status, transactions, balance)
-//! to answer Cormorant, and broadcasts via the Kyoto requester. No full node.
+//! Wraps a `bdk_wallet::Wallet` that the shared scanner (`scanner.rs`) keeps up to date
+//! with compact block filters. The RPC server reads its state (tip, scanning status,
+//! transactions, balance) to answer Cormorant, and broadcasts through the scanner's node.
+//! No full node.
 
 use std::collections::BTreeSet;
-use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
-use bdk_kyoto::builder::{Builder, BuilderExt};
-use bdk_kyoto::{HashCheckpoint, Info, Requester, SyncConfig};
+use bdk_kyoto::{HashCheckpoint, Requester, WalletScan};
 use bdk_wallet::bitcoin::hashes::{sha256, Hash};
 use bdk_wallet::bitcoin::{consensus, Address, BlockHash, Network, ScriptBuf, Transaction, Txid};
 use bdk_wallet::chain::{ChainPosition, Merge};
 use bdk_wallet::{ChangeSet, KeychainKind, Wallet};
-use bip157::chain::IndexedHeader;
-use bip157::{GossipMonitorRequestBuilder, Socks5Proxy};
 
-use crate::peer_book::{self, PeerBook};
 use tokio::sync::Mutex;
 
 /// Addresses per keychain whose scripts we watch for unconfirmed (mempool) payments.
 const GOSSIP_LOOKAHEAD: usize = 100;
-/// Book peers handed to Kyoto besides the one it starts with. Kyoto tries six for the
-/// filters and falls back to random addresses once these run out, and most of those do
-/// not serve filters: hand it enough known peers to replace the ones that drop.
-const BOOK_PEERS: usize = 24;
+/// Blocks a scan resumes below a saved tip, in case that tip was reorganized away.
+const REORG_DEPTH: usize = 7;
 
 /// One `listtransactions`-style entry: a single (output, category) pair, matching
 /// Bitcoin Core. A send-with-change tx yields several entries (a `send` per output
@@ -58,37 +51,74 @@ pub struct MempoolEntry {
     pub rbf: bool,
 }
 
+/// What the wallets read from the shared scanner: its node, to fetch headers and
+/// broadcast, and how far its scan got, to report progress.
+#[derive(Default)]
+pub struct ScanLink {
+    requester: std::sync::RwLock<Option<Requester>>,
+    filter_height: AtomicU32,
+    chain_tip: AtomicU32,
+}
+
+impl ScanLink {
+    pub fn requester(&self) -> Option<Requester> {
+        self.requester.read().unwrap().clone()
+    }
+
+    pub fn set_requester(&self, requester: Option<Requester>) {
+        *self.requester.write().unwrap() = requester;
+    }
+
+    pub fn set_filter_height(&self, height: u32) {
+        self.filter_height.store(height, Ordering::Relaxed);
+    }
+
+    pub fn set_chain_tip(&self, height: u32) {
+        self.chain_tip.fetch_max(height, Ordering::Relaxed);
+    }
+}
+
 pub struct Engine {
     wallet: Arc<Mutex<Wallet>>,
-    requester: Requester,
+    link: Arc<ScanLink>,
     network: Network,
     external: String,
-    update_applied: Arc<AtomicBool>,
-    progress_milli: Arc<AtomicU64>, // percentage * 1000
+    synced: AtomicBool,
     started: Instant,
     /// Height the recovery scan of this wallet started at (its birthday checkpoint).
     start_height: u32,
-    /// Height this engine's Kyoto node started from: the birthday checkpoint for a
-    /// recovery, the last checkpoint of a loaded state. Kyoto keeps every header
-    /// above it in memory.
-    node_from: u32,
-    /// Set by `shutdown` so the update task stops persisting for a replaced engine.
-    stopped: Arc<AtomicBool>,
+    /// Where the scan of this wallet starts: the birthday checkpoint for a recovery,
+    /// a few blocks below the last checkpoint of a loaded state or of a synced wallet.
+    scan_from: std::sync::Mutex<HashCheckpoint>,
+    /// Scripts checked while recovering: this many past the last revealed one.
+    range: u32,
+    /// Whether filters are checked against the whole recovery range, or only the
+    /// lookahead of a wallet synced before.
+    recovering: AtomicBool,
+    persist: Option<Persist>,
+    /// Set by `shutdown` so a replaced wallet stops applying and persisting updates.
+    stopped: AtomicBool,
+    gossip_spks: Vec<ScriptBuf>,
+}
+
+/// The file a wallet is saved to and the aggregate ChangeSet rewritten into it.
+struct Persist {
+    path: PathBuf,
+    changes: std::sync::Mutex<ChangeSet>,
 }
 
 impl Engine {
-    /// Build the wallet from the external/change descriptors and start syncing
-    /// from `start_cp` (a birthday checkpoint, or genesis) with the given scan range.
-    pub fn start(
+    /// Build the wallet from the external/change descriptors, loading its saved state if
+    /// there is one that covers `start_cp`, else recovering from `start_cp` (a birthday
+    /// checkpoint, or genesis) with `range` scripts per keychain.
+    pub fn open(
         external: &str,
         change: &str,
         network: Network,
         start_cp: HashCheckpoint,
-        headers: Vec<IndexedHeader>,
         range: u32,
-        peer_book: &Arc<PeerBook>,
         data_dir: Option<&Path>,
-        socks5: Option<SocketAddr>,
+        link: Arc<ScanLink>,
     ) -> Result<Engine> {
         let ext: &'static str = Box::leak(external.to_string().into_boxed_str());
         let chg: &'static str = Box::leak(change.to_string().into_boxed_str());
@@ -148,52 +178,13 @@ impl Engine {
                 tracing::warn!("no se pudo persistir la altura de inicio en {p:?}: {e}");
             }
         }
-
-        // One peer downloads the filters. Kyoto first tries several and keeps the fastest:
-        // hand it the fastest peers the book knows serve filters, so the trial starts with
-        // them. Once every one was tried, it tries them again rather than random addresses,
-        // most of which do not serve filters.
-        let offer = peer_book.offer_filter_peers(1 + BOOK_PEERS);
-        let mut builder = Builder::new(network)
-            .retry_whitelist()
-            .maximum_connection_time(peer_book::ROTATE_AFTER);
-        for ip in &offer.peers {
-            builder = builder.add_peer(bdk_kyoto::TrustedPeer::from_ip(*ip));
-        }
-        // Route the P2P sync (and the C3 gossip connection) through a SOCKS5 proxy
-        // when configured — e.g. Tor at 127.0.0.1:9050 — so the user's IP is not
-        // exposed to the filter-serving peers.
-        if let Some(proxy) = socks5 {
-            builder = builder.socks5_proxy(Socks5Proxy::new(proxy));
-            tracing::info!("sync vía SOCKS5 en {proxy}");
-        }
         // A loaded wallet catches up from its last checkpoint; a fresh one recovers.
-        let node_from = if loaded { wallet.local_chain().tip().height() } else { start_cp.height };
-        let client = if loaded {
+        let scan_from = if loaded {
             tracing::info!("estado cargado de disco; sync incremental desde el último checkpoint");
-            builder.build_with_wallet(&wallet, SyncConfig::sync_from_last_checkpoint().build())
-        } else if headers.is_empty() {
-            builder
-                .build_with_wallet(&wallet, SyncConfig::wallet_recovery_sync(start_cp, range).build())
+            walk_back(&wallet)
         } else {
-            // Nido already holds the headers: the node starts from them instead of
-            // downloading them again.
-            tracing::info!("el motor arranca con {} cabeceras de Nido", headers.len());
-            builder.build_with_wallet_and_headers(
-                &wallet,
-                SyncConfig::wallet_recovery_sync(start_cp, range).build(),
-                headers,
-            )
-        }
-        .map_err(|e| {
-            // No node will run, so free the sampled peer for other nodes.
-            peer_book.release(offer.node);
-            anyhow!("build_with_wallet: {e:?}")
-        })?;
-        let (client, logging, mut update_subscriber) = client.subscribe();
-
-        let update_applied = Arc::new(AtomicBool::new(false));
-        let progress_milli = Arc::new(AtomicU64::new(0));
+            start_cp
+        };
 
         // Scripts to watch for unconfirmed (mempool) payments via gossip (C3):
         // the first GOSSIP_LOOKAHEAD addresses of each keychain.
@@ -207,155 +198,21 @@ impl Engine {
             );
         }
 
-        let wallet = Arc::new(Mutex::new(wallet));
-
-        // Progress task: bip157 0.8 reports granular events (no percentage). Track
-        // the header-chain tip and the filter height only to expose a rough scan %
-        // for the "scanning" display. Sync completion is NOT derived here: the
-        // update() that returns is the reliable fully-synced signal (see is_synced),
-        // whereas filter height vs a moving tip never settles once new blocks arrive.
-        // It also keeps the filter speeds Kyoto measures in the book, so later engines try
-        // the fastest peers first.
-        {
-            let progress = progress_milli.clone();
-            let peer_book = peer_book.clone();
-            let mut info_sub = logging.info_subscriber;
-            tokio::spawn(async move {
-                let mut target: u32 = 0;
-                // Logged once, so a reconnect shows whether it rescans or resumes.
-                let mut first_filter = true;
-                while let Some(info) = info_sub.recv().await {
-                    match info {
-                        Info::NewChainHeight(h) => {
-                            if h > target {
-                                target = h;
-                            }
-                        }
-                        Info::FilterAdded(h) => {
-                            if first_filter {
-                                first_filter = false;
-                                tracing::info!("filtros desde la altura {h}");
-                            }
-                            if target > 0 {
-                                let pct = scan_progress(h, node_from, target);
-                                progress.store((pct * 1000.0) as u64, Ordering::Relaxed);
-                            }
-                        }
-                        Info::PeerSpeed { peer, filters_per_second }
-                        | Info::SlowPeerDropped { peer, filters_per_second } => {
-                            peer_book.record_speed(peer, filters_per_second);
-                        }
-                        Info::RaceSettled { principal, filters_per_second, backups } => {
-                            tracing::info!("peer de filtros elegido: {principal:?} a {filters_per_second} filtros/s");
-                            peer_book.record_speed(principal, filters_per_second);
-                            for (peer, filters_per_second) in backups {
-                                peer_book.record_speed(peer, filters_per_second);
-                            }
-                        }
-                        Info::RaceReopened { principal, filters_per_second } => {
-                            tracing::info!("el peer de filtros {principal:?} bajó a {filters_per_second} filtros/s; pruebo otros");
-                            peer_book.record_speed(principal, filters_per_second);
-                        }
-                        Info::PrincipalChanged { peer, filters_per_second } => {
-                            tracing::info!("nuevo peer de filtros: {peer:?} a {filters_per_second} filtros/s");
-                        }
-                        _ => {}
-                    }
-                }
-            });
-        }
-
-        let client = client.start();
-        let requester = client.requester();
-        tokio::spawn(peer_book::watch(peer_book.clone(), requester.clone(), offer));
-
-        // Mempool listener (C3): subscribe to transaction gossip and insert any
-        // unconfirmed tx paying our scripts, so Cormorant sees it before a block.
-        // `apply_unconfirmed_txs` filters out irrelevant txs, so stray gossip is safe.
-        {
-            let w = wallet.clone();
-            let req = requester.clone();
-            let gossip_req =
-                GossipMonitorRequestBuilder::from_expected_output_scripts(gossip_spks).build();
-            tokio::spawn(async move {
-                match req.subscribe_to_gossip(gossip_req).await {
-                    Ok(Some(mut rx)) => {
-                        while let Some(tx) = rx.recv().await {
-                            let seen = now_unix();
-                            let mut g = w.lock().await;
-                            g.apply_unconfirmed_txs(vec![(tx, seen)]);
-                        }
-                    }
-                    // None: gossip already has a subscriber. Err: peers won't gossip.
-                    _ => {}
-                }
-            });
-        }
-
-        let stopped = Arc::new(AtomicBool::new(false));
-
-        // Update task: apply each update, persist the aggregate state, and record
-        // that at least one update landed.
-        {
-            let w = wallet.clone();
-            let update_applied = update_applied.clone();
-            let persist_path = persist_path.clone();
-            let stopped = stopped.clone();
-            tokio::spawn(async move {
-                let mut full_cs = full_cs;
-                loop {
-                    match update_subscriber.update().await {
-                        Ok(update) => {
-                            {
-                                let mut g = w.lock().await;
-                                // Checked under the wallet lock, which shutdown() also takes,
-                                // so a replaced engine never overwrites its successor's file.
-                                if stopped.load(Ordering::Relaxed) {
-                                    break;
-                                }
-                                let local: BTreeSet<u32> =
-                                    g.local_chain().iter_checkpoints().map(|c| c.height()).collect();
-                                let update = match thin_update(update, &local) {
-                                    Ok(u) => u,
-                                    Err(e) => {
-                                        tracing::warn!("{e}; update descartada");
-                                        continue;
-                                    }
-                                };
-                                let _ = g.apply_update(update);
-                                if let Some(delta) = g.take_staged() {
-                                    full_cs.merge(delta);
-                                    if let Some(p) = &persist_path {
-                                        if let Err(e) = persist_changeset(p, &full_cs) {
-                                            tracing::warn!("no se pudo persistir estado en {p:?}: {e}");
-                                        }
-                                    }
-                                }
-                            }
-                            update_applied.store(true, Ordering::Relaxed);
-                        }
-                        Err(_) => break,
-                    }
-                }
-            });
-        }
-
         Ok(Engine {
-            wallet,
-            requester,
+            wallet: Arc::new(Mutex::new(wallet)),
+            link,
             network,
             external: external.to_string(),
-            update_applied,
-            progress_milli,
+            synced: AtomicBool::new(false),
             started: Instant::now(),
             start_height,
-            node_from,
-            stopped,
+            scan_from: std::sync::Mutex::new(scan_from),
+            range,
+            recovering: AtomicBool::new(!loaded),
+            persist: persist_path.map(|path| Persist { path, changes: std::sync::Mutex::new(full_cs) }),
+            stopped: AtomicBool::new(false),
+            gossip_spks,
         })
-    }
-
-    pub fn node_from(&self) -> u32 {
-        self.node_from
     }
 
     pub fn external(&self) -> &str {
@@ -366,34 +223,95 @@ impl Engine {
         self.start_height
     }
 
-    /// Stop this engine's Kyoto node and its persistence, so a new engine can take
-    /// over the same descriptor pair (e.g. to rescan from an earlier birthday).
-    pub async fn shutdown(&self) {
-        {
-            let _g = self.wallet.lock().await;
-            self.stopped.store(true, Ordering::Relaxed);
+    /// Where the scan of this wallet starts.
+    pub fn scan_from(&self) -> HashCheckpoint {
+        *self.scan_from.lock().unwrap()
+    }
+
+    /// Whether filters are still checked against the whole recovery range.
+    pub fn is_recovering(&self) -> bool {
+        self.recovering.load(Ordering::Relaxed)
+    }
+
+    /// Scripts to watch for unconfirmed payments.
+    pub fn gossip_spks(&self) -> &[ScriptBuf] {
+        &self.gossip_spks
+    }
+
+    /// A scan of this wallet as it is now, checking the recovery range until the wallet
+    /// was synced once, and its lookahead after.
+    pub async fn scan(&self) -> WalletScan {
+        let w = self.wallet.lock().await;
+        if self.recovering.load(Ordering::Relaxed) {
+            WalletScan::recovery(&w, self.range)
+        } else {
+            WalletScan::from_last_checkpoint(&w)
         }
-        let _ = self.requester.shutdown();
     }
 
-    /// Synced once an update has landed. `update_subscriber.update()` returns only
-    /// at `FiltersSynced`, AFTER the matched blocks are downloaded and applied, so
-    /// the first returned update means the wallet is fully synced to the tip. This
-    /// is robust against a tip that advances mid-scan (which a filter-height vs
-    /// chain-height comparison never settles against).
+    /// Resume the scan of a synced wallet a few blocks below its tip, checking only its
+    /// lookahead from then on. Returns the new start.
+    pub async fn resume_from_tip(&self) -> HashCheckpoint {
+        let cp = walk_back(&*self.wallet.lock().await);
+        self.recovering.store(false, Ordering::Relaxed);
+        *self.scan_from.lock().unwrap() = cp;
+        cp
+    }
+
+    /// Apply an update from the scanner and save the wallet. The first one means the
+    /// wallet reached the tip: the scanner sends it once the filters up to the tip were
+    /// checked and the matching blocks applied.
+    pub async fn apply_update(&self, update: bdk_wallet::Update) {
+        let mut g = self.wallet.lock().await;
+        // Checked under the wallet lock, which shutdown() also takes, so a replaced
+        // wallet never overwrites its successor's file.
+        if self.stopped.load(Ordering::Relaxed) {
+            return;
+        }
+        let local: BTreeSet<u32> = g.local_chain().iter_checkpoints().map(|c| c.height()).collect();
+        let update = match thin_update(update, &local) {
+            Ok(u) => u,
+            Err(e) => {
+                tracing::warn!("{e}; update descartada");
+                return;
+            }
+        };
+        let _ = g.apply_update(update);
+        if let (Some(delta), Some(p)) = (g.take_staged(), &self.persist) {
+            let mut full_cs = p.changes.lock().unwrap();
+            full_cs.merge(delta);
+            if let Err(e) = persist_changeset(&p.path, &full_cs) {
+                tracing::warn!("no se pudo persistir estado en {:?}: {e}", p.path);
+            }
+        }
+        self.synced.store(true, Ordering::Relaxed);
+    }
+
+    /// Stop applying and persisting updates, so a new wallet can take over the same
+    /// descriptor pair (e.g. to rescan from an earlier birthday).
+    pub async fn shutdown(&self) {
+        let _g = self.wallet.lock().await;
+        self.stopped.store(true, Ordering::Relaxed);
+    }
+
+    /// Synced once an update has landed: the scanner sends one only after checking the
+    /// filters up to the tip and applying the matched blocks. This is robust against a
+    /// tip that advances mid-scan (which a filter-height vs chain-height comparison
+    /// never settles against).
     pub fn is_synced(&self) -> bool {
-        self.update_applied.load(Ordering::Relaxed)
-    }
-
-    /// Report this engine as synced from the start: it replaces one that already was,
-    /// and loads that engine's saved state, so wallets never see it scanning again.
-    pub fn assume_synced(&self) {
-        self.update_applied.store(true, Ordering::Relaxed);
-        self.progress_milli.store(100_000, Ordering::Relaxed);
+        self.synced.load(Ordering::Relaxed)
     }
 
     pub fn progress(&self) -> f64 {
-        self.progress_milli.load(Ordering::Relaxed) as f64 / 1000.0
+        if self.is_synced() {
+            return 100.0;
+        }
+        let target = self.link.chain_tip.load(Ordering::Relaxed);
+        let height = self.link.filter_height.load(Ordering::Relaxed);
+        if target == 0 || height == 0 {
+            return 0.0;
+        }
+        scan_progress(height, self.scan_from().height, target)
     }
 
     pub fn elapsed_secs(&self) -> u64 {
@@ -413,8 +331,10 @@ impl Engine {
     /// Block hash at `height` from Kyoto's synced header chain, else from the wallet's
     /// local chain (which, being thinned, only holds a few heights), else None.
     pub async fn block_hash(&self, height: u32) -> Option<BlockHash> {
-        if let Ok(Some(ih)) = self.requester.get_header(height).await {
-            return Some(ih.header.block_hash());
+        if let Some(requester) = self.link.requester() {
+            if let Ok(Some(ih)) = requester.get_header(height).await {
+                return Some(ih.header.block_hash());
+            }
         }
         let w = self.wallet.lock().await;
         w.local_chain().get(height).map(|cp| cp.hash())
@@ -483,7 +403,8 @@ impl Engine {
 
     pub async fn broadcast(&self, tx: Transaction) -> Result<Txid> {
         let txid = tx.compute_txid();
-        self.requester
+        let requester = self.link.requester().ok_or_else(|| anyhow!("el nodo aún no ha arrancado"))?;
+        requester
             .submit_package(tx)
             .await
             .map_err(|e| anyhow!("submit_package: {e:?}"))?;
@@ -495,8 +416,9 @@ impl Engine {
         &self,
         hash: BlockHash,
     ) -> Option<(u32, bdk_wallet::bitcoin::block::Header)> {
-        let height = self.requester.height_of_hash(hash).await.ok().flatten()?;
-        let indexed = self.requester.get_header(height).await.ok().flatten()?;
+        let requester = self.link.requester()?;
+        let height = requester.height_of_hash(hash).await.ok().flatten()?;
+        let indexed = requester.get_header(height).await.ok().flatten()?;
         Some((height, indexed.header))
     }
 }
@@ -637,6 +559,18 @@ fn thin_update(mut update: bdk_wallet::Update, local_heights: &BTreeSet<u32>) ->
 /// a request to start at `requested_start`: only an earlier start uncovers new history.
 pub fn needs_rescan(current_start: u32, requested_start: u32) -> bool {
     requested_start < current_start
+}
+
+/// A few blocks below the wallet's tip, in case that tip was reorganized away while the
+/// wallet was not syncing.
+fn walk_back(wallet: &Wallet) -> HashCheckpoint {
+    let cp = wallet
+        .latest_checkpoint()
+        .iter()
+        .take(REORG_DEPTH + 1)
+        .last()
+        .expect("a chain holds at least its tip");
+    HashCheckpoint::new(cp.height(), cp.hash())
 }
 
 /// Sidecar file next to the persisted ChangeSet that records the scan start height.

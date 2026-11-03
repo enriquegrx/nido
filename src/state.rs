@@ -16,6 +16,7 @@ use tokio::sync::RwLock;
 use crate::engine::Engine;
 use crate::headers::HeaderChain;
 use crate::peer_book::{self, PeerBook};
+use crate::scanner::Scanner;
 
 /// Regtest genesis block hash (height 0), as returned by `getblockhash 0`.
 const REGTEST_GENESIS: &str = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206";
@@ -40,9 +41,11 @@ pub struct AppState {
     start: Instant,
     /// wallet name -> imported descriptor objects (for listdescriptors + lifecycle).
     wallets: Mutex<HashMap<String, Vec<Value>>>,
-    /// Live sync engines, one per descriptor pair (Cormorant pools many Sparrow
-    /// wallets into one Core wallet; each gets its own BDK wallet + Kyoto sync).
+    /// Live wallets, one per descriptor pair (Cormorant pools many Sparrow wallets into
+    /// one Core wallet; each gets its own BDK wallet).
     pub engines: Arc<RwLock<Vec<Arc<Engine>>>>,
+    /// The one Kyoto node that scans the filters for every wallet.
+    pub scanner: Scanner,
 }
 
 /// The network named by `--network`; anything unknown is regtest.
@@ -67,15 +70,17 @@ impl AppState {
         socks5: Option<SocketAddr>,
     ) -> Self {
         let network_kind = network_kind(network);
+        let peer_book = Arc::new(PeerBook::open(
+            data_dir.as_deref().map(|dir| peer_book::path_for(dir, network_kind)),
+            peers,
+        ));
         Self {
             network: network.to_string(),
             network_kind,
             rpc_user: user.to_string(),
             rpc_password: pass.to_string(),
-            peer_book: Arc::new(PeerBook::open(
-                data_dir.as_deref().map(|dir| peer_book::path_for(dir, network_kind)),
-                peers,
-            )),
+            scanner: Scanner::new(network_kind, peer_book.clone(), socks5),
+            peer_book,
             birthday,
             data_dir,
             socks5,

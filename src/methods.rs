@@ -1,22 +1,19 @@
 //! Dispatch for the emulated Bitcoin Core RPC methods.
 //!
 //! Cormorant pools every Sparrow wallet into one Core wallet, so importdescriptors
-//! can carry several descriptor pairs over time. Each pair gets its own Kyoto+BDK
-//! engine (a BDK wallet has only external+change keychains); the read methods
-//! aggregate across all engines, and `parent_descs` lets Sparrow route each tx back
-//! to its wallet. Response shapes follow docs/cormorant-rpc-spec.md (verified, paso 2).
+//! can carry several descriptor pairs over time. Each pair gets its own BDK wallet (a BDK
+//! wallet has only external+change keychains), and one shared Kyoto node scans for all of
+//! them; the read methods aggregate across all wallets, and `parent_descs` lets Sparrow
+//! route each tx back to its wallet. Response shapes follow docs/cormorant-rpc-spec.md (verified, paso 2).
 
-use std::net::SocketAddr;
-use std::path::PathBuf;
 use std::str::FromStr;
 use std::sync::Arc;
 
 use bdk_kyoto::HashCheckpoint;
-use bdk_wallet::bitcoin::{consensus, BlockHash, Network, Transaction, Txid};
+use bdk_wallet::bitcoin::{consensus, BlockHash, Transaction, Txid};
 use serde_json::{json, Value};
 
 use crate::engine::{Engine, TxInfo};
-use crate::peer_book::PeerBook;
 use crate::headers::Birthday;
 use crate::state::AppState;
 
@@ -130,10 +127,10 @@ async fn compute_checkpoint(state: &AppState, entries: &[Value], external: &str)
     }
 }
 
-/// Start a new engine from the imported descriptor pair, unless one already runs
-/// for this external descriptor (dedup across repeated imports / multiple wallets).
+/// Add a wallet for the imported descriptor pair to the shared scan, unless one already
+/// exists for this external descriptor (dedup across repeated imports / multiple wallets).
 /// A re-import with an earlier birthday (Sparrow's "Scan for previous transactions?")
-/// replaces the running engine with one that recovers from the earlier checkpoint.
+/// replaces the wallet with one that recovers from the earlier checkpoint.
 async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
     let (Some(external), Some(change)) = (extract_desc(entries, false), extract_desc(entries, true))
     else {
@@ -145,8 +142,8 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
     // on importdescriptors, as Core's import also blocks while it rescans.
     let cp = compute_checkpoint(state, entries, &external).await;
 
-    // One write lock for check + replace + start, so concurrent imports of the same
-    // descriptor cannot start two engines.
+    // One write lock for check + replace + add, so concurrent imports of the same
+    // descriptor cannot add two wallets.
     let mut guard = state.engines.write().await;
     if let Some(pos) = guard.iter().position(|e| e.external() == external) {
         let current = guard[pos].start_height();
@@ -156,30 +153,23 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
         tracing::info!("re-escaneo pedido: altura de inicio {current} -> {}", cp.height);
         let old = guard.remove(pos);
         old.shutdown().await;
+        state.scanner.leave(old);
     }
 
-    let headers = match &state.headers {
-        Some(chain) => chain.snapshot_from(cp.height).await,
-        None => Vec::new(),
-    };
-    match Engine::start(
+    match Engine::open(
         &external,
         &change,
         state.network_kind,
         cp,
-        headers,
         SCAN_RANGE,
-        &state.peer_book,
         state.data_dir.as_deref(),
-        state.socks5,
+        state.scanner.link(),
     ) {
         Ok(eng) => {
             let eng = Arc::new(eng);
             guard.push(eng.clone());
+            state.scanner.join(eng, state.headers.clone());
             tracing::info!("motor Kyoto arrancado ({} en total) external={external}", guard.len());
-            if state.data_dir.is_some() {
-                tokio::spawn(compact_when_synced(state.engine_spec(external, change, cp), eng));
-            }
         }
         Err(e) => tracing::error!("no se pudo arrancar el motor: {e}"),
     }
@@ -187,76 +177,6 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
 
 /// Address lookahead of each keychain while scanning.
 const SCAN_RANGE: u32 = 1000;
-/// An engine whose Kyoto node holds more headers than this once synced is replaced
-/// by one that loads the saved state and follows from its last checkpoint, so the
-/// headers (and block data) kept for the scan are freed.
-const COMPACT_AFTER: u32 = 10_000;
-
-/// Everything needed to start an engine again for the same descriptors.
-pub struct EngineSpec {
-    engines: Arc<tokio::sync::RwLock<Vec<Arc<Engine>>>>,
-    external: String,
-    change: String,
-    cp: HashCheckpoint,
-    network: Network,
-    peer_book: Arc<PeerBook>,
-    data_dir: Option<PathBuf>,
-    socks5: Option<SocketAddr>,
-}
-
-impl AppState {
-    fn engine_spec(&self, external: String, change: String, cp: HashCheckpoint) -> EngineSpec {
-        EngineSpec {
-            engines: self.engines.clone(),
-            external,
-            change,
-            cp,
-            network: self.network_kind,
-            peer_book: self.peer_book.clone(),
-            data_dir: self.data_dir.clone(),
-            socks5: self.socks5,
-        }
-    }
-}
-
-async fn compact_when_synced(spec: EngineSpec, eng: Arc<Engine>) {
-    loop {
-        tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-        if !spec.engines.read().await.iter().any(|e| Arc::ptr_eq(e, &eng)) {
-            return; // replaced by a rescan
-        }
-        if eng.is_synced() {
-            break;
-        }
-    }
-    if eng.tip().await.0 <= eng.node_from() + COMPACT_AFTER {
-        return;
-    }
-    let mut guard = spec.engines.write().await;
-    let Some(pos) = guard.iter().position(|e| Arc::ptr_eq(e, &eng)) else { return };
-    eng.shutdown().await;
-    // The saved state covers the scan, so the new engine loads it instead of recovering.
-    match Engine::start(
-        &spec.external,
-        &spec.change,
-        spec.network,
-        spec.cp,
-        // The saved state is loaded, so no headers are needed.
-        Vec::new(),
-        SCAN_RANGE,
-        &spec.peer_book,
-        spec.data_dir.as_deref(),
-        spec.socks5,
-    ) {
-        Ok(new) => {
-            new.assume_synced();
-            guard[pos] = Arc::new(new);
-            tracing::info!("motor reiniciado desde su último checkpoint para liberar memoria");
-            crate::mem::release_freed_later();
-        }
-        Err(e) => tracing::error!("no se pudo reiniciar el motor: {e}"),
-    }
-}
 
 pub async fn dispatch(
     state: &AppState,
@@ -651,6 +571,7 @@ fn chain_progress(tip_time: u32, genesis_time: u32, now: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use bdk_wallet::bitcoin::Network;
     use crate::state::AppState;
 
     #[test]

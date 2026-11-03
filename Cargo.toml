@@ -12,7 +12,7 @@ base64 = "0.23.1"
 # crates.io. Apuntamos a nuestro fork, que sobre el merge upstream 7abe482
 # añade el fix de orden de bloques (aplicar en orden ascendente para no dejar
 # UTXOs fantasma en la recuperación). Pendiente de PR upstream.
-# Temporal: forks locales sin publicar (bdk-kyoto feat/header-snapshot 29e8859, Kyoto
+# Temporal: forks locales sin publicar (bdk-kyoto feat/header-snapshot 7b55683, Kyoto
 # feat/peer-speed dcf42d9). Volver a dependencias git cuando se suban.
 bdk_kyoto = { path = "../bdk-kyoto-fork" }
 bdk_wallet = "3.2"

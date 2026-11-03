@@ -13,6 +13,7 @@ mod mem;
 mod methods;
 mod peer_book;
 mod rpc;
+mod scanner;
 mod state;
 
 use std::net::{IpAddr, SocketAddr};

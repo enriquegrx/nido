@@ -60,7 +60,7 @@ BCLI -rpcwallet=miner sendtoaddress "$A_ADDR" 0.0 2>/dev/null; # noop si falla
 BCLI generatetoaddress 1 "$MADDR" >/dev/null
 
 echo "### servidor + importar A y B (dos wallets Sparrow agrupadas)"
-$NEUTRINO --listen-port $SRV_PORT --rpc-user "$RPC_USER" --rpc-password "$RPC_PASS" --network regtest --peers 127.0.0.1 >/dev/null 2>&1 &
+$NEUTRINO --listen-port $SRV_PORT --rpc-user "$RPC_USER" --rpc-password "$RPC_PASS" --network regtest --peers 127.0.0.1 > "$TDIR/neutrino.log" 2>&1 &
 SRV_PID=$!
 for i in $(seq 1 20); do SRV / '{"id":1,"method":"getnetworkinfo","params":[]}' | grep -q result && break; sleep 0.5; done
 SRV /wallet/cormorant '{"id":1,"method":"createwallet","params":["cormorant"]}' >/dev/null
@@ -86,6 +86,9 @@ echo "### aserciones multi-wallet"
 [ "$N" -ge 2 ] || fail "esperaba >=2 txs (A y B), tuve $N"
 [ "$NDESC" -ge 2 ] || fail "esperaba >=2 descriptores distintos en parent_descs (routing), tuve $NDESC"
 python3 -I -c "exit(0 if abs(float('$BTC')-0.8)<1e-8 else 1)" || fail "balance total=$BTC, esperaba 0.8 (0.5 A + 0.3 B)"
+# Both wallets were imported together: one shared node scans the filters once for both.
+SCANS=$(grep -c "filtros desde la altura" "$TDIR/neutrino.log")
+[ "$SCANS" -eq 1 ] || fail "esperaba un solo escaneo de filtros para las dos wallets, hubo $SCANS"
 echo
-echo "PASS multi-wallet: txs=$N balance=$BTC parent_descs_distintos=$NDESC"
+echo "PASS multi-wallet: txs=$N balance=$BTC parent_descs_distintos=$NDESC escaneos=$SCANS"
 exit 0

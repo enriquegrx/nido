@@ -129,6 +129,7 @@ type Store = Arc<RwLock<HeaderStore>>;
 
 /// The verified header chain shared by all wallets, kept up to date by a
 /// headers-only Kyoto node.
+#[derive(Clone)]
 pub struct HeaderChain {
     store: Store,
     network: Network,
