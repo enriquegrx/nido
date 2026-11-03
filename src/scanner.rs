@@ -44,6 +44,9 @@ const BOOK_PEERS: usize = 24;
 /// A synced node holding more headers than this is restarted from the wallets' tips,
 /// so the headers (and block data) kept for the scan are freed.
 const COMPACT_AFTER: u32 = 10_000;
+/// How long a matched block may take to arrive before it is asked for again, and after a
+/// second wait, given up on.
+const BLOCK_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 
 type BlockReceiver = oneshot::Receiver<Result<IndexedBlock, FetchBlockError>>;
 
@@ -782,24 +785,34 @@ enum Fetched {
 }
 
 /// Fetch a matched block, through its request if one was sent, asking once more if that
-/// request was dropped (e.g. its peer disconnected).
+/// request was dropped (e.g. its peer disconnected) or the block did not come in
+/// `BLOCK_TIMEOUT`. A node that stops serving blocks fails the fetch instead of holding
+/// the scan forever.
 async fn fetch(requester: &Requester, hash: BlockHash, pending: Option<BlockReceiver>) -> Fetched {
+    fetch_within(requester, hash, pending, BLOCK_TIMEOUT).await
+}
+
+async fn fetch_within(requester: &Requester, hash: BlockHash, pending: Option<BlockReceiver>, wait: Duration) -> Fetched {
     let first = match pending {
-        Some(receiver) => receiver.await.unwrap_or(Err(FetchBlockError::RecvError)),
-        None => requester.get_block(hash).await,
+        Some(receiver) => tokio::time::timeout(wait, async { receiver.await.unwrap_or(Err(FetchBlockError::RecvError)) }).await,
+        None => tokio::time::timeout(wait, requester.get_block(hash)).await,
     };
     match first {
-        Ok(block) => return Fetched::Block(block),
-        Err(FetchBlockError::UnknownHash) => return Fetched::Reorganized,
-        Err(_) if !requester.is_running() => return Fetched::Stopped,
-        Err(_) => {}
+        Ok(Ok(block)) => return Fetched::Block(block),
+        Ok(Err(FetchBlockError::UnknownHash)) => return Fetched::Reorganized,
+        _ if !requester.is_running() => return Fetched::Stopped,
+        _ => {}
     }
-    match requester.get_block(hash).await {
-        Ok(block) => Fetched::Block(block),
-        Err(FetchBlockError::UnknownHash) => Fetched::Reorganized,
-        Err(_) if !requester.is_running() => Fetched::Stopped,
-        Err(e) => {
+    match tokio::time::timeout(wait, requester.get_block(hash)).await {
+        Ok(Ok(block)) => Fetched::Block(block),
+        Ok(Err(FetchBlockError::UnknownHash)) => Fetched::Reorganized,
+        _ if !requester.is_running() => Fetched::Stopped,
+        Ok(Err(e)) => {
             tracing::warn!("no se pudo bajar el bloque {hash}: {e:?}");
+            Fetched::Failed
+        }
+        Err(_) => {
+            tracing::warn!("el bloque {hash} no llegó en {} s, dos veces", wait.as_secs());
             Fetched::Failed
         }
     }
@@ -885,5 +898,17 @@ mod tests {
         let lowest = lowest_start([cp(600_000), cp(300_000), cp(450_000)].into_iter()).unwrap();
         assert_eq!(lowest.height, 300_000);
         assert!(lowest_start(std::iter::empty()).is_none());
+    }
+
+    #[tokio::test]
+    async fn a_block_that_never_comes_fails_in_time() {
+        // A node that is built but never run takes requests and answers none.
+        let (_node, client) = Builder::new(Network::Regtest).build();
+        let requester = client.requester;
+        let hash = BlockHash::hash(b"never");
+        let pending = requester.request_block(hash).ok();
+        let wait = Duration::from_millis(50);
+        let fetched = tokio::time::timeout(Duration::from_secs(5), fetch_within(&requester, hash, pending, wait)).await;
+        assert!(matches!(fetched, Ok(Fetched::Failed)));
     }
 }

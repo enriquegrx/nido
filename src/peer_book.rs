@@ -8,7 +8,9 @@
 //! `peer_info()`. Kyoto does not expose the addresses it learns from `getaddr`, so
 //! besides the peers some node has connected to, the book holds the ones a probe at
 //! startup verified (see `cbf_probe`). Wallet engines are offered only peers known to
-//! serve compact filters; the headers node may use any.
+//! serve compact filters; the headers node may use any. A node left with no filter peer
+//! for a minute is given more of the book's, since Kyoto would otherwise dial random
+//! addresses, most of which serve no filters.
 //!
 //! Stored as plain text, one peer per line: `ip last_seen failures [speed|cbf]`, with
 //! the last time a node was connected to it (Unix seconds), the offers since then that
@@ -27,7 +29,7 @@ use anyhow::Result;
 use bdk_wallet::bitcoin::p2p::address::AddrV2;
 use bdk_wallet::bitcoin::p2p::ServiceFlags;
 use bdk_wallet::bitcoin::Network;
-use bip157::Requester;
+use bip157::{Requester, TrustedPeer};
 
 /// At most this many peers are kept.
 pub const MAX_ENTRIES: usize = 256;
@@ -48,6 +50,12 @@ pub const ROTATE_AFTER: Duration = Duration::from_secs(45 * 60);
 const PROBE_AFTER: Duration = Duration::from_secs(60);
 /// How often the connected peers are recorded.
 const OBSERVE_EVERY: Duration = Duration::from_secs(2 * 60);
+/// How often a node is checked for filter peers.
+const CHECK_EVERY: Duration = Duration::from_secs(15);
+/// A node with no filter peer for this long is given more peers from the book...
+const STARVED_AFTER: Duration = Duration::from_secs(60);
+/// ...this many at a time.
+const MORE_PEERS: usize = 8;
 /// Filters per second ranked for a peer never measured: an ordinary peer, so measured
 /// faster ones go before it and slower ones after.
 const UNMEASURED_SPEED: u32 = 500;
@@ -153,6 +161,20 @@ impl PeerBook {
         // synced, so only the first is sure to be tried within the probe.
         let probed = try_order.iter().take(1).filter(|ip| sample.contains(ip)).copied().collect();
         Offer { node, peers: kyoto_order(&try_order), probed }
+    }
+
+    /// Up to `n` more peers known to serve compact filters for `node`, none of the ones
+    /// in `offered`, in `add_peer` order.
+    pub fn more_filter_peers(&self, node: u64, offered: &[IpAddr], n: usize) -> Vec<IpAddr> {
+        let mut inner = self.lock();
+        let sample: Vec<IpAddr> = inner
+            .sample(n + offered.len(), &self.configured, unix_now(), true)
+            .into_iter()
+            .filter(|ip| !offered.contains(ip))
+            .take(n)
+            .collect();
+        inner.in_use.entry(node).or_default().extend(&sample);
+        kyoto_order(&sample)
     }
 
     /// Record the peers `node` is connected to now.
@@ -320,22 +342,45 @@ impl Inner {
 pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer) {
     tokio::time::sleep(PROBE_AFTER).await;
     let mut first = true;
+    let mut offered = offer.peers.clone();
+    let mut observed: Option<tokio::time::Instant> = None;
+    let mut starved_since: Option<tokio::time::Instant> = None;
     // peer_info fails once the node stops.
     while let Ok(info) = requester.peer_info().await {
+        let now = tokio::time::Instant::now();
         let filters: Vec<IpAddr> = info
             .iter()
             .filter(|(_, services)| services.has(ServiceFlags::COMPACT_FILTERS))
             .filter_map(|(addr, _)| ip_of(addr.clone()))
             .collect();
-        let connected: Vec<IpAddr> = info.into_iter().filter_map(|(addr, _)| ip_of(addr)).collect();
-        if first {
-            let missed: Vec<IpAddr> = offer.probed.iter().filter(|ip| !connected.contains(ip)).copied().collect();
-            book.missed(&missed);
-            first = false;
+        // Kyoto drops every peer that serves no filters, and once the peers it was given
+        // are gone it dials random addresses, most of which serve none: a node left with
+        // no filter peer gets more of the book's.
+        if !filters.is_empty() {
+            starved_since = None;
+        } else if now.duration_since(*starved_since.get_or_insert(now)) >= STARVED_AFTER {
+            let more = book.more_filter_peers(offer.node, &offered, MORE_PEERS);
+            if !more.is_empty() {
+                tracing::info!("un nodo sin peers de filtros desde hace {} s; le doy {} de la libreta", STARVED_AFTER.as_secs(), more.len());
+            }
+            for ip in &more {
+                let _ = requester.add_peer(TrustedPeer::from_ip(*ip));
+            }
+            offered.extend(more);
+            starved_since = Some(now);
         }
-        book.observe(offer.node, &connected);
-        book.serves_filters(&filters);
-        tokio::time::sleep(OBSERVE_EVERY).await;
+        if observed.is_none_or(|at| now.duration_since(at) >= OBSERVE_EVERY) {
+            let connected: Vec<IpAddr> = info.into_iter().filter_map(|(addr, _)| ip_of(addr)).collect();
+            if first {
+                let missed: Vec<IpAddr> = offer.probed.iter().filter(|ip| !connected.contains(ip)).copied().collect();
+                book.missed(&missed);
+                first = false;
+            }
+            book.observe(offer.node, &connected);
+            book.serves_filters(&filters);
+            observed = Some(now);
+        }
+        tokio::time::sleep(CHECK_EVERY).await;
     }
     book.release(offer.node);
 }
@@ -653,6 +698,25 @@ mod tests {
         let offer = book.offer(4);
         let tried: Vec<IpAddr> = offer.peers.into_iter().rev().collect();
         assert_eq!(tried, ips(&["2.0.0.1", "3.0.0.1", "4.0.0.1", "1.0.0.1"]));
+    }
+
+    #[test]
+    fn a_node_short_of_filter_peers_gets_ones_it_was_not_offered() {
+        let dir = Scratch::new("more");
+        let book = dir.book(&[]);
+        let seed = book.offer(1);
+        let all = ips(&["1.0.0.1", "2.0.0.1", "3.0.0.1", "4.0.0.1", "5.0.0.1"]);
+        book.observe(seed.node, &all);
+        book.release(seed.node);
+        // 5.0.0.1 serves no filters.
+        book.serves_filters(&all[..4]);
+        let offer = book.offer_filter_peers(2);
+        let more = book.more_filter_peers(offer.node, &offer.peers, 8);
+        let mut both = [offer.peers.clone(), more.clone()].concat();
+        both.sort();
+        assert_eq!(both, all[..4].to_vec());
+        // Nothing is left to give it.
+        assert!(book.more_filter_peers(offer.node, &both, 8).is_empty());
     }
 
     #[test]
