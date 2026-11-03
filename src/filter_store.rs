@@ -115,6 +115,13 @@ impl FilterStore {
         Self::open(dir, start, anchor).map(Some)
     }
 
+    /// Delete the store in `dir`.
+    pub fn remove(dir: &Path) {
+        for name in ["meta.json", "filters.dat", "index.dat", "headers.dat"] {
+            let _ = std::fs::remove_file(dir.join(name));
+        }
+    }
+
     /// Open the store in `dir` for filters from `from` on. A store that starts above `from`
     /// cannot fill gaps below its start: it is emptied, and the follower starts it again at
     /// `from`. Kyoto delivers no filter for genesis, so `from` 0 means height 1.
@@ -127,9 +134,7 @@ impl FilterStore {
                     store.start
                 );
                 drop(store);
-                for name in ["meta.json", "filters.dat", "index.dat", "headers.dat"] {
-                    let _ = std::fs::remove_file(dir.join(name));
-                }
+                Self::remove(dir);
                 Ok(None)
             }
             store => Ok(store),
@@ -228,6 +233,10 @@ impl FilterStore {
         let i = height - self.start;
         let begin = if i == 0 { 0 } else { self.end_of(i - 1)? };
         let end = self.end_of(i)?;
+        // A damaged index could point anywhere: refuse it instead of allocating from it.
+        if end < begin || end > self.filters_len {
+            bail!("índice dañado en la altura {height}: almacén dañado en {:?}", self.dir);
+        }
         let mut content = vec![0u8; (end - begin) as usize];
         self.filters.read_exact_at(&mut content, begin)?;
         let prev = match height.checked_sub(1) {
@@ -255,7 +264,12 @@ impl FilterStore {
         self.filters.set_len(filters_len)?;
         self.count = count;
         self.filters_len = filters_len;
-        self.last_header = if count == 0 { self.anchor } else { self.header(self.start + count - 1).unwrap() };
+        self.last_header = match count {
+            0 => self.anchor,
+            _ => self
+                .header(self.start + count - 1)
+                .ok_or_else(|| anyhow!("no se pudo leer la cabecera {} del almacén", self.start + count - 1))?,
+        };
         Ok(())
     }
 }
@@ -288,13 +302,27 @@ async fn follow_once(config: &NodeConfig, store: &SharedStore, dir: &Path, next:
     };
     let hash = headers.block_hash(start_at).await.ok_or_else(|| anyhow!("cabeceras aún bajando"))?;
     let started = config.start(HashCheckpoint::new(start_at, hash), false, false).await;
-    let requester = started.requester;
+    let requester = started.requester.clone();
     config.drain_info(started.info);
-    let mut events = started.events;
-    let mut checked = false;
     tracing::info!("almacén de filtros: nodo desde la altura {next}");
-    let result = loop {
-        let Some(event) = events.recv().await else { break Err(anyhow!("el nodo se detuvo")) };
+    // Whatever ends the run, its node stops with it.
+    let result = fill(store, dir, next, anchor, &started.requester, started.events).await;
+    let _ = requester.shutdown();
+    result
+}
+
+/// Store the filters a node delivers from `next` on; see `follow_once`.
+async fn fill(
+    store: &SharedStore,
+    dir: &Path,
+    next: u32,
+    anchor: Option<FilterHeader>,
+    requester: &bdk_kyoto::Requester,
+    mut events: tokio::sync::mpsc::UnboundedReceiver<Event>,
+) -> Result<()> {
+    let mut checked = false;
+    loop {
+        let Some(event) = events.recv().await else { return Err(anyhow!("el nodo se detuvo")) };
         match event {
             Event::IndexedFilter(filter) => {
                 if !checked {
@@ -315,6 +343,12 @@ async fn follow_once(config: &NodeConfig, store: &SharedStore, dir: &Path, next:
                         }
                         Some(s) if s.header(next - 1) != Some(theirs) => {
                             let back = (next - 1).saturating_sub(MISMATCH_BACKOFF);
+                            if back < s.start() {
+                                // Even its anchor disagrees: start the store again.
+                                *guard = None;
+                                FilterStore::remove(dir);
+                                break Err(anyhow!("la cabecera ancla del almacén no coincide con la del nodo; lo empiezo de nuevo"));
+                            }
                             s.truncate(back)?;
                             break Err(anyhow!("la cabecera de filtro {} no coincide con la del nodo; recorto a {back}", next - 1));
                         }
@@ -358,9 +392,7 @@ async fn follow_once(config: &NodeConfig, store: &SharedStore, dir: &Path, next:
                 tracing::info!("almacén de filtros al día en la altura {tip}, {} MB", s.filter_bytes() / 1_000_000);
             }
         }
-    };
-    let _ = requester.shutdown();
-    result
+    }
 }
 
 /// The BIP157 filter header of the genesis block: its basic filter (its coinbase input has
@@ -494,6 +526,19 @@ mod tests {
         assert_eq!(store.read(13).unwrap(), filter(99));
         store.truncate(3).unwrap();
         assert_eq!(store.tip(), None);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_index_is_refused_not_followed() {
+        let d = dir("index");
+        let mut store = FilterStore::open(&d, 1, anchor()).unwrap();
+        store.append(1, &filter(1)).unwrap();
+        store.append(2, &filter(2)).unwrap();
+        // The second entry ends before the first one does.
+        store.index.write_all_at(&1u64.to_le_bytes(), INDEX_BYTES).unwrap();
+        let err = store.read(2).unwrap_err().to_string();
+        assert!(err.contains("índice dañado"), "{err}");
         std::fs::remove_dir_all(&d).unwrap();
     }
 

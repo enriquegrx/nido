@@ -708,7 +708,12 @@ async fn fill_gap_from_store(config: &NodeConfig, engine: &Arc<Engine>, gap: Gap
         let content = match read {
             Some(Ok(content)) => content,
             Some(Err(e)) => {
-                tracing::warn!("{e}");
+                // Drop the damaged filters, so the follower stores them again and the next
+                // try of this gap, no longer covered, downloads them meanwhile.
+                tracing::warn!("{e}; recorto el almacén desde ahí");
+                if let Some(s) = store.lock().unwrap().as_mut() {
+                    let _ = s.truncate(height);
+                }
                 complete = false;
                 break;
             }
