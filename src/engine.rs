@@ -7,7 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -60,6 +60,9 @@ pub struct ScanLink {
     requester: std::sync::RwLock<Option<Requester>>,
     filter_height: AtomicU32,
     chain_tip: AtomicU32,
+    /// When the scan last moved on (UNIX seconds): a node started, a new filter, a block
+    /// applied. 0 before the first node.
+    moved_at: AtomicU64,
 }
 
 impl ScanLink {
@@ -68,11 +71,26 @@ impl ScanLink {
     }
 
     pub fn set_requester(&self, requester: Option<Requester>) {
+        if requester.is_some() {
+            self.moved();
+        }
         *self.requester.write().unwrap() = requester;
     }
 
     pub fn set_filter_height(&self, height: u32) {
-        self.filter_height.store(height, Ordering::Relaxed);
+        if self.filter_height.swap(height, Ordering::Relaxed) != height {
+            self.moved();
+        }
+    }
+
+    /// The scan moved on (e.g. a block was applied).
+    pub fn moved(&self) {
+        self.moved_at.store(now_unix(), Ordering::Relaxed);
+    }
+
+    /// Seconds since the scan last moved on, once a node started.
+    pub fn idle_secs(&self) -> Option<u64> {
+        idle_secs(self.moved_at.load(Ordering::Relaxed), now_unix())
     }
 
     pub fn set_chain_tip(&self, height: u32) {
@@ -114,6 +132,8 @@ pub struct Gap {
     /// Height of the last filter checked; `from` while waiting its turn.
     pub at: u32,
     pub running: bool,
+    /// When the filling last moved on (UNIX seconds).
+    pub moved_at: u64,
 }
 
 /// Where a wallet's scan stands, for the scan status RPC.
@@ -338,7 +358,7 @@ impl Engine {
     /// filled recovers the wallet again.
     pub fn begin_gap(&self, until: u32) -> Gap {
         let from = self.scan_from().height;
-        let gap = Gap { from, until, at: from, running: false };
+        let gap = Gap { from, until, at: from, running: false, moved_at: now_unix() };
         *self.gap.lock().unwrap() = Some(gap);
         self.save_meta(true);
         tracing::info!("wallet en cola para rellenar las alturas {from} a {until}");
@@ -349,11 +369,23 @@ impl Engine {
         *self.gap.lock().unwrap()
     }
 
-    /// The filling of the gap started, or reached the filter at `at`.
+    /// The filling of the gap started, reached the filter at `at`, or applied a block.
     pub fn gap_progress(&self, at: u32) {
         if let Some(gap) = self.gap.lock().unwrap().as_mut() {
             gap.running = true;
             gap.at = gap.at.max(at);
+            gap.moved_at = now_unix();
+        }
+    }
+
+    /// Seconds since this wallet's scan last moved on, while it is being scanned or its gap
+    /// filled: a long one means it is stuck. None while synced or waiting its turn.
+    pub fn idle_secs(&self) -> Option<u64> {
+        match self.gap() {
+            Some(gap) if gap.running => idle_secs(gap.moved_at, now_unix()),
+            Some(_) if self.synced.load(Ordering::Relaxed) => None,
+            _ if self.is_synced() => None,
+            _ => self.link.idle_secs(),
         }
     }
 
@@ -732,6 +764,11 @@ fn write_meta(path: &Path, start_height: u32, gap_pending: bool) -> Result<()> {
     Ok(())
 }
 
+/// Seconds from `moved_at` to `now`; None if it never moved.
+fn idle_secs(moved_at: u64, now: u64) -> Option<u64> {
+    (moved_at > 0).then(|| now.saturating_sub(moved_at))
+}
+
 /// Current UNIX time in seconds, used as `last_seen` when inserting mempool txs.
 fn now_unix() -> u64 {
     SystemTime::now()
@@ -784,6 +821,23 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn the_idle_time_counts_from_the_last_move() {
+        assert_eq!(idle_secs(0, 1_000), None, "no node yet");
+        assert_eq!(idle_secs(900, 1_000), Some(100));
+        assert_eq!(idle_secs(1_100, 1_000), Some(0), "a clock step back is not negative");
+        let link = ScanLink::default();
+        assert_eq!(link.idle_secs(), None);
+        link.set_filter_height(10);
+        assert_eq!(link.idle_secs(), Some(0));
+        // The same height again is no progress.
+        link.moved_at.store(1, Ordering::Relaxed);
+        link.set_filter_height(10);
+        assert!(link.idle_secs().unwrap() > 1_000);
+        link.set_filter_height(11);
+        assert_eq!(link.idle_secs(), Some(0));
+    }
 
     #[test]
     fn rescan_only_when_requested_start_is_earlier() {

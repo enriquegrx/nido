@@ -374,6 +374,11 @@ impl Task {
         // last checkpoint, a few blocks below the tip, and needs none.
         let recovering = self.slots.iter().any(|s| s.start.height == start.height && s.engine.is_recovering());
         let started = self.config.start(start, recovering, false).await;
+        // A node started from Nido's headers reports no new chain height for them: the
+        // header chain gives the tip the progress is measured against.
+        if let Some(headers) = &self.config.headers {
+            self.link.set_chain_tip(headers.tip().await.0);
+        }
         self.link.set_requester(Some(started.requester.clone()));
         self.events = Some(started.events);
         self.info = Some(started.info);
@@ -486,6 +491,7 @@ impl Task {
                     return;
                 }
             };
+            self.link.moved();
             for slot in self.slots.iter_mut().filter(|s| ids.contains(&s.id)) {
                 slot.scan.apply_block(&block);
                 if let Some(replay) = &mut slot.replay {
@@ -670,7 +676,10 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSe
         let mut complete = true;
         while let Some((hash, pending)) = blocks.pop(|hash| requester.request_block(hash).ok()) {
             match fetch(&requester, hash, pending).await {
-                Fetched::Block(block) => scan.apply_block(&block),
+                Fetched::Block(block) => {
+                    scan.apply_block(&block);
+                    engine.gap_progress(gap.from);
+                }
                 Fetched::Reorganized => {}
                 // A block of the gap that cannot be had: fill the gap again rather than
                 // without it.
@@ -738,7 +747,10 @@ async fn fill_gap_from_store(config: &NodeConfig, engine: &Arc<Engine>, gap: Gap
     while complete {
         let Some((hash, pending)) = blocks.pop(|hash| requester.request_block(hash).ok()) else { break };
         match fetch(&requester, hash, pending).await {
-            Fetched::Block(block) => scan.apply_block(&block),
+            Fetched::Block(block) => {
+                scan.apply_block(&block);
+                engine.gap_progress(gap.from);
+            }
             Fetched::Reorganized => {}
             Fetched::Failed | Fetched::Stopped => complete = false,
         }

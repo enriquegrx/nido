@@ -282,6 +282,9 @@ pub async fn dispatch(
                     ScanState::Synced { tip } => json!({ "state": "synced", "tip": tip }),
                 };
                 v["wallet"] = json!(e.id());
+                if let Some(idle) = e.idle_secs() {
+                    v["idle_secs"] = json!(idle);
+                }
                 v["progress"] = json!((e.progress() * 10.0).round() / 1000.0);
                 out.push(v);
             }

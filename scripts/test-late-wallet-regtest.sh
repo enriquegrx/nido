@@ -91,6 +91,8 @@ GAP_FROM=$(sed -n 's/.*relleno: filtros desde la altura \([0-9]*\).*/\1/p' "$TDI
 [[ "$(listed receive)" == *"$B_FUND"* ]] || fail "B no encontró el pago de su relleno"
 [[ "$(listed send)" == *"$B_SPEND"* ]] || fail "B no ve el gasto de su pago: el bloque del escaneo compartido no se volvió a aplicar"
 [ "$STATE" = "synced synced" ] || fail "estado de las wallets: '$STATE', esperaba 'synced synced'"
+IDLE=$(SRV / '{"id":1,"method":"getscanstatus","params":[]}' | python3 -I -c "import sys,json;print(sum('idle_secs' in w for w in json.load(sys.stdin)['result']))")
+[ "$IDLE" = "0" ] || fail "una wallet sincronizada no debe dar idle_secs (lo dan $IDLE)"
 REPLAYED=$(sed -n 's/.*relleno aplicado; \([0-9]*\) bloques.*/\1/p' "$TDIR/neutrino.log" | head -1)
 
 echo

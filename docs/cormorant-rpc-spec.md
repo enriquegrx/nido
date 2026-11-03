@@ -225,7 +225,7 @@ campos que faltan rompen**.
 
 | Método | Parámetros | Devuelve |
 |---|---|---|
-| `getscanstatus` | `[]` | una entrada por wallet: `wallet` (16 primeros dígitos hex del sha256 de su descriptor externo, el nombre de su estado guardado), `state`, `progress` (0-1) y según el estado `from`, `to`, `height`, `tip` |
+| `getscanstatus` | `[]` | una entrada por wallet: `wallet` (16 primeros dígitos hex del sha256 de su descriptor externo, el nombre de su estado guardado), `state`, `progress` (0-1), según el estado `from`, `to`, `height`, `tip`, e `idle_secs` (segundos desde el último avance, mientras escanea o rellena) |
 | `getfilterstoreinfo` | `[]` | `enabled` (si Nido corre con `--filter-store`), `start` y `tip` (primera y última altura guardadas, `null` mientras está vacío) y `filter_bytes` |
 
 Estados de `getscanstatus`:
@@ -235,6 +235,10 @@ Estados de `getscanstatus`:
   el escaneo compartido llegue al tip y a que terminen los rellenos anteriores.
 - `filling`: un nodo aparte rellena ese tramo; va por `height`.
 - `synced`: al día hasta `tip`.
+
+`idle_secs` crece mientras el escaneo no avanza: un filtro nuevo, un bloque aplicado o el
+arranque de un nodo lo ponen a 0. Un valor de varios minutos indica un atasco; la interfaz
+puede avisar y ofrecer reiniciar Nido.
 
 Almacén de filtros (`--filter-store`, necesita `--data-dir`; `--filter-store-from <altura>`,
 por defecto génesis): un nodo propio guarda en `<data-dir>/filtros` los filtros y sus cabeceras
