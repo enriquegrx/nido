@@ -3,10 +3,12 @@
 //!
 //! Wallets join as Cormorant imports them. Those that join within `GATHER` of the first
 //! one start a single node, from the lowest of their start heights. A wallet that joins a
-//! running node is checked from the next filter on when it starts there or above; one that
-//! starts below it restarts the node from its start, so it sees its whole history. Once
-//! synced, a node that holds more than `COMPACT_AFTER` headers is restarted from the
-//! wallets' tips to free them.
+//! running node is checked from the next filter on. When it starts below that filter, the
+//! stretch from its start up to there (its gap) waits in a queue: once the shared scan
+//! reaches the tip, a second node fills one gap at a time and stops at its end, and the
+//! blocks the shared scan matched for that wallet meanwhile are applied again, so spends of
+//! outputs received in the gap are not lost. Once synced, a node that holds more than
+//! `COMPACT_AFTER` headers is restarted from the wallets' tips to free them.
 
 use std::collections::{HashSet, VecDeque};
 use std::net::SocketAddr;
@@ -17,7 +19,7 @@ use bdk_kyoto::bip157::tokio::sync::oneshot;
 use bdk_kyoto::builder::Builder;
 use bdk_kyoto::prefetch::Prefetch;
 use bdk_kyoto::{HashCheckpoint, Info, Requester, TrustedPeer, WalletScan};
-use bdk_wallet::bitcoin::{Network, ScriptBuf, Transaction};
+use bdk_wallet::bitcoin::{BlockHash, Network, ScriptBuf, Transaction};
 use bip157::chain::{BlockHeaderChanges, ChainState};
 use bip157::error::FetchBlockError;
 use bip157::{Event, GossipMonitorRequestBuilder, IndexedBlock, IndexedFilter, Socks5Proxy, SyncUpdate};
@@ -47,6 +49,10 @@ enum Command {
     Join(Arc<Engine>, Option<HeaderChain>),
     Leave(Arc<Engine>),
     Gossip(Transaction),
+    /// The gap of this wallet was filled (or could not be, with `None`).
+    GapDone(Arc<Engine>, Option<bdk_wallet::Update>),
+    /// Start the next gap in the queue if none is being filled.
+    NextGap,
 }
 
 pub struct Scanner {
@@ -61,10 +67,7 @@ impl Scanner {
         let (tx, rx) = mpsc::unbounded_channel();
         let link = Arc::new(ScanLink::default());
         let task = Task {
-            network,
-            peer_book,
-            socks5,
-            headers: None,
+            config: NodeConfig { network, peer_book, socks5, headers: None },
             link: link.clone(),
             tx: tx.clone(),
             rx,
@@ -74,6 +77,8 @@ impl Scanner {
             events: None,
             info: None,
             start_at: None,
+            gaps: VecDeque::new(),
+            filling: None,
         };
         Scanner { tx, link, task: std::sync::Mutex::new(Some(task)) }
     }
@@ -97,121 +102,26 @@ impl Scanner {
     }
 }
 
-/// A wallet being scanned for.
-struct Slot {
-    id: u64,
-    engine: Arc<Engine>,
-    /// Height the scan of this wallet starts at: filters below it are not checked.
-    from: u32,
-    /// Kept from one sync to the next, as bdk_kyoto does: every block the chain gives the
-    /// wallet goes through it, so its index knows the wallet's outputs.
-    scan: WalletScan,
-}
-
-/// The running node and the scan in progress.
-struct Node {
-    requester: Requester,
-    /// Height the node scans from.
-    from: u32,
-    /// Height of the next filter the node will deliver, once it delivered one.
-    next_filter: Option<u32>,
-    /// Blocks matched by a filter, applied when the filters reach the tip.
-    blocks: Prefetch<BlockReceiver>,
-    /// The wallets each of those blocks matched, in the same order.
-    matched: VecDeque<Vec<u64>>,
-    chain_events: Vec<BlockHeaderChanges>,
-    /// Every wallet's scripts, checked first so most filters need one check.
-    union: HashSet<ScriptBuf>,
-    gossip: bool,
-}
-
-struct Task {
+/// What every node is built from.
+#[derive(Clone)]
+struct NodeConfig {
     network: Network,
     peer_book: Arc<PeerBook>,
     socks5: Option<SocketAddr>,
     headers: Option<HeaderChain>,
-    link: Arc<ScanLink>,
-    tx: mpsc::UnboundedSender<Command>,
-    rx: mpsc::UnboundedReceiver<Command>,
-    slots: Vec<Slot>,
-    next_id: u64,
-    node: Option<Node>,
-    events: Option<mpsc::UnboundedReceiver<Event>>,
-    info: Option<mpsc::Receiver<Info>>,
-    /// When to start a node for the wallets waiting for one.
-    start_at: Option<Instant>,
 }
 
-impl Task {
-    async fn run(mut self) {
-        loop {
-            tokio::select! {
-                command = self.rx.recv() => match command {
-                    Some(command) => self.command(command).await,
-                    None => return,
-                },
-                event = recv(&mut self.events) => match event {
-                    Some(event) => self.event(event).await,
-                    None => self.node_stopped(),
-                },
-                info = recv(&mut self.info) => match info {
-                    Some(info) => self.info(info),
-                    None => self.info = None,
-                },
-                _ = wait_until(self.start_at) => {
-                    self.start_at = None;
-                    self.start_node().await;
-                }
-            }
-        }
-    }
+/// A node just started: its requester and the channels it talks through.
+struct Started {
+    requester: Requester,
+    events: mpsc::UnboundedReceiver<Event>,
+    info: mpsc::Receiver<Info>,
+}
 
-    async fn command(&mut self, command: Command) {
-        match command {
-            Command::Join(engine, headers) => {
-                if headers.is_some() {
-                    self.headers = headers;
-                }
-                self.join(engine).await;
-            }
-            Command::Leave(engine) => {
-                self.slots.retain(|s| !Arc::ptr_eq(&s.engine, &engine));
-                self.rebuild_union();
-            }
-            Command::Gossip(tx) => {
-                // Each wallet keeps it only if it is relevant to it.
-                for slot in &self.slots {
-                    slot.engine.track_unconfirmed(tx.clone()).await;
-                }
-            }
-        }
-    }
-
-    async fn join(&mut self, engine: Arc<Engine>) {
-        if self.node.is_none() {
-            // Wait a moment for the other wallets Cormorant is importing.
-            self.start_at.get_or_insert_with(|| Instant::now() + GATHER);
-        }
-        let from = engine.scan_from().height;
-        let scan = engine.scan().await;
-        self.next_id += 1;
-        self.slots.push(Slot { id: self.next_id, engine: engine.clone(), from, scan });
-        let Some(node) = &self.node else { return };
-        if starts_below(from, node.from, node.next_filter) {
-            tracing::info!(
-                "una wallet empieza en la altura {from}, por debajo del escaneo; reinicio el nodo desde ahí"
-            );
-            self.restart().await;
-            return;
-        }
-        self.subscribe_gossip(engine.gossip_spks().to_vec());
-        self.rebuild_union();
-    }
-
-    async fn start_node(&mut self) {
-        let Some(start) = lowest_start(self.slots.iter().map(|s| s.engine.scan_from())) else {
-            return;
-        };
+impl NodeConfig {
+    /// Start a node that scans from `start`. With `snapshot`, it starts from Nido's
+    /// header chain instead of downloading the headers again.
+    async fn start(&self, start: HashCheckpoint, snapshot: bool) -> Started {
         // One peer downloads the filters. Kyoto first tries several and keeps the fastest:
         // hand it the fastest peers the book knows serve filters, so the trial starts with
         // them. Once every one was tried, it tries them again rather than random addresses,
@@ -230,10 +140,7 @@ impl Task {
             builder = builder.socks5_proxy(Socks5Proxy::new(proxy));
             tracing::info!("sync vía SOCKS5 en {proxy}");
         }
-        // A recovery starts from Nido's headers instead of downloading them again. A wallet
-        // synced before resumes from its last checkpoint, a few blocks below the tip.
-        let recovering = self.slots.iter().any(|s| s.from == start.height && s.engine.is_recovering());
-        let headers = match (&self.headers, recovering) {
+        let headers = match (&self.headers, snapshot) {
             (Some(chain), true) => chain.snapshot_from(start.height).await,
             _ => Vec::new(),
         };
@@ -251,11 +158,182 @@ impl Task {
         });
         let bip157::Client { requester, info_rx, warn_rx: _, event_rx } = client;
         tokio::spawn(peer_book::watch(self.peer_book.clone(), requester.clone(), offer));
-        self.link.set_requester(Some(requester.clone()));
-        self.events = Some(event_rx);
-        self.info = Some(info_rx);
+        Started { requester, events: event_rx, info: info_rx }
+    }
+}
+
+/// A wallet being scanned for.
+struct Slot {
+    id: u64,
+    engine: Arc<Engine>,
+    /// Where a node starts for this wallet: its start, a few blocks below its tip once
+    /// synced, or the height it joined at when it has a gap.
+    start: HashCheckpoint,
+    /// Height the scan of this wallet starts at: filters below it are not checked.
+    from: u32,
+    /// Kept from one sync to the next, as bdk_kyoto does: every block the chain gives the
+    /// wallet goes through it, so its index knows the wallet's outputs.
+    scan: WalletScan,
+    /// While the wallet has a gap: the blocks applied to it since it joined, applied again
+    /// once the gap is filled.
+    replay: Option<Vec<BlockHash>>,
+}
+
+/// The running node and the scan in progress.
+struct Node {
+    requester: Requester,
+    /// Height the node scans from.
+    from: u32,
+    /// Height of the next filter the node will deliver, once it delivered one.
+    next_filter: Option<u32>,
+    /// Blocks matched by a filter, applied when the filters reach the tip.
+    blocks: Prefetch<BlockReceiver>,
+    /// The wallets each of those blocks matched, in the same order.
+    matched: VecDeque<Vec<u64>>,
+    chain_events: Vec<BlockHeaderChanges>,
+    /// Every wallet's scripts, checked first so most filters need one check.
+    union: HashSet<ScriptBuf>,
+    gossip: bool,
+    /// The last time the filters reached the tip, while no filter came after it.
+    at_tip: Option<SyncUpdate>,
+    /// Whether the filters reached the tip at least once.
+    reached_tip: bool,
+}
+
+struct Task {
+    config: NodeConfig,
+    link: Arc<ScanLink>,
+    tx: mpsc::UnboundedSender<Command>,
+    rx: mpsc::UnboundedReceiver<Command>,
+    slots: Vec<Slot>,
+    next_id: u64,
+    node: Option<Node>,
+    events: Option<mpsc::UnboundedReceiver<Event>>,
+    info: Option<mpsc::Receiver<Info>>,
+    /// When to start a node for the wallets waiting for one.
+    start_at: Option<Instant>,
+    /// Wallets waiting to fill their gap, in the order they joined.
+    gaps: VecDeque<Arc<Engine>>,
+    /// The wallet whose gap is being filled.
+    filling: Option<Arc<Engine>>,
+}
+
+impl Task {
+    async fn run(mut self) {
+        loop {
+            tokio::select! {
+                command = self.rx.recv() => match command {
+                    Some(command) => self.command(command).await,
+                    None => return,
+                },
+                event = recv(&mut self.events) => match event {
+                    Some(event) => self.event(event).await,
+                    None => self.node_stopped(),
+                },
+                info = recv(&mut self.info) => match info {
+                    Some(info) => record_info(&self.config.peer_book, &self.link, info),
+                    None => self.info = None,
+                },
+                _ = wait_until(self.start_at) => {
+                    self.start_at = None;
+                    self.start_node().await;
+                }
+            }
+        }
+    }
+
+    async fn command(&mut self, command: Command) {
+        match command {
+            Command::Join(engine, headers) => {
+                if headers.is_some() {
+                    self.config.headers = headers;
+                }
+                self.join(engine).await;
+            }
+            Command::Leave(engine) => {
+                self.slots.retain(|s| !Arc::ptr_eq(&s.engine, &engine));
+                self.gaps.retain(|e| !Arc::ptr_eq(e, &engine));
+                self.rebuild_union();
+            }
+            Command::Gossip(tx) => {
+                // Each wallet keeps it only if it is relevant to it.
+                for slot in &self.slots {
+                    slot.engine.track_unconfirmed(tx.clone()).await;
+                }
+            }
+            Command::GapDone(engine, update) => self.gap_done(engine, update).await,
+            Command::NextGap => self.next_gap(),
+        }
+    }
+
+    async fn join(&mut self, engine: Arc<Engine>) {
+        if self.node.is_none() {
+            // Wait a moment for the other wallets Cormorant is importing.
+            self.start_at.get_or_insert_with(|| Instant::now() + GATHER);
+        }
+        let start = engine.scan_from();
+        let scan = engine.scan().await;
+        self.next_id += 1;
+        let mut slot =
+            Slot { id: self.next_id, engine: engine.clone(), start, from: start.height, scan, replay: None };
+        let Some(node) = &mut self.node else {
+            self.slots.push(slot);
+            return;
+        };
+        match node.next_filter {
+            // Nothing scanned yet: starting the node lower costs nothing.
+            None if start.height < node.from => {
+                tracing::info!("una wallet empieza en la altura {}, por debajo del nodo; lo arranco desde ahí", start.height);
+                self.slots.push(slot);
+                self.restart().await;
+                return;
+            }
+            Some(next) if start.height < next => {
+                // Checked from `next` on; the stretch below waits for its turn.
+                let joined = match node.requester.get_header(next - 1).await {
+                    Ok(Some(header)) => HashCheckpoint::new(next - 1, header.header.block_hash()),
+                    _ => {
+                        tracing::warn!("sin la cabecera {}; arranco el nodo desde la wallet", next - 1);
+                        self.slots.push(slot);
+                        self.restart().await;
+                        return;
+                    }
+                };
+                engine.begin_gap(next);
+                slot.start = joined;
+                slot.from = next;
+                slot.replay = Some(Vec::new());
+                self.gaps.push_back(engine.clone());
+            }
+            _ => {
+                // At or above the next filter. A node already at the tip has nothing more to
+                // check for it: it is synced now.
+                if let Some(at_tip) = &node.at_tip {
+                    slot.scan.insert_synced(at_tip);
+                    let update = slot.scan.finish();
+                    engine.apply_update(update).await;
+                }
+            }
+        }
+        self.slots.push(slot);
+        self.subscribe_gossip(engine.gossip_spks().to_vec());
+        self.rebuild_union();
+        self.next_gap();
+    }
+
+    async fn start_node(&mut self) {
+        let Some(start) = lowest_start(self.slots.iter().map(|s| s.start)) else {
+            return;
+        };
+        // A recovery starts from Nido's headers. A wallet synced before resumes from its
+        // last checkpoint, a few blocks below the tip, and needs none.
+        let recovering = self.slots.iter().any(|s| s.start.height == start.height && s.engine.is_recovering());
+        let started = self.config.start(start, recovering).await;
+        self.link.set_requester(Some(started.requester.clone()));
+        self.events = Some(started.events);
+        self.info = Some(started.info);
         self.node = Some(Node {
-            requester,
+            requester: started.requester,
             from: start.height,
             next_filter: None,
             blocks: Prefetch::new(),
@@ -263,6 +341,8 @@ impl Task {
             chain_events: Vec::new(),
             union: HashSet::new(),
             gossip: false,
+            at_tip: None,
+            reached_tip: false,
         });
         self.rebuild_union();
         let spks = self.slots.iter().flat_map(|s| s.engine.gossip_spks().iter().cloned()).collect();
@@ -276,22 +356,23 @@ impl Task {
 
     /// Stop the node and start another from the wallets' current start heights.
     async fn restart(&mut self) {
+        self.stop_node();
+        self.start_node().await;
+        crate::mem::release_freed_later();
+    }
+
+    fn stop_node(&mut self) {
         if let Some(node) = self.node.take() {
             let _ = node.requester.shutdown();
         }
         self.events = None;
         self.info = None;
         self.link.set_requester(None);
-        self.start_node().await;
-        crate::mem::release_freed_later();
     }
 
     fn node_stopped(&mut self) {
         tracing::warn!("el nodo Kyoto se detuvo; lo vuelvo a arrancar en {} s", RETRY_AFTER.as_secs());
-        self.node = None;
-        self.events = None;
-        self.info = None;
-        self.link.set_requester(None);
+        self.stop_node();
         self.start_at = Some(Instant::now() + RETRY_AFTER);
     }
 
@@ -315,6 +396,7 @@ impl Task {
             tracing::info!("filtros desde la altura {height}");
         }
         node.next_filter = Some(height + 1);
+        node.at_tip = None;
         self.link.set_filter_height(height);
         if !filter.contains_any(node.union.iter()) {
             return;
@@ -344,27 +426,25 @@ impl Task {
                 break;
             };
             let ids = node.matched.pop_front().unwrap_or_default();
-            let fetched = match pending {
-                Some(receiver) => receiver.await.unwrap_or(Err(FetchBlockError::RecvError)),
-                None => requester.get_block(hash).await,
-            };
-            let block = match fetched {
-                Ok(block) => block,
-                // Reorganized out of the best chain after its filter matched: the blocks that
-                // replace it have their own filters.
-                Err(FetchBlockError::UnknownHash) => continue,
-                Err(FetchBlockError::RecvError) if requester.is_running() => continue,
-                Err(_) => {
+            let block = match fetch(requester, hash, pending).await {
+                Ok(Some(block)) => block,
+                Ok(None) => continue,
+                Err(()) => {
                     self.node_stopped();
                     return;
                 }
             };
             for slot in self.slots.iter_mut().filter(|s| ids.contains(&s.id)) {
                 slot.scan.apply_block(&block);
+                if let Some(replay) = &mut slot.replay {
+                    replay.push(hash);
+                }
             }
         }
         let events = std::mem::take(&mut node.chain_events);
         let node_from = node.from;
+        node.at_tip = Some(update.clone());
+        node.reached_tip = true;
         for slot in &mut self.slots {
             for event in &events {
                 slot.scan.apply_chain_event(event);
@@ -372,43 +452,76 @@ impl Task {
             slot.scan.insert_synced(&update);
             let wallet_update = slot.scan.finish();
             slot.engine.apply_update(wallet_update).await;
+            // A later node starts near its tip instead of from its birthday again.
+            if slot.replay.is_none() {
+                slot.start = slot.engine.near_tip().await;
+            }
         }
         self.rebuild_union();
         self.link.set_filter_height(update.tip.height);
         self.link.set_chain_tip(update.tip.height);
-        if update.tip.height > node_from + COMPACT_AFTER {
+        let all_synced = self.slots.iter().all(|s| s.engine.is_synced());
+        if all_synced && self.filling.is_none() && update.tip.height > node_from + COMPACT_AFTER {
             for slot in &mut self.slots {
-                slot.from = slot.engine.resume_from_tip().await.height;
+                slot.start = slot.engine.resume_from_tip().await;
+                slot.from = slot.start.height;
                 slot.scan = slot.engine.scan().await;
             }
             tracing::info!("nodo reiniciado desde el último checkpoint de las wallets para liberar memoria");
             self.restart().await;
+            return;
         }
+        self.next_gap();
     }
 
-    fn info(&mut self, info: Info) {
-        match info {
-            Info::NewChainHeight(height) => self.link.set_chain_tip(height),
-            Info::PeerSpeed { peer, filters_per_second }
-            | Info::SlowPeerDropped { peer, filters_per_second } => {
-                self.peer_book.record_speed(peer, filters_per_second);
-            }
-            Info::RaceSettled { principal, filters_per_second, backups } => {
-                tracing::info!("peer de filtros elegido: {principal:?} a {filters_per_second} filtros/s");
-                self.peer_book.record_speed(principal, filters_per_second);
-                for (peer, filters_per_second) in backups {
-                    self.peer_book.record_speed(peer, filters_per_second);
+    /// Fill the next gap in the queue, one at a time and once the shared scan reached the
+    /// tip, so the gaps do not slow down the wallets being scanned.
+    fn next_gap(&mut self) {
+        if self.filling.is_some() || !self.node.as_ref().is_some_and(|n| n.reached_tip) {
+            return;
+        }
+        let Some(engine) = self.gaps.pop_front() else { return };
+        self.filling = Some(engine.clone());
+        tokio::spawn(fill_gap(self.config.clone(), engine, self.tx.clone()));
+    }
+
+    async fn gap_done(&mut self, engine: Arc<Engine>, update: Option<bdk_wallet::Update>) {
+        self.filling = None;
+        let Some(slot) = self.slots.iter_mut().find(|s| Arc::ptr_eq(&s.engine, &engine)) else {
+            self.next_gap();
+            return;
+        };
+        let Some(update) = update else {
+            tracing::warn!("no se pudo rellenar; lo intento de nuevo en {} s", RETRY_AFTER.as_secs());
+            self.gaps.push_front(engine);
+            let tx = self.tx.clone();
+            tokio::spawn(async move {
+                tokio::time::sleep(RETRY_AFTER).await;
+                let _ = tx.send(Command::NextGap);
+            });
+            return;
+        };
+        engine.apply_gap(update).await;
+        // Apply again the blocks the shared scan gave the wallet since it joined: their spends
+        // of outputs received in the gap were not known as the wallet's then.
+        slot.scan = engine.scan().await;
+        let replay = slot.replay.take().unwrap_or_default();
+        if let Some(node) = &self.node {
+            for hash in &replay {
+                if let Ok(Some(block)) = fetch(&node.requester, *hash, None).await {
+                    slot.scan.apply_block(&block);
                 }
             }
-            Info::RaceReopened { principal, filters_per_second } => {
-                tracing::info!("el peer de filtros {principal:?} bajó a {filters_per_second} filtros/s; pruebo otros");
-                self.peer_book.record_speed(principal, filters_per_second);
+            if let Some(at_tip) = &node.at_tip {
+                slot.scan.insert_synced(at_tip);
             }
-            Info::PrincipalChanged { peer, filters_per_second } => {
-                tracing::info!("nuevo peer de filtros: {peer:?} a {filters_per_second} filtros/s");
-            }
-            _ => {}
         }
+        let wallet_update = slot.scan.finish();
+        engine.apply_update(wallet_update).await;
+        engine.end_gap();
+        slot.start = engine.near_tip().await;
+        tracing::info!("relleno aplicado; {} bloques del escaneo compartido aplicados de nuevo", replay.len());
+        self.next_gap();
     }
 
     fn rebuild_union(&mut self) {
@@ -418,35 +531,143 @@ impl Task {
     }
 
     /// Watch the mempool for payments to these scripts. The node keeps one subscription:
-    /// the first one receives the transactions, later ones add their scripts to it.
+    /// the first request opens it and receives the transactions, later ones add their
+    /// scripts to it.
     fn subscribe_gossip(&mut self, spks: Vec<ScriptBuf>) {
         let Some(node) = &mut self.node else { return };
-        let first = !node.gossip;
         node.gossip = true;
         let requester = node.requester.clone();
         let tx = self.tx.clone();
         tokio::spawn(async move {
             let request = GossipMonitorRequestBuilder::from_expected_output_scripts(spks).build();
-            match requester.subscribe_to_gossip(request).await {
-                Ok(Some(mut rx)) if first => {
-                    while let Some(gossiped) = rx.recv().await {
-                        if tx.send(Command::Gossip(gossiped)).is_err() {
-                            return;
-                        }
+            // Whichever request reaches the node first gets the receiver.
+            if let Ok(Some(mut rx)) = requester.subscribe_to_gossip(request).await {
+                while let Some(gossiped) = rx.recv().await {
+                    if tx.send(Command::Gossip(gossiped)).is_err() {
+                        return;
                     }
                 }
-                // None: the scripts were added to the existing subscription. Err: peers won't gossip.
-                _ => {}
             }
         });
     }
 }
 
-/// Whether a wallet starting at `from` needs a node that starts lower than the running
-/// one: it scans from `node_from`, and has already delivered the filters below
-/// `next_filter`.
-fn starts_below(from: u32, node_from: u32, next_filter: Option<u32>) -> bool {
-    from < next_filter.unwrap_or(node_from)
+/// Fill the gap of a wallet with a node of its own that scans from the wallet's start and
+/// stops at the end of the gap, then report what it found to the scanner.
+async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSender<Command>) {
+    let Some(gap) = engine.gap() else { return };
+    let started = config.start(engine.scan_from(), engine.is_recovering()).await;
+    let requester = started.requester;
+    let mut events = started.events;
+    let mut info = started.info;
+    let peer_book = config.peer_book.clone();
+    tokio::spawn(async move {
+        while let Some(i) = info.recv().await {
+            // The shared scan keeps the chain tip; this node only reports peer speeds.
+            record_info(&peer_book, &ScanLink::default(), i);
+        }
+    });
+    engine.gap_progress(gap.from);
+    tracing::info!("rellenando las alturas {} a {}", gap.from, gap.until);
+    let mut scan = engine.scan().await;
+    let mut blocks: Prefetch<BlockReceiver> = Prefetch::new();
+    let mut first = true;
+    let reached_end = loop {
+        match events.recv().await {
+            Some(Event::IndexedFilter(filter)) => {
+                let height = filter.height();
+                if first {
+                    first = false;
+                    tracing::info!("relleno: filtros desde la altura {height}");
+                }
+                if height >= gap.until {
+                    break true;
+                }
+                engine.gap_progress(height);
+                if scan.matches(&filter) {
+                    blocks.push(filter.block_hash(), |hash| requester.request_block(hash).ok());
+                }
+            }
+            // The gap ends at the tip.
+            Some(Event::FiltersSynced(_)) => break true,
+            Some(Event::ChainUpdate(_)) => {}
+            None => break false,
+        }
+    };
+    let mut update = None;
+    if reached_end {
+        let mut complete = true;
+        while let Some((hash, pending)) = blocks.pop(|hash| requester.request_block(hash).ok()) {
+            match fetch(&requester, hash, pending).await {
+                Ok(Some(block)) => scan.apply_block(&block),
+                Ok(None) => {}
+                Err(()) => {
+                    complete = false;
+                    break;
+                }
+            }
+        }
+        if complete {
+            update = Some(scan.finish());
+        }
+    }
+    let _ = requester.shutdown();
+    crate::mem::release_freed_later();
+    let _ = tx.send(Command::GapDone(engine, update));
+}
+
+/// Fetch a matched block, through its request if one was sent. `Ok(None)` when it was
+/// reorganized out of the best chain after its filter matched (the blocks that replace it
+/// have their own filters), or kept failing while the node runs. `Err` when the node stopped.
+async fn fetch(
+    requester: &Requester,
+    hash: BlockHash,
+    pending: Option<BlockReceiver>,
+) -> Result<Option<IndexedBlock>, ()> {
+    let first = match pending {
+        Some(receiver) => receiver.await.unwrap_or(Err(FetchBlockError::RecvError)),
+        None => requester.get_block(hash).await,
+    };
+    match first {
+        Ok(block) => return Ok(Some(block)),
+        Err(FetchBlockError::UnknownHash) => return Ok(None),
+        Err(_) if !requester.is_running() => return Err(()),
+        // A dropped request, e.g. its peer disconnected: ask once more.
+        Err(_) => {}
+    }
+    match requester.get_block(hash).await {
+        Ok(block) => Ok(Some(block)),
+        Err(FetchBlockError::UnknownHash) => Ok(None),
+        Err(_) if !requester.is_running() => Err(()),
+        Err(e) => {
+            tracing::warn!("no se pudo bajar el bloque {hash}: {e:?}");
+            Ok(None)
+        }
+    }
+}
+
+fn record_info(peer_book: &PeerBook, link: &ScanLink, info: Info) {
+    match info {
+        Info::NewChainHeight(height) => link.set_chain_tip(height),
+        Info::PeerSpeed { peer, filters_per_second } | Info::SlowPeerDropped { peer, filters_per_second } => {
+            peer_book.record_speed(peer, filters_per_second);
+        }
+        Info::RaceSettled { principal, filters_per_second, backups } => {
+            tracing::info!("peer de filtros elegido: {principal:?} a {filters_per_second} filtros/s");
+            peer_book.record_speed(principal, filters_per_second);
+            for (peer, filters_per_second) in backups {
+                peer_book.record_speed(peer, filters_per_second);
+            }
+        }
+        Info::RaceReopened { principal, filters_per_second } => {
+            tracing::info!("el peer de filtros {principal:?} bajó a {filters_per_second} filtros/s; pruebo otros");
+            peer_book.record_speed(principal, filters_per_second);
+        }
+        Info::PrincipalChanged { peer, filters_per_second } => {
+            tracing::info!("nuevo peer de filtros: {peer:?} a {filters_per_second} filtros/s");
+        }
+        _ => {}
+    }
 }
 
 /// The lowest of the wallets' start checkpoints.
@@ -489,23 +710,6 @@ impl<T> Receive<T> for mpsc::UnboundedReceiver<T> {
 mod tests {
     use super::*;
     use bdk_wallet::bitcoin::hashes::Hash;
-    use bdk_wallet::bitcoin::BlockHash;
-
-    #[test]
-    fn a_wallet_below_the_filters_already_delivered_needs_a_lower_node() {
-        // The node scans from 600k and already delivered up to 652,999.
-        assert!(starts_below(300_000, 600_000, Some(653_000)));
-        assert!(starts_below(652_000, 600_000, Some(653_000)));
-        assert!(!starts_below(653_000, 600_000, Some(653_000)));
-        assert!(!starts_below(900_000, 600_000, Some(653_000)));
-    }
-
-    #[test]
-    fn before_the_first_filter_the_node_start_decides() {
-        assert!(starts_below(450_000, 600_000, None));
-        assert!(!starts_below(600_000, 600_000, None));
-        assert!(!starts_below(700_000, 600_000, None));
-    }
 
     #[test]
     fn the_node_starts_at_the_lowest_wallet_start() {

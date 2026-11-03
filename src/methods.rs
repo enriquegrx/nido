@@ -13,7 +13,7 @@ use bdk_kyoto::HashCheckpoint;
 use bdk_wallet::bitcoin::{consensus, BlockHash, Transaction, Txid};
 use serde_json::{json, Value};
 
-use crate::engine::{Engine, TxInfo};
+use crate::engine::{Engine, ScanState, TxInfo};
 use crate::headers::Birthday;
 use crate::state::AppState;
 
@@ -264,6 +264,28 @@ pub async fn dispatch(
                 "size_on_disk": 0,
                 "warnings": [],
             }))
+        }
+        // Nido's own: where the scan of each wallet stands, for a graphical client.
+        "getscanstatus" => {
+            let mut out = Vec::new();
+            for e in engines(state).await {
+                let mut v = match e.scan_state().await {
+                    ScanState::Scanning { from, height, tip } => {
+                        json!({ "state": "scanning", "from": from, "height": height, "tip": tip })
+                    }
+                    ScanState::Queued(gap) => {
+                        json!({ "state": "queued", "from": gap.from, "to": gap.until })
+                    }
+                    ScanState::Filling(gap) => {
+                        json!({ "state": "filling", "from": gap.from, "to": gap.until, "height": gap.at })
+                    }
+                    ScanState::Synced { tip } => json!({ "state": "synced", "tip": tip }),
+                };
+                v["wallet"] = json!(e.id());
+                v["progress"] = json!((e.progress() * 10.0).round() / 1000.0);
+                out.push(v);
+            }
+            Ok(json!(out))
         }
         "getwalletinfo" => {
             let w = require_wallet(state, wallet)?;

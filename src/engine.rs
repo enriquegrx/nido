@@ -24,6 +24,8 @@ use tokio::sync::Mutex;
 const GOSSIP_LOOKAHEAD: usize = 100;
 /// Blocks a scan resumes below a saved tip, in case that tip was reorganized away.
 const REORG_DEPTH: usize = 7;
+/// Half-second waits for the shared node before a broadcast fails: up to 20 s.
+const BROADCAST_WAIT_TRIES: u32 = 40;
 
 /// One `listtransactions`-style entry: a single (output, category) pair, matching
 /// Bitcoin Core. A send-with-change tx yields several entries (a `send` per output
@@ -99,6 +101,31 @@ pub struct Engine {
     /// Set by `shutdown` so a replaced wallet stops applying and persisting updates.
     stopped: AtomicBool,
     gossip_spks: Vec<ScriptBuf>,
+    /// The stretch below the shared scan this wallet still has to fill, if it joined late.
+    gap: std::sync::Mutex<Option<Gap>>,
+}
+
+/// History a wallet that joined the shared scan late still lacks: from its start up to
+/// the height the shared scan was at when it joined.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Gap {
+    pub from: u32,
+    pub until: u32,
+    /// Height of the last filter checked; `from` while waiting its turn.
+    pub at: u32,
+    pub running: bool,
+}
+
+/// Where a wallet's scan stands, for the scan status RPC.
+#[derive(Debug, PartialEq)]
+pub enum ScanState {
+    /// Checked by the shared scan, which has not reached the tip for it yet.
+    Scanning { from: u32, height: u32, tip: u32 },
+    /// Waiting for its turn to fill the stretch below the shared scan.
+    Queued(Gap),
+    /// Filling that stretch now.
+    Filling(Gap),
+    Synced { tip: u32 },
 }
 
 /// The file a wallet is saved to and the aggregate ChangeSet rewritten into it.
@@ -124,10 +151,7 @@ impl Engine {
         let chg: &'static str = Box::leak(change.to_string().into_boxed_str());
 
         // Persist file for this descriptor pair, if a data dir is configured.
-        let persist_path: Option<PathBuf> = data_dir.map(|dir| {
-            let key = sha256::Hash::hash(ext.as_bytes()).to_string();
-            dir.join(format!("{}.json", &key[..16]))
-        });
+        let persist_path: Option<PathBuf> = data_dir.map(|dir| dir.join(format!("{}.json", wallet_key(ext))));
         // A persisted state only covers history from the height its scan started at. If
         // the requested start is earlier (the user set an earlier birthday), discard it
         // and recover from the new start instead.
@@ -139,6 +163,12 @@ impl Engine {
                 tracing::info!("birthday anterior ({requested} < {h}); descarto el estado y recupero");
                 resume = false;
             }
+        }
+        // A wallet saved while filling its stretch below the shared scan lacks part of
+        // that stretch, and spends in later blocks of outputs from it: recover it again.
+        if resume && persist_path.as_deref().is_some_and(read_gap_pending) {
+            tracing::info!("relleno sin terminar en el estado guardado; recupero de cero");
+            resume = false;
         }
 
         // Load persisted state if present, else create fresh. `full_cs` keeps the
@@ -174,7 +204,7 @@ impl Engine {
             if let Err(e) = persist_changeset(p, &full_cs) {
                 tracing::warn!("no se pudo persistir estado inicial en {p:?}: {e}");
             }
-            if let Err(e) = write_start_height(p, start_height) {
+            if let Err(e) = write_meta(p, start_height, false) {
                 tracing::warn!("no se pudo persistir la altura de inicio en {p:?}: {e}");
             }
         }
@@ -212,11 +242,18 @@ impl Engine {
             persist: persist_path.map(|path| Persist { path, changes: std::sync::Mutex::new(full_cs) }),
             stopped: AtomicBool::new(false),
             gossip_spks,
+            gap: std::sync::Mutex::new(None),
         })
     }
 
     pub fn external(&self) -> &str {
         &self.external
+    }
+
+    /// Short id of the wallet: the start of the hash of its external descriptor, which
+    /// also names its saved state.
+    pub fn id(&self) -> String {
+        wallet_key(&self.external)
     }
 
     pub fn start_height(&self) -> u32 {
@@ -249,6 +286,11 @@ impl Engine {
         }
     }
 
+    /// A few blocks below the wallet's tip: where a node scanning for it starts next.
+    pub async fn near_tip(&self) -> HashCheckpoint {
+        walk_back(&*self.wallet.lock().await)
+    }
+
     /// Resume the scan of a synced wallet a few blocks below its tip, checking only its
     /// lookahead from then on. Returns the new start.
     pub async fn resume_from_tip(&self) -> HashCheckpoint {
@@ -262,6 +304,11 @@ impl Engine {
     /// wallet reached the tip: the scanner sends it once the filters up to the tip were
     /// checked and the matching blocks applied.
     pub async fn apply_update(&self, update: bdk_wallet::Update) {
+        self.apply(update).await;
+        self.synced.store(true, Ordering::Relaxed);
+    }
+
+    async fn apply(&self, update: bdk_wallet::Update) {
         let mut g = self.wallet.lock().await;
         // Checked under the wallet lock, which shutdown() also takes, so a replaced
         // wallet never overwrites its successor's file.
@@ -284,7 +331,76 @@ impl Engine {
                 tracing::warn!("no se pudo persistir estado en {:?}: {e}", p.path);
             }
         }
-        self.synced.store(true, Ordering::Relaxed);
+    }
+
+    /// Record that the wallet joined the shared scan at `until`, above its start: the
+    /// stretch from its start to there waits for its turn. Saved, so a restart before it is
+    /// filled recovers the wallet again.
+    pub fn begin_gap(&self, until: u32) -> Gap {
+        let from = self.scan_from().height;
+        let gap = Gap { from, until, at: from, running: false };
+        *self.gap.lock().unwrap() = Some(gap);
+        self.save_meta(true);
+        tracing::info!("wallet en cola para rellenar las alturas {from} a {until}");
+        gap
+    }
+
+    pub fn gap(&self) -> Option<Gap> {
+        *self.gap.lock().unwrap()
+    }
+
+    /// The filling of the gap started, or reached the filter at `at`.
+    pub fn gap_progress(&self, at: u32) {
+        if let Some(gap) = self.gap.lock().unwrap().as_mut() {
+            gap.running = true;
+            gap.at = gap.at.max(at);
+        }
+    }
+
+    /// Apply what the filling of the gap found. Its blocks lie below the wallet's tip, so
+    /// they are anchored to the wallet's chain as it is now.
+    pub async fn apply_gap(&self, mut update: bdk_wallet::Update) {
+        {
+            let w = self.wallet.lock().await;
+            let mut cp = w.latest_checkpoint();
+            for (anchor, _) in &update.tx_update.anchors {
+                cp = cp.insert(anchor.block_id);
+            }
+            update.chain = Some(cp);
+        }
+        self.apply(update).await;
+    }
+
+    /// The gap is filled and the blocks above it applied again: the wallet is whole.
+    pub fn end_gap(&self) {
+        *self.gap.lock().unwrap() = None;
+        self.save_meta(false);
+        tracing::info!("relleno terminado");
+    }
+
+    fn save_meta(&self, gap_pending: bool) {
+        if let Some(p) = &self.persist {
+            if let Err(e) = write_meta(&p.path, self.start_height, gap_pending) {
+                tracing::warn!("no se pudo persistir la altura de inicio en {:?}: {e}", p.path);
+            }
+        }
+    }
+
+    /// Where this wallet's scan stands.
+    pub async fn scan_state(&self) -> ScanState {
+        match self.gap() {
+            Some(gap) if gap.running => return ScanState::Filling(gap),
+            Some(gap) if self.synced.load(Ordering::Relaxed) => return ScanState::Queued(gap),
+            _ => {}
+        }
+        if self.is_synced() {
+            return ScanState::Synced { tip: self.tip().await.0 };
+        }
+        ScanState::Scanning {
+            from: self.scan_from().height,
+            height: self.link.filter_height.load(Ordering::Relaxed),
+            tip: self.link.chain_tip.load(Ordering::Relaxed),
+        }
     }
 
     /// Stop applying and persisting updates, so a new wallet can take over the same
@@ -299,12 +415,15 @@ impl Engine {
     /// tip that advances mid-scan (which a filter-height vs chain-height comparison
     /// never settles against).
     pub fn is_synced(&self) -> bool {
-        self.synced.load(Ordering::Relaxed)
+        self.synced.load(Ordering::Relaxed) && self.gap().is_none()
     }
 
     pub fn progress(&self) -> f64 {
         if self.is_synced() {
             return 100.0;
+        }
+        if let Some(gap) = self.gap() {
+            return scan_progress(gap.at, gap.from, gap.until);
         }
         let target = self.link.chain_tip.load(Ordering::Relaxed);
         let height = self.link.filter_height.load(Ordering::Relaxed);
@@ -403,7 +522,17 @@ impl Engine {
 
     pub async fn broadcast(&self, tx: Transaction) -> Result<Txid> {
         let txid = tx.compute_txid();
-        let requester = self.link.requester().ok_or_else(|| anyhow!("el nodo aún no ha arrancado"))?;
+        // The shared node may be starting (it waits for the wallets Cormorant imports
+        // together) or restarting: give it a moment instead of failing the send.
+        let mut requester = self.link.requester();
+        for _ in 0..BROADCAST_WAIT_TRIES {
+            if requester.is_some() {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(500)).await;
+            requester = self.link.requester();
+        }
+        let requester = requester.ok_or_else(|| anyhow!("el nodo aún no ha arrancado"))?;
         requester
             .submit_package(tx)
             .await
@@ -510,6 +639,11 @@ fn tx_to_entries(
     entries
 }
 
+/// The first 16 hex digits of the hash of an external descriptor.
+fn wallet_key(external: &str) -> String {
+    sha256::Hash::hash(external.as_bytes()).to_string()[..16].to_string()
+}
+
 /// Load a wallet from a persisted ChangeSet JSON file, returning the wallet and the
 /// aggregate ChangeSet it was built from (so the caller can keep extending it).
 fn load_persisted(path: &Path, ext: &'static str, chg: &'static str) -> Result<(Wallet, ChangeSet)> {
@@ -578,14 +712,23 @@ fn meta_path(path: &Path) -> PathBuf {
     path.with_extension("meta.json")
 }
 
-fn read_start_height(path: &Path) -> Option<u32> {
+fn read_meta(path: &Path) -> Option<serde_json::Value> {
     let json = std::fs::read_to_string(meta_path(path)).ok()?;
-    let v: serde_json::Value = serde_json::from_str(&json).ok()?;
-    v.get("start_height")?.as_u64().map(|h| h as u32)
+    serde_json::from_str(&json).ok()
 }
 
-fn write_start_height(path: &Path, height: u32) -> Result<()> {
-    std::fs::write(meta_path(path), serde_json::json!({ "start_height": height }).to_string())?;
+fn read_start_height(path: &Path) -> Option<u32> {
+    read_meta(path)?.get("start_height")?.as_u64().map(|h| h as u32)
+}
+
+/// Whether the wallet was saved while the stretch below the shared scan was unfilled.
+fn read_gap_pending(path: &Path) -> bool {
+    read_meta(path).and_then(|v| v.get("gap_pending")?.as_bool()).unwrap_or(false)
+}
+
+fn write_meta(path: &Path, start_height: u32, gap_pending: bool) -> Result<()> {
+    let meta = serde_json::json!({ "start_height": start_height, "gap_pending": gap_pending });
+    std::fs::write(meta_path(path), meta.to_string())?;
     Ok(())
 }
 
@@ -655,8 +798,12 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("abcdef0123456789.json");
         assert_eq!(read_start_height(&p), None, "no meta file yet");
-        write_start_height(&p, 240_000).unwrap();
+        write_meta(&p, 240_000, false).unwrap();
         assert_eq!(read_start_height(&p), Some(240_000));
+        assert!(!read_gap_pending(&p));
+        write_meta(&p, 240_000, true).unwrap();
+        assert_eq!(read_start_height(&p), Some(240_000));
+        assert!(read_gap_pending(&p), "a wallet saved mid-fill is recovered again");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

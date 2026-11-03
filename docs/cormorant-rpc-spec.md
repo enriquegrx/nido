@@ -221,6 +221,20 @@ campos que faltan rompen**.
 - `getmempoolinfo` → `loaded`, `minrelaytxfee`.
 - `getwalletinfo` → `scanning{scanning,duration,progress}`.
 
+## Métodos propios de Nido (no son de Core)
+
+| Método | Parámetros | Devuelve |
+|---|---|---|
+| `getscanstatus` | `[]` | una entrada por wallet: `wallet` (16 primeros dígitos hex del sha256 de su descriptor externo, el nombre de su estado guardado), `state`, `progress` (0-1) y según el estado `from`, `to`, `height`, `tip` |
+
+Estados de `getscanstatus`:
+
+- `scanning`: el escaneo compartido la revisa desde `from`; va por `height` de `tip`.
+- `queued`: llegó tarde con un inicio por debajo del escaneo; el tramo `from`-`to` espera a que
+  el escaneo compartido llegue al tip y a que terminen los rellenos anteriores.
+- `filling`: un nodo aparte rellena ese tramo; va por `height`.
+- `synced`: al día hasta `tip`.
+
 ## Huecos restantes
 
 - Ninguno crítico de comportamiento. Pendiente de validación en vivo (S6): que
