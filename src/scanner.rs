@@ -671,6 +671,9 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSe
             None => break false,
         }
     };
+    // The node goes on downloading filters past the gap until it stops: drop them as they
+    // come, or they pile up in its unbounded channel while the gap's blocks download.
+    tokio::spawn(async move { while events.recv().await.is_some() {} });
     let mut update = None;
     if reached_end {
         let mut complete = true;
