@@ -179,6 +179,8 @@ struct Slot {
     /// While the wallet has a gap: the blocks applied to it since it joined, applied again
     /// once the gap is filled.
     replay: Option<Vec<BlockHash>>,
+    /// How many of those were applied again, so a retry goes on from there.
+    replayed: usize,
 }
 
 /// The running node and the scan in progress.
@@ -278,7 +280,7 @@ impl Task {
         let scan = engine.scan().await;
         self.next_id += 1;
         let mut slot =
-            Slot { id: self.next_id, engine: engine.clone(), start, from: start.height, scan, replay: None };
+            Slot { id: self.next_id, engine: engine.clone(), start, from: start.height, scan, replay: None, replayed: 0 };
         let Some(node) = &mut self.node else {
             self.slots.push(slot);
             return;
@@ -432,9 +434,12 @@ impl Task {
             let block = match fetch(requester, hash, pending).await {
                 Fetched::Block(block) => block,
                 Fetched::Reorganized => continue,
+                // Going on without it would lose the wallets' transactions in it: start the
+                // node again, from where the wallets that have not synced start.
                 Fetched::Failed => {
-                    tracing::warn!("no se pudo bajar el bloque {hash}; sigo sin él");
-                    continue;
+                    tracing::warn!("no se pudo bajar el bloque {hash}; arranco el nodo de nuevo para no seguir sin él");
+                    self.node_stopped();
+                    return;
                 }
                 Fetched::Stopped => {
                     self.node_stopped();
@@ -523,10 +528,13 @@ impl Task {
             return;
         };
         let replay = slot.replay.clone().unwrap_or_default();
-        for hash in &replay {
+        for hash in &replay[slot.replayed.min(replay.len())..] {
             match fetch(&node.requester, *hash, None).await {
-                Fetched::Block(block) => slot.scan.apply_block(&block),
-                Fetched::Reorganized => {}
+                Fetched::Block(block) => {
+                    slot.scan.apply_block(&block);
+                    slot.replayed += 1;
+                }
+                Fetched::Reorganized => slot.replayed += 1,
                 Fetched::Failed | Fetched::Stopped => {
                     tracing::warn!("no se pudo volver a aplicar el bloque {hash}; lo intento de nuevo en {} s", RETRY_AFTER.as_secs());
                     retry(&self.tx, Command::Replay(engine));
@@ -541,6 +549,7 @@ impl Task {
         engine.apply_update(wallet_update).await;
         engine.end_gap();
         slot.replay = None;
+        slot.replayed = 0;
         slot.start = engine.near_tip().await;
         tracing::info!("relleno aplicado; {} bloques del escaneo compartido aplicados de nuevo", replay.len());
     }

@@ -106,6 +106,10 @@ async fn main() -> Result<()> {
                 println!("red {net}, tip {tip}, {count} filtros en {} s", started.elapsed().as_secs());
                 println!("desde | altura | bloques | filtros (MB) | cab. filtros (MB) | cab. bloques (MB) | total (MB)");
                 for (name, start) in STARTS {
+                    // Every soft fork is active from genesis on the test networks.
+                    if start > 0 && network != Network::Bitcoin {
+                        continue;
+                    }
                     let Some(&before) = below.get(&start) else { continue };
                     let blocks = (tip - start + 1) as u64;
                     let f = bytes - before;
