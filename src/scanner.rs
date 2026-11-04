@@ -47,6 +47,12 @@ const COMPACT_AFTER: u32 = 10_000;
 /// How long a matched block may take to arrive before it is asked for again, and after a
 /// second wait, given up on.
 const BLOCK_TIMEOUT: Duration = Duration::from_secs(2 * 60);
+/// A node scanning toward the tip that goes this long without a new filter or block is
+/// stopped and another started, with fresh peers. The slowest start seen on mainnet, with
+/// no filter peer yet, took 3 min 20 s.
+const STALL_AFTER: Duration = Duration::from_secs(5 * 60);
+/// How often the shared node is checked for a stall.
+const STALL_CHECK: Duration = Duration::from_secs(30);
 
 type BlockReceiver = oneshot::Receiver<Result<IndexedBlock, FetchBlockError>>;
 
@@ -267,8 +273,11 @@ struct Task {
 
 impl Task {
     async fn run(mut self) {
+        let mut stall_check = tokio::time::interval(STALL_CHECK);
+        stall_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
+                _ = stall_check.tick() => self.check_stall().await,
                 command = self.rx.recv() => match command {
                     Some(command) => self.command(command).await,
                     None => return,
@@ -421,6 +430,17 @@ impl Task {
         self.events = None;
         self.info = None;
         self.link.set_requester(None);
+    }
+
+    /// Kyoto can sit with a filter peer connected and nothing downloading; a new node gets
+    /// new peers. It starts again from the wallets' start heights, like after a failed block.
+    async fn check_stall(&mut self) {
+        let Some(node) = &self.node else { return };
+        let idle = self.link.idle_secs();
+        if stalled(node.at_tip.is_some(), idle) {
+            tracing::warn!("el nodo Kyoto compartido lleva {} s sin avanzar; lo arranco de nuevo", idle.unwrap_or(0));
+            self.restart().await;
+        }
     }
 
     fn node_stopped(&mut self) {
@@ -652,9 +672,19 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSe
     let mut scan = engine.scan().await;
     let mut blocks: Prefetch<BlockReceiver> = Prefetch::new();
     let mut first = true;
+    let mut stall_at = Instant::now() + STALL_AFTER;
     let reached_end = loop {
-        match events.recv().await {
+        let event = match tokio::time::timeout_at(stall_at, events.recv()).await {
+            Ok(event) => event,
+            // Stuck like the shared node can be: fill the gap again with another node.
+            Err(_) => {
+                tracing::warn!("el relleno lleva {} s sin filtros nuevos; lo empiezo de nuevo", STALL_AFTER.as_secs());
+                break false;
+            }
+        };
+        match event {
             Some(Event::IndexedFilter(filter)) => {
+                stall_at = Instant::now() + STALL_AFTER;
                 let height = filter.height();
                 if first {
                     first = false;
@@ -853,6 +883,12 @@ fn record_info(peer_book: &PeerBook, link: &ScanLink, info: Info) {
     }
 }
 
+/// Whether a node is stuck: still scanning toward the tip and `STALL_AFTER` without moving
+/// on. At the tip, no new filter only means no new block.
+fn stalled(at_tip: bool, idle_secs: Option<u64>) -> bool {
+    !at_tip && idle_secs.is_some_and(|idle| idle >= STALL_AFTER.as_secs())
+}
+
 /// The lowest of the wallets' start checkpoints.
 fn lowest_start(starts: impl Iterator<Item = HashCheckpoint>) -> Option<HashCheckpoint> {
     starts.min_by_key(|cp| cp.height)
@@ -893,6 +929,15 @@ impl<T> Receive<T> for mpsc::UnboundedReceiver<T> {
 mod tests {
     use super::*;
     use bdk_wallet::bitcoin::hashes::Hash;
+
+    #[test]
+    fn a_node_is_stalled_only_while_scanning_toward_the_tip() {
+        let limit = STALL_AFTER.as_secs();
+        assert!(!stalled(false, None), "no node yet");
+        assert!(!stalled(false, Some(limit - 1)));
+        assert!(stalled(false, Some(limit)));
+        assert!(!stalled(true, Some(limit * 10)), "at the tip it waits for the next block");
+    }
 
     #[test]
     fn the_node_starts_at_the_lowest_wallet_start() {
