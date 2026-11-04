@@ -6,6 +6,7 @@
 //! them; the read methods aggregate across all wallets, and `parent_descs` lets Sparrow
 //! route each tx back to its wallet. Response shapes follow docs/cormorant-rpc-spec.md (verified, paso 2).
 
+use std::collections::{BTreeMap, HashMap};
 use std::str::FromStr;
 use std::sync::Arc;
 
@@ -113,11 +114,56 @@ async fn block_time(state: &AppState, height: Option<u32>) -> u64 {
     }
 }
 
-fn tx_json(t: &TxInfo) -> Value {
+/// Core's `blockindex`, the position of each confirmed transaction in its block, as an order:
+/// Nido does not keep the real position, so within a block each wallet transaction comes
+/// after those it spends (as in the block) and otherwise by txid. Cormorant orders an
+/// address's history by it, and Sparrow expects a receive before the spend of it.
+fn block_indexes(txs: &[TxInfo]) -> HashMap<Txid, u32> {
+    let mut by_height: BTreeMap<u32, BTreeMap<Txid, Vec<Txid>>> = BTreeMap::new();
+    for t in txs {
+        let Some(height) = t.height else { continue };
+        let block = by_height.entry(height).or_default();
+        if block.contains_key(&t.txid) {
+            continue;
+        }
+        let parents = consensus::encode::deserialize_hex::<Transaction>(&t.hex)
+            .map(|tx| tx.input.iter().map(|i| i.previous_output.txid).collect())
+            .unwrap_or_default();
+        block.insert(t.txid, parents);
+    }
+    let mut indexes = HashMap::new();
+    for block in by_height.values() {
+        let mut placed: Vec<Txid> = Vec::new();
+        while placed.len() < block.len() {
+            let before = placed.len();
+            for (txid, parents) in block {
+                let ready = !placed.contains(txid)
+                    && parents.iter().all(|p| !block.contains_key(p) || placed.contains(p));
+                if ready {
+                    placed.push(*txid);
+                }
+            }
+            if placed.len() == before {
+                // A cycle cannot happen in a valid block; keep the rest by txid.
+                placed.extend(block.keys().filter(|t| !placed.contains(t)).copied().collect::<Vec<_>>());
+            }
+        }
+        for (i, txid) in placed.into_iter().enumerate() {
+            indexes.insert(txid, i as u32 + 1);
+        }
+    }
+    indexes
+}
+
+/// An amount as Core prints it: a spend of nothing is 0, not -0.
+fn btc(amount: f64) -> f64 {
+    if amount == 0.0 { 0.0 } else { amount }
+}
+
+fn tx_json(t: &TxInfo, blockindex: Option<u32>) -> Value {
     let mut v = json!({
-        "address": t.address,
         "category": t.category,
-        "amount": t.amount_btc,
+        "amount": btc(t.amount_btc),
         "vout": t.vout,
         "confirmations": t.confirmations,
         "txid": t.txid.to_string(),
@@ -126,6 +172,13 @@ fn tx_json(t: &TxInfo) -> Value {
         "walletconflicts": [],
         "mempoolconflicts": [],
     });
+    // Core leaves it out for an output with no address, such as OP_RETURN.
+    if let Some(address) = &t.address {
+        v["address"] = json!(address);
+    }
+    if let Some(index) = blockindex {
+        v["blockindex"] = json!(index);
+    }
     if !t.parent_descs.is_empty() {
         v["parent_descs"] = json!(t.parent_descs);
     }
@@ -538,8 +591,10 @@ pub async fn dispatch(
             for e in &engs {
                 let (_, hash) = e.tip().await;
                 lastblock = hash.to_string();
-                for t in e.transactions().await {
-                    txs.push(tx_json(&t));
+                let wallet_txs = e.transactions().await;
+                let indexes = block_indexes(&wallet_txs);
+                for t in &wallet_txs {
+                    txs.push(tx_json(t, indexes.get(&t.txid).copied()));
                 }
             }
             Ok(json!({"transactions": txs, "removed": [], "lastblock": lastblock}))
@@ -559,11 +614,13 @@ pub async fn dispatch(
                         .iter()
                         .map(|t| {
                             let mut d = json!({
-                                "address": t.address,
                                 "category": t.category,
-                                "amount": t.amount_btc,
+                                "amount": btc(t.amount_btc),
                                 "vout": t.vout,
                             });
+                            if let Some(address) = &t.address {
+                                d["address"] = json!(address);
+                            }
                             if !t.parent_descs.is_empty() {
                                 d["parent_descs"] = json!(t.parent_descs);
                             }
@@ -571,7 +628,7 @@ pub async fn dispatch(
                         })
                         .collect();
                     let mut v = json!({
-                        "amount": amount,
+                        "amount": btc(amount),
                         "confirmations": first.confirmations,
                         "txid": txid.to_string(),
                         "blockhash": first.blockhash.map(|h| h.to_string()),
@@ -583,6 +640,11 @@ pub async fn dispatch(
                     });
                     if let Some(f) = fee {
                         v["fee"] = json!(f);
+                    }
+                    if first.height.is_some() {
+                        if let Some(index) = block_indexes(&e.transactions().await).get(&txid) {
+                            v["blockindex"] = json!(index);
+                        }
                     }
                     let time = block_time(state, first.height).await;
                     v["time"] = json!(time);
@@ -883,6 +945,52 @@ mod tests {
         let txid = "8a9cc9253407b3f5842a3a7bd1308f9ae84a79c51126af48abe5ec16284c8cdf";
         let err = dispatch(&s, None, "getrawtransaction", &json!([txid, true])).await.unwrap_err();
         assert_eq!(err.code, -5);
+    }
+
+    fn info(tx: &Transaction, height: Option<u32>) -> TxInfo {
+        TxInfo {
+            txid: tx.compute_txid(),
+            height,
+            blockhash: None,
+            confirmations: 1,
+            amount_btc: -0.0,
+            category: "send",
+            address: None,
+            vout: 0,
+            parent_descs: Vec::new(),
+            fee_btc: None,
+            hex: consensus::encode::serialize_hex(tx),
+        }
+    }
+
+    #[test]
+    fn within_a_block_a_spend_comes_after_the_transaction_it_spends() {
+        use bdk_wallet::bitcoin::{absolute, transaction, Amount, OutPoint, ScriptBuf, TxIn, TxOut};
+        let tx = |prev: OutPoint, lock: u32| Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::from_consensus(lock),
+            input: vec![TxIn { previous_output: prev, ..Default::default() }],
+            output: vec![TxOut { value: Amount::from_sat(1_000), script_pubkey: ScriptBuf::new() }],
+        };
+        let parent = tx(OutPoint::null(), 1);
+        // A child whose txid sorts before its parent's, so txid order alone would be wrong.
+        let child = (0..)
+            .map(|lock| tx(OutPoint::new(parent.compute_txid(), 0), lock))
+            .find(|c| c.compute_txid() < parent.compute_txid())
+            .unwrap();
+        let other = tx(OutPoint::null(), 2);
+        let txs = vec![info(&child, Some(10)), info(&parent, Some(10)), info(&other, Some(11)), info(&other, Some(11))];
+        let idx = block_indexes(&txs);
+        assert!(idx[&parent.compute_txid()] < idx[&child.compute_txid()]);
+        assert_eq!(idx[&other.compute_txid()], 1, "each block counts from 1");
+        let unconfirmed = block_indexes(&[info(&parent, None)]);
+        assert!(unconfirmed.is_empty());
+
+        // An OP_RETURN spend: no address, and an amount of 0 rather than -0.
+        let v = tx_json(&txs[0], Some(2));
+        assert!(v.get("address").is_none());
+        assert_eq!(v["amount"].to_string(), "0.0");
+        assert_eq!(v["blockindex"], json!(2));
     }
 
     #[test]
