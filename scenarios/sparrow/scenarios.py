@@ -5,6 +5,8 @@ Usage: python3 -I scenarios/sparrow/scenarios.py <scenario>
 """
 
 import sys
+
+sys.dont_write_bytecode = True  # no __pycache__ in the repo
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
