@@ -10,7 +10,7 @@ sys.dont_write_bytecode = True  # no __pycache__ in the repo
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from harness import SCRIPT_TYPES, fail, log, run, wait_until  # noqa: E402
+from harness import CORE_WALLET, SCAN_LOG, SCRIPT_TYPES, fail, log, run, wait_until  # noqa: E402,E501
 
 
 def same_as_bitcoind(bitcoind, wallet):
@@ -28,7 +28,7 @@ def types(bitcoind, nido, sparrow):
         bitcoind.new_wallet(kind)
         for btc in amounts:
             address = bitcoind.address(kind, kind)
-            if not address.startswith(tuple(SCRIPT_TYPES[kind][0].split("/"))):
+            if not address.startswith(SCRIPT_TYPES[kind][0]):
                 fail(f"{kind}: unexpected address {address}")
             bitcoind.pay(address, btc)
     bitcoind.mine(1)
@@ -148,6 +148,8 @@ def nido_restart(bitcoind, nido, sparrow):
     nido.start()
     view = sparrow.transactions("w", until=same_as_bitcoind(bitcoind, "w"), timeout=120)
     after = nido.log_text()[mark:]
+    # One -18 per Cormorant reconnect is Core's answer while the wallet is not loaded yet;
+    # more than a couple means Sparrow is looping on it (the bug fixed in 0d79f45).
     errors = after.count("loadwallet -> error")
     if errors > 2:
         fail(f"Sparrow looped on loadwallet after the restart ({errors} errors)")
@@ -169,7 +171,7 @@ def next_day(bitcoind, nido, sparrow):
     sparrow.open_wallet("w")
     view = sparrow.transactions("w", until=same_as_bitcoind(bitcoind, "w"), timeout=120)
     # The confirmations Sparrow is given for the new payment.
-    confs = nido.rpc("gettransaction", [txid], wallet="cormorant")["result"]["confirmations"]
+    confs = nido.rpc("gettransaction", [txid], wallet=CORE_WALLET)["result"]["confirmations"]
     if confs != 10:
         fail(f"Nido reports {confs} confirmations for the new payment, expected 10")
     return f"sparrow-next-day: txs={view['txs']} balance={view['balance'] / 1e8:.8f}"
@@ -221,7 +223,8 @@ def gap_limit(bitcoind, nido, sparrow):
     sparrow.set_gap_limit("w", 50)
     view = sparrow.transactions("w", until=same_as_bitcoind(bitcoind, "w"))
     # Nido already watches 1000 addresses per branch: a wider gap needs no new scan.
-    if "filtros desde la altura" in nido.log_text()[mark:]:
+    nido.wait_settled()
+    if SCAN_LOG in nido.log_text()[mark:]:
         fail("raising the gap limit started a new filter scan")
     return (f"sparrow-gap-limit: txs={view['txs']} balance={view['balance'] / 1e8:.8f}"
             f" (gap 20: {near['txs']} txs)")

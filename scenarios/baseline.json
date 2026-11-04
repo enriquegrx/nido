@@ -1,5 +1,5 @@
 {
-  "commit": "aa31140",
+  "commit": "7cabcff",
   "rule": "worse if metric > median + max(20%, 2*spread); better symmetric",
   "runs": 3,
   "scenarios": {
@@ -132,21 +132,21 @@
       }
     },
     "sparrow-gap-limit": {
-      "commit": "aa31140",
+      "commit": "7cabcff",
       "counts": {
         "balance": 0.7,
         "txs": 2
       },
       "rss_kb": {
-        "median": 19508,
+        "median": 19832,
         "n": 3,
-        "spread": 396
+        "spread": 204
       },
       "status": "pass",
       "wall_s": {
-        "median": 35.97,
+        "median": 41.1,
         "n": 3,
-        "spread": 5.03
+        "spread": 5.07
       }
     },
     "sparrow-live": {

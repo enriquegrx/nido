@@ -53,7 +53,7 @@ escenarios).
 
 Necesitan `tmux` y Sparrow Server. La ruta se toma de `SPARROW_BIN` y, por defecto, es
 `~/.local/opt/sparrowserver-2.5.6/Sparrow/bin/Sparrow`. Si falta cualquiera de los dos, el
-ejecutor salta estos escenarios y lo avisa. Un escenario suelto se lanza con
+ejecutor salta estos escenarios y lo avisa; con `--only sparrow-…` termina con error (código 2). Un escenario suelto se lanza con
 `python3 -I scenarios/sparrow/scenarios.py <nombre sin sparrow->`.
 
 Para ver Sparrow mientras corre un escenario: `tmux attach -t nido-sparrow`. El log de Sparrow

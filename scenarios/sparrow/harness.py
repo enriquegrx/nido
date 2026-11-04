@@ -27,13 +27,18 @@ SPARROW_BIN = Path(os.environ.get(
 RPC_USER = RPC_PASS = "test"
 SRV_PORT = 18560
 
-# Script types Sparrow and Nido must both handle: address prefix, bitcoind descriptor head.
+# Script types Sparrow and Nido must both handle: regtest address prefixes, bitcoind
+# descriptor head and bitcoind address type.
 SCRIPT_TYPES = {
-    "pkh": ("m/n", "pkh("),
-    "sh-wpkh": ("2", "sh(wpkh("),
-    "wpkh": ("bcrt1q", "wpkh("),
-    "tr": ("bcrt1p", "tr("),
+    "pkh": (("m", "n"), "pkh(", "legacy"),
+    "sh-wpkh": (("2",), "sh(wpkh(", "p2sh-segwit"),
+    "wpkh": (("bcrt1q",), "wpkh(", "bech32"),
+    "tr": (("bcrt1p",), "tr(", "bech32m"),
 }
+# Nido's log line for every filter scan, shared or gap fill (src/scanner.rs).
+SCAN_LOG = "filtros desde la altura"
+# The single Core wallet Sparrow's Cormorant creates in Nido for all its wallets.
+CORE_WALLET = "cormorant"
 
 
 class ScenarioFailed(Exception):
@@ -126,8 +131,7 @@ class Bitcoind:
         fail(f"no {script_type} descriptor in {wallet}")
 
     def address(self, wallet, script_type):
-        kind = {"pkh": "legacy", "sh-wpkh": "p2sh-segwit", "wpkh": "bech32", "tr": "bech32m"}
-        return self.cli("getnewaddress", "", kind[script_type], wallet=wallet)
+        return self.cli("getnewaddress", "", SCRIPT_TYPES[script_type][2], wallet=wallet)
 
     def pay(self, address, btc, mine=True):
         txid = self.cli("sendtoaddress", address, f"{btc:.8f}", wallet="miner")
@@ -397,9 +401,10 @@ def parse_transactions(screen):
 
 def run(scenario):
     """Run `scenario(bitcoind, nido, sparrow)`; print PASS/FAIL; exit 0/1. Always cleans up."""
-    if not SPARROW_BIN.exists():
-        log(f"SKIP: no Sparrow Server at {SPARROW_BIN} (set SPARROW_BIN)")
-        sys.exit(0)
+    if not SPARROW_BIN.exists() or not shutil.which("tmux"):
+        # Not a pass: a missing Sparrow must never be recorded as a working scenario.
+        log(f"FAIL: needs tmux and Sparrow Server at {SPARROW_BIN} (set SPARROW_BIN)")
+        sys.exit(2)
     bitcoind, nido, sparrow = Bitcoind(), Nido(), Sparrow()
     try:
         line = scenario(bitcoind, nido, sparrow)
@@ -409,7 +414,11 @@ def run(scenario):
         log(f"FAIL: {e}")
         code = 1
     finally:
-        sparrow.stop()
-        nido.stop()
-        bitcoind.stop()
+        # Every stop runs even if one fails: a leftover bitcoind would hold the ports.
+        for stop in (sparrow.stop, nido.stop, bitcoind.stop):
+            try:
+                stop()
+            except Exception as e:  # noqa: BLE001
+                log(f"cleanup: {stop.__qualname__} failed: {e}")
+                code = code or 1
     sys.exit(code)

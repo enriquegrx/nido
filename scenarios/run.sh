@@ -50,10 +50,9 @@ while [ $# -gt 0 ]; do
   shift
 done
 [[ "$RUNS" =~ ^[1-9][0-9]*$ ]] || { echo "--runs needs a positive integer" >&2; exit 2; }
+HAVE_SPARROW=0
 if [ -x "$SPARROW_BIN" ] && command -v tmux >/dev/null; then
-  SCENARIOS+=("${SPARROW_SCENARIOS[@]}")
-else
-  echo "skipping the Sparrow scenarios: no tmux or no Sparrow Server at $SPARROW_BIN"
+  HAVE_SPARROW=1
 fi
 # The command that runs scenario $1.
 scenario_cmd(){
@@ -69,7 +68,14 @@ if [ -n "$ONLY" ]; then
       sparrow-*) [[ " ${SPARROW_SCENARIOS[*]} " == *" $s "* ]] ;;
       *) [ -f "scripts/test-$s-regtest.sh" ] ;;
     esac || { echo "unknown scenario: $s" >&2; exit 2; }
+    if [[ "$s" == sparrow-* ]] && [ "$HAVE_SPARROW" -eq 0 ]; then
+      echo "$s needs tmux and Sparrow Server at $SPARROW_BIN" >&2; exit 2
+    fi
   done
+elif [ "$HAVE_SPARROW" -eq 1 ]; then
+  SCENARIOS+=("${SPARROW_SCENARIOS[@]}")
+else
+  echo "skipping the Sparrow scenarios: no tmux or no Sparrow Server at $SPARROW_BIN"
 fi
 
 # The scripts expect bin/bitcoin-31.1 in the repo root (gitignored). In a git worktree,
