@@ -113,6 +113,8 @@ struct Inner {
     entries: HashMap<IpAddr, Entry>,
     /// Peers each running node is connected to (or was offered, until it connects).
     in_use: HashMap<u64, Vec<IpAddr>>,
+    /// Peers each running node last reported connected, for the interface.
+    connected: HashMap<u64, Vec<IpAddr>>,
     next_node: u64,
 }
 
@@ -263,7 +265,26 @@ impl PeerBook {
 
     /// `node` stopped: its peers are free for other nodes.
     pub fn release(&self, node: u64) {
-        self.lock().in_use.remove(&node);
+        let mut inner = self.lock();
+        inner.in_use.remove(&node);
+        inner.connected.remove(&node);
+    }
+
+    /// `node` is connected to `peers` now; cheap, kept in memory only.
+    pub fn set_connected(&self, node: u64, peers: &[IpAddr]) {
+        self.lock().connected.insert(node, peers.to_vec());
+    }
+
+    /// Distinct peers the running nodes are connected to.
+    pub fn connected(&self) -> usize {
+        let inner = self.lock();
+        let all: std::collections::HashSet<&IpAddr> = inner.connected.values().flatten().collect();
+        all.len()
+    }
+
+    /// Peers kept in the book (configured ones are not).
+    pub fn known(&self) -> usize {
+        self.lock().entries.len()
     }
 
     #[cfg(test)]
@@ -366,8 +387,9 @@ pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer) {
             }
             offered.extend(more);
         }
+        let connected: Vec<IpAddr> = info.into_iter().filter_map(|(addr, _)| ip_of(addr)).collect();
+        book.set_connected(offer.node, &connected);
         if observed.is_none_or(|at| now.duration_since(at) >= OBSERVE_EVERY) {
-            let connected: Vec<IpAddr> = info.into_iter().filter_map(|(addr, _)| ip_of(addr)).collect();
             if first {
                 let missed: Vec<IpAddr> = offer.probed.iter().filter(|ip| !connected.contains(ip)).copied().collect();
                 book.missed(&missed);
@@ -513,6 +535,23 @@ mod tests {
         let again = dir.book(&[]);
         assert_eq!(again.len(), 3);
         assert_eq!(all_sampled(&again), sorted(ips(&["1.2.3.4", "2001:db8::1", "5.6.7.8"])));
+    }
+
+    #[test]
+    fn connected_counts_each_peer_once_until_its_node_stops() {
+        let dir = Scratch::new("connected");
+        let book = dir.book(&["9.9.9.9"]);
+        let a = book.offer(2);
+        let b = book.offer(2);
+        // Offered peers do not count until a node reports it is connected to them.
+        assert_eq!(book.connected(), 0);
+        book.set_connected(a.node, &ips(&["9.9.9.9", "1.2.3.4"]));
+        book.set_connected(b.node, &ips(&["9.9.9.9", "5.6.7.8"]));
+        assert_eq!(book.connected(), 3);
+        book.observe(a.node, &ips(&["9.9.9.9", "1.2.3.4"]));
+        assert_eq!(book.known(), 1);
+        book.release(a.node);
+        assert_eq!(book.connected(), 2);
     }
 
     #[test]

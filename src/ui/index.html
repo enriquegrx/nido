@@ -1,237 +1,273 @@
 <!doctype html>
-<html lang="es">
+<html lang="es" data-theme="tokyo-night">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Nido</title>
 <link rel="icon" type="image/png" href="/favicon.png">
 <style>
-:root {
-  --bg: #f3f1ed;
-  --surface: #ffffff;
-  --surface-2: #eceae5;
-  --line: #dedad2;
-  --text: #1d2229;
-  --muted: #677080;
-  --accent: #d97a06;
-  --accent-soft: #fdeed9;
-  --ok: #2f8a57;
-  --ok-soft: #e0f1e7;
-  --warn: #b26b00;
-  --warn-soft: #fcefd9;
-  --bad: #c0413a;
-  --bad-soft: #f9e2df;
-  --shadow: 0 1px 2px rgba(20, 24, 30, .06), 0 4px 16px rgba(20, 24, 30, .05);
-  --radius: 14px;
-  --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+/* Tiling-desktop look: a thin top bar, windows with gaps and a border that lights up on
+   focus, monospace everywhere, colours from a switchable theme (t). */
+:root, [data-theme="tokyo-night"] {
+  --bg: #1a1b26; --bg-dark: #13141c; --bg-darker: #0e0e14; --bg-light: #24283b;
+  --fg: #a9b1d6; --fg-dim: #565f89; --fg-bright: #c0caf5;
+  --accent: #7aa2f7; --selection: #292e42; --muted: #414868;
+  --red: #f7768e; --yellow: #e0af68; --green: #9ece6a; --cyan: #449dab; --magenta: #bb9af7;
+  color-scheme: dark;
 }
-@media (prefers-color-scheme: dark) {
-  :root {
-    --bg: #0d0f12;
-    --surface: #161a1f;
-    --surface-2: #1f242b;
-    --line: #2b313a;
-    --text: #ece8e1;
-    --muted: #9aa2ad;
-    --accent: #f7931a;
-    --accent-soft: #33240f;
-    --ok: #5cc28a;
-    --ok-soft: #15291e;
-    --warn: #f0aa45;
-    --warn-soft: #33260f;
-    --bad: #ec7b70;
-    --bad-soft: #3a1c19;
-    --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 4px 16px rgba(0, 0, 0, .3);
-  }
+[data-theme="catppuccin"] {
+  --bg: #1e1e2e; --bg-dark: #181825; --bg-darker: #11111b; --bg-light: #313244;
+  --fg: #cdd6f4; --fg-dim: #7f849c; --fg-bright: #f5e0dc;
+  --accent: #89b4fa; --selection: #313244; --muted: #45475a;
+  --red: #f38ba8; --yellow: #f9e2af; --green: #a6e3a1; --cyan: #94e2d5; --magenta: #cba6f7;
+  color-scheme: dark;
 }
+[data-theme="gruvbox"] {
+  --bg: #282828; --bg-dark: #1d2021; --bg-darker: #141617; --bg-light: #32302f;
+  --fg: #d4be98; --fg-dim: #928374; --fg-bright: #ddc7a1;
+  --accent: #7daea3; --selection: #3c3836; --muted: #504945;
+  --red: #ea6962; --yellow: #d8a657; --green: #a9b665; --cyan: #89b482; --magenta: #d3869b;
+  color-scheme: dark;
+}
+[data-theme="everforest"] {
+  --bg: #2d353b; --bg-dark: #232a2e; --bg-darker: #1e2326; --bg-light: #343f44;
+  --fg: #d3c6aa; --fg-dim: #859289; --fg-bright: #e4dcc8;
+  --accent: #a7c080; --selection: #3d484d; --muted: #475258;
+  --red: #e67e80; --yellow: #dbbc7f; --green: #a7c080; --cyan: #83c092; --magenta: #d699b6;
+  color-scheme: dark;
+}
+[data-theme="matte-black"] {
+  --bg: #121212; --bg-dark: #0b0b0b; --bg-darker: #050505; --bg-light: #1c1c1c;
+  --fg: #bebebe; --fg-dim: #6c6c6c; --fg-bright: #eaeaea;
+  --accent: #f7931a; --selection: #262626; --muted: #333333;
+  --red: #d35f5f; --yellow: #e5a50a; --green: #8aa66b; --cyan: #6f9fa6; --magenta: #b18cb5;
+  color-scheme: dark;
+}
+[data-theme="flexoki-light"] {
+  --bg: #fffcf0; --bg-dark: #f2f0e5; --bg-darker: #e6e4d9; --bg-light: #f2f0e5;
+  --fg: #100f0f; --fg-dim: #6f6e69; --fg-bright: #100f0f;
+  --accent: #205ea6; --selection: #e6e4d9; --muted: #cecdc3;
+  --red: #af3029; --yellow: #ad8301; --green: #66800b; --cyan: #24837b; --magenta: #5e409d;
+  color-scheme: light;
+}
+
 * { box-sizing: border-box; }
-html, body { margin: 0; }
+html, body { margin: 0; height: 100%; }
 body {
-  background: var(--bg);
-  color: var(--text);
-  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+  background: var(--bg-darker);
+  background-image:
+    radial-gradient(1200px 600px at 85% 110%, color-mix(in srgb, var(--accent) 16%, transparent), transparent 70%),
+    radial-gradient(900px 500px at -10% -20%, color-mix(in srgb, var(--magenta) 10%, transparent), transparent 70%);
+  color: var(--fg);
+  font: 13px/1.5 "JetBrainsMono Nerd Font", "JetBrains Mono", "JetBrainsMono NF", "Cascadia Mono",
+        ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   -webkit-font-smoothing: antialiased;
+  overflow: hidden;
 }
-.wrap { max-width: 960px; margin: 0 auto; padding: 0 16px 48px; }
+button, input { font: inherit; color: inherit; }
+b, strong { color: var(--fg-bright); font-weight: 600; }
 
-header.top {
-  display: flex; align-items: center; justify-content: space-between; gap: 16px;
-  padding: 20px 0 8px;
+/* --- top bar --- */
+.bar {
+  position: fixed; inset: 0 0 auto 0; height: 30px; z-index: 5;
+  display: flex; align-items: center; gap: 14px; padding: 0 10px;
+  background: color-mix(in srgb, var(--bg-dark) 92%, transparent);
+  border-bottom: 1px solid var(--muted);
+  font-size: 12px; white-space: nowrap;
 }
-.brand { display: flex; align-items: center; gap: 12px; }
-.brand img { width: 48px; height: 48px; flex: none; }
-.brand h1 { font-size: 22px; margin: 0; letter-spacing: -.01em; }
-.brand p { margin: 0; color: var(--muted); font-size: 13px; }
-.chips { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
-.chip {
-  display: inline-flex; align-items: center; gap: 6px;
-  padding: 4px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
-  background: var(--surface-2); color: var(--muted); border: 1px solid var(--line);
-  white-space: nowrap;
+.bar img { width: 18px; height: 18px; display: block; }
+.ws { display: flex; gap: 2px; }
+.ws button {
+  min-width: 26px; height: 22px; padding: 0 6px; border: 0; border-radius: 0;
+  background: transparent; color: var(--fg-dim); cursor: pointer;
 }
-.chip.net { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
-.dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
-.chip.ok { color: var(--ok); background: var(--ok-soft); border-color: transparent; }
-.chip.warn { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
-.chip.bad { color: var(--bad); background: var(--bad-soft); border-color: transparent; }
-.chip.ok .dot, .chip.warn .dot { animation: pulse 2s ease-in-out infinite; }
-@keyframes pulse { 50% { opacity: .35; } }
+.ws button:hover { color: var(--fg-bright); }
+.ws button.on { color: var(--bg); background: var(--accent); font-weight: 700; }
+.ws button .n { opacity: .75; margin-right: 4px; }
+.ws button.on .n { opacity: 1; }
+.clock { position: absolute; left: 50%; transform: translateX(-50%); color: var(--fg-bright); }
+.tray { margin-left: auto; display: flex; gap: 14px; color: var(--fg-dim); }
+.tray span b { color: var(--fg); font-weight: 400; }
+.dot { color: var(--green); }
+.dot.warn { color: var(--yellow); }
+.dot.bad { color: var(--red); }
 
-.hero {
-  margin: 16px 0 28px; padding: 22px 24px; border-radius: var(--radius);
-  background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow);
-  display: grid; grid-template-columns: 1fr auto; gap: 8px 24px; align-items: center;
+/* --- desktop and windows --- */
+.desk {
+  position: fixed; inset: 30px 0 0 0; padding: 10px; gap: 10px;
+  display: none;
 }
-.hero h2 { margin: 0; font-size: 20px; letter-spacing: -.01em; }
-.hero .sub { color: var(--muted); font-size: 14px; }
-.hero .stats { display: flex; gap: 28px; grid-row: span 2; }
-.stat .k { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
-.stat .v { font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
+.desk.on { display: grid; }
+#ws1 { grid-template-columns: minmax(0, 1.55fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+#ws1 .master { grid-row: 1 / 3; }
+#ws2 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+#ws3 { grid-template-columns: minmax(0, 1fr); }
 
-section { margin-bottom: 32px; }
-.section-head { display: flex; align-items: baseline; justify-content: space-between; margin: 0 0 12px; }
-.section-head h3 { margin: 0; font-size: 15px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
-.section-head span { color: var(--muted); font-size: 13px; }
+.win {
+  position: relative; min-height: 0; display: flex; flex-direction: column;
+  background: var(--bg); border: 2px solid var(--muted);
+  padding: 18px 16px 14px;
+}
+/* The content scrolls, not the window, so the title on the border is never clipped. */
+.win > :not(.title) {
+  flex: 1; min-height: 0; overflow: auto;
+  scrollbar-width: thin; scrollbar-color: var(--muted) transparent;
+}
+.win.focus { border-color: var(--accent); }
+.win > .title {
+  position: absolute; top: -2px; left: 10px; padding: 0 6px;
+  background: var(--bg); color: var(--fg-dim); font-size: 12px; line-height: 16px;
+  transform: translateY(-50%);
+}
+.win.focus > .title { color: var(--accent); }
+.title .k { color: var(--fg-bright); margin-right: 2px; }
 
-.wallets { display: grid; gap: 14px; }
-.wallet {
-  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
-  box-shadow: var(--shadow); padding: 18px 20px;
-}
-.wallet .row1 { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
-.name { display: flex; align-items: center; gap: 8px; min-width: 0; }
-.name strong { font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.name .unnamed { color: var(--muted); font-weight: 500; font-style: italic; }
-.name input {
-  font: inherit; font-size: 16px; font-weight: 600; color: var(--text);
-  background: var(--surface-2); border: 1px solid var(--accent); border-radius: 8px;
-  padding: 4px 8px; width: min(320px, 60vw); outline: none;
-}
-.icon-btn {
-  border: 0; background: transparent; color: var(--muted); cursor: pointer;
-  padding: 4px; border-radius: 6px; line-height: 0;
-}
-.icon-btn:hover { background: var(--surface-2); color: var(--text); }
-.icon-btn svg { width: 16px; height: 16px; }
-.meta { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 6px 0 14px; color: var(--muted); font-size: 13.5px; }
-.addr { font-family: var(--mono); font-size: 12.5px; display: inline-flex; align-items: center; gap: 4px; }
+.label { color: var(--fg-dim); }
+.kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 18px; }
+.kv > :nth-child(odd) { color: var(--fg-dim); }
+.big { font-size: 30px; line-height: 1.15; color: var(--fg-bright); letter-spacing: -.5px; }
+.big small { font-size: 14px; color: var(--fg-dim); letter-spacing: 0; }
+.sats { color: var(--fg-dim); margin-top: 2px; }
+.ok { color: var(--green); } .warn { color: var(--yellow); } .bad { color: var(--red); }
+.hr { border-top: 1px dashed var(--muted); margin: 14px 0; }
+.section { color: var(--magenta); margin: 0 0 6px; }
 
-.progress { height: 8px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
-.progress > div { height: 100%; border-radius: inherit; background: var(--accent); transition: width .6s ease; }
-.progress.done > div { background: var(--ok); }
-.progress.queued > div { background: var(--muted); opacity: .4; }
-.state-line { display: flex; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 13.5px; }
-.state-line .what { font-weight: 600; }
-.state-line .when { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
-.what.ok { color: var(--ok); }
-.what.warn { color: var(--warn); }
-.notice {
-  margin-top: 12px; padding: 10px 12px; border-radius: 10px; font-size: 13.5px;
-  background: var(--warn-soft); color: var(--warn);
-}
+/* btop-like meter: segments that fill with the accent colour */
+.meter { display: flex; gap: 2px; height: 12px; margin: 8px 0 4px; }
+.meter i { flex: 1; background: var(--bg-light); }
+.meter i.f { background: var(--accent); }
+.meter.done i.f { background: var(--green); }
+.meter.queued i.f { background: var(--yellow); }
 
-.empty {
-  border: 1.5px dashed var(--line); border-radius: var(--radius); padding: 32px 24px;
-  text-align: center; color: var(--muted);
-}
-.empty strong { display: block; color: var(--text); font-size: 16px; margin-bottom: 4px; }
+/* wallet list: a TUI table */
+.list { width: 100%; border-collapse: collapse; }
+.list td { padding: 3px 6px; white-space: nowrap; }
+.list td.r { text-align: right; }
+.list tr { cursor: pointer; }
+.list tr:hover td { background: var(--bg-light); }
+.list tr.sel td { background: var(--selection); color: var(--fg-bright); }
+.list tr.sel td:first-child { box-shadow: inset 2px 0 0 var(--accent); }
+.ellip { overflow: hidden; text-overflow: ellipsis; max-width: 16ch; }
 
-.connect {
-  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
-  box-shadow: var(--shadow); padding: 20px 22px;
+.name-row { display: flex; align-items: baseline; gap: 10px; margin-bottom: 14px; }
+.name-row h1 { margin: 0; font-size: 18px; font-weight: 600; color: var(--fg-bright); }
+.name-row h1.unnamed { color: var(--fg-dim); font-style: italic; font-weight: 400; }
+.name-row input {
+  font-size: 18px; background: var(--bg-dark); border: 1px solid var(--accent);
+  padding: 2px 6px; outline: none; color: var(--fg-bright); width: min(32ch, 100%);
 }
-.connect ol { margin: 0; padding-left: 20px; }
-.connect li { margin: 6px 0; }
-.field {
-  display: flex; align-items: center; gap: 8px; margin: 14px 0 4px;
-  background: var(--surface-2); border-radius: 10px; padding: 10px 12px;
+.key {
+  display: inline-block; padding: 0 5px; border: 1px solid var(--muted); color: var(--fg-dim);
+  font-size: 11px; line-height: 16px; cursor: pointer; background: transparent;
 }
-.field .label { color: var(--muted); font-size: 12.5px; width: 92px; flex: none; }
-.field code { font-family: var(--mono); font-size: 13.5px; flex: 1; overflow-wrap: anywhere; }
-.connect .hint { color: var(--muted); font-size: 13px; margin: 10px 0 0; }
+.key:hover { border-color: var(--accent); color: var(--accent); }
+code { color: var(--cyan); word-break: break-all; }
+.notice { margin-top: 12px; padding: 8px 10px; border-left: 2px solid var(--yellow); background: var(--bg-dark); }
+.empty { color: var(--fg-dim); }
+.empty b { display: block; color: var(--fg-bright); margin-bottom: 4px; }
+ol { margin: 0; padding-left: 2.4ch; }
+ol li { margin: 0 0 6px; }
+.connect { max-width: 78ch; }
+.hint { color: var(--fg-dim); margin-top: 14px; }
+.hints { color: var(--fg-dim); font-size: 12px; margin-top: 14px; }
 
-footer { color: var(--muted); font-size: 12.5px; text-align: center; padding-top: 8px; }
+/* notifications, top right */
+.toasts { position: fixed; top: 40px; right: 12px; z-index: 20; display: grid; gap: 8px; }
 .toast {
-  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(20px);
-  background: var(--text); color: var(--bg); padding: 8px 14px; border-radius: 10px;
-  font-size: 13.5px; opacity: 0; transition: .25s ease; pointer-events: none;
+  min-width: 220px; max-width: 360px; padding: 10px 14px;
+  background: var(--bg); border: 2px solid var(--accent); color: var(--fg-bright);
+  animation: in .15s ease-out;
 }
-.toast.show { opacity: 1; transform: translateX(-50%); }
-.error-bar {
-  display: none; margin-top: 12px; padding: 10px 14px; border-radius: 10px;
-  background: var(--bad-soft); color: var(--bad); font-size: 14px;
-}
-.error-bar.show { display: block; }
+.toast.err { border-color: var(--red); }
+@keyframes in { from { transform: translateX(16px); opacity: 0; } }
 
-@media (max-width: 640px) {
-  header.top { flex-direction: column; align-items: flex-start; }
-  .chips { justify-content: flex-start; }
-  .hero { grid-template-columns: 1fr; }
-  .hero .stats { grid-row: auto; gap: 20px; }
-  .field .label { width: 70px; }
+/* floating help window */
+.float {
+  position: fixed; inset: 0; z-index: 15; display: none;
+  place-items: center; background: color-mix(in srgb, var(--bg-darker) 55%, transparent);
+}
+.float.on { display: grid; }
+.float .win { width: min(520px, calc(100% - 32px)); overflow: visible; border-color: var(--accent); }
+
+@media (max-width: 760px) {
+  body { overflow: auto; }
+  .clock, .ws button .t { display: none; }
+  .tray .opt { display: none; }
+  .desk { position: static; padding: 40px 16px 16px; }
+  .desk.on { display: grid; grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: none !important; }
+  #ws1 .master { grid-row: auto; }
+  .big { font-size: 24px; }
 }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header class="top">
-    <div class="brand">
-      <img src="/logo.png" alt="" width="48" height="48">
-      <div>
-        <h1>Nido</h1>
-        <p>Tu Sparrow conectado a Bitcoin sin nodo completo</p>
-      </div>
-    </div>
-    <div class="chips">
-      <span class="chip net" id="net">…</span>
-      <span class="chip" id="status"><span class="dot"></span><span>Conectando…</span></span>
-    </div>
-  </header>
-  <div class="error-bar" id="error"></div>
-
-  <div class="hero">
-    <div>
-      <h2 id="hero-title">Leyendo el estado de Nido…</h2>
-    </div>
-    <div class="stats">
-      <div class="stat"><div class="k">Bloque</div><div class="v" id="tip">—</div></div>
-      <div class="stat"><div class="k">Último bloque</div><div class="v" id="last-block">—</div></div>
-      <div class="stat"><div class="k">Encendido</div><div class="v" id="uptime">—</div></div>
-    </div>
-    <div class="sub" id="hero-sub">&nbsp;</div>
+<nav class="bar">
+  <img src="/logo.png" alt="Nido">
+  <div class="ws" id="ws">
+    <button data-ws="1"><span class="n">1</span><span class="t">wallets</span></button>
+    <button data-ws="2"><span class="n">2</span><span class="t">nodo</span></button>
+    <button data-ws="3"><span class="n">3</span><span class="t">conectar</span></button>
   </div>
+  <div class="clock" id="clock"></div>
+  <div class="tray">
+    <span class="opt" id="tray-net"></span>
+    <span>▲ <b id="tray-tip">—</b></span>
+    <span class="opt">⇅ <b id="tray-peers">—</b></span>
+    <span><span class="dot" id="tray-dot">●</span> <b id="tray-status">…</b></span>
+  </div>
+</nav>
 
-  <section>
-    <div class="section-head"><h3>Wallets</h3><span id="wallet-count"></span></div>
-    <div class="wallets" id="wallets"></div>
-  </section>
+<main class="desk" id="ws1">
+  <section class="win master" data-win="detail"><div class="title"><span class="k">¹</span>wallet</div><div id="detail"></div></section>
+  <section class="win" data-win="list"><div class="title"><span class="k">²</span>wallets <span id="wallet-count"></span></div><div id="list"></div></section>
+  <section class="win" data-win="summary"><div class="title"><span class="k">³</span>estado</div><div id="summary"></div></section>
+</main>
 
-  <section>
-    <div class="section-head"><h3>Conectar Sparrow</h3></div>
+<main class="desk" id="ws2">
+  <section class="win" data-win="chain"><div class="title"><span class="k">¹</span>cadena</div><div id="chain"></div></section>
+  <section class="win" data-win="peers"><div class="title"><span class="k">²</span>peers</div><div id="peers"></div></section>
+  <section class="win" data-win="filters"><div class="title"><span class="k">³</span>filtros</div><div id="filters"></div></section>
+  <section class="win" data-win="system"><div class="title"><span class="k">⁴</span>nido</div><div id="system"></div></section>
+</main>
+
+<main class="desk" id="ws3">
+  <section class="win" data-win="connect"><div class="title"><span class="k">¹</span>conectar sparrow</div>
     <div class="connect">
+      <div class="section">## pasos</div>
       <ol>
         <li>En Sparrow, abre <b>Preferencias → Servidor</b> y elige <b>Bitcoin Core</b>.</li>
         <li>Pon esta URL y la usuaria y contraseña con las que has entrado aquí.</li>
-        <li>Pulsa <b>Probar conexión</b> y después abre o crea tu wallet: Nido empieza a buscar sus transacciones.</li>
+        <li>Pulsa <b>Probar conexión</b> y abre o crea tu wallet: Nido empieza a buscar sus transacciones.</li>
       </ol>
-      <div class="field">
-        <span class="label">URL</span><code id="url"></code>
-        <button class="icon-btn" data-copy-from="url" title="Copiar URL" aria-label="Copiar URL"></button>
+      <div class="hr"></div>
+      <div class="kv">
+        <span>url</span><span><code id="url"></code> <button class="key" id="copy-url">copiar</button></span>
       </div>
       <p class="hint">Tus claves nunca salen de Sparrow: Nido solo conoce tus direcciones públicas y descarga los filtros de bloques (BIP 157/158) de nodos de la red.</p>
     </div>
   </section>
+</main>
 
-  <footer id="footer">Nido</footer>
+<div class="float" id="help">
+  <section class="win focus"><div class="title">atajos</div>
+    <div class="kv">
+      <span>1 · 2 · 3</span><span>cambiar de escritorio</span>
+      <span>j · k · ↑ · ↓</span><span>elegir wallet</span>
+      <span>e</span><span>cambiar el nombre de la wallet</span>
+      <span>c</span><span>copiar su primera dirección</span>
+      <span>t</span><span>cambiar de tema</span>
+      <span>? · esc</span><span>mostrar u ocultar esta ayuda</span>
+    </div>
+  </section>
 </div>
-<div class="toast" id="toast"></div>
+<div class="toasts" id="toasts"></div>
 
 <script>
 "use strict";
-const ICON_EDIT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>';
-const ICON_COPY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
-const NETWORKS = { main: "Mainnet", mainnet: "Mainnet", test: "Testnet", testnet4: "Testnet4", signet: "Signet", regtest: "Regtest" };
+const NETWORKS = { main: "mainnet", mainnet: "mainnet", test: "testnet", testnet4: "testnet4", signet: "signet", regtest: "regtest" };
+const THEMES = ["tokyo-night", "catppuccin", "gruvbox", "everforest", "matte-black", "flexoki-light"];
 const POLL_MS = 3000;
+const SEGMENTS = 40;
 
 const $ = (id) => document.getElementById(id);
 const num = (n) => Number(n).toLocaleString("es-ES");
@@ -240,6 +276,13 @@ const el = (tag, cls, text) => {
   if (cls) e.className = cls;
   if (text !== undefined) e.textContent = text;
   return e;
+};
+const btc = (sat) => (sat / 1e8).toLocaleString("es-ES", { minimumFractionDigits: 8, maximumFractionDigits: 8 });
+
+// Per-viewer conveniences only; the page works the same without storage.
+const store = {
+  get(k) { try { return localStorage.getItem(k); } catch { return null; } },
+  set(k, v) { try { localStorage.setItem(k, v); } catch { /* private window */ } },
 };
 
 async function rpc(method, params = []) {
@@ -266,12 +309,10 @@ function duration(secs) {
   return `${Math.floor(h / 24)} días`;
 }
 
-function toast(text) {
-  const t = $("toast");
-  t.textContent = text;
-  t.classList.add("show");
-  clearTimeout(toast.timer);
-  toast.timer = setTimeout(() => t.classList.remove("show"), 1600);
+function toast(text, err) {
+  const t = el("div", "toast" + (err ? " err" : ""), text);
+  $("toasts").append(t);
+  setTimeout(() => t.remove(), 2200);
 }
 
 async function copy(text) {
@@ -279,8 +320,15 @@ async function copy(text) {
     await navigator.clipboard.writeText(text);
     toast("Copiado");
   } catch {
-    toast("No se pudo copiar");
+    toast("No se pudo copiar", true);
   }
+}
+
+function meter(pct, kind) {
+  const m = el("div", "meter" + (kind ? ` ${kind}` : ""));
+  const full = Math.round((pct / 100) * SEGMENTS);
+  for (let i = 0; i < SEGMENTS; i++) m.append(el("i", i < full ? "f" : ""));
+  return m;
 }
 
 // Blocks per second seen for each wallet, to estimate how long its scan still needs.
@@ -301,90 +349,147 @@ function eta(w) {
 function describe(w) {
   switch (w.state) {
     case "synced":
-      return { what: "Al día", cls: "ok", when: `bloque ${num(w.tip)}`, pct: 100, bar: "done" };
+      return { short: "al día", what: "Al día", cls: "ok", when: `hasta el bloque ${num(w.tip)}`, pct: 100, kind: "done" };
     case "scanning": {
       const left = eta(w);
       const pct = Math.round(w.progress * 100);
       return {
-        what: `Buscando transacciones · ${pct} %`,
-        when: `bloque ${num(w.height)} de ${num(w.tip)}` + (left ? ` · quedan ~${duration(left)}` : ""),
-        pct,
+        short: `${pct} %`, what: `Buscando transacciones · ${pct} %`, cls: "warn",
+        when: `bloque ${num(w.height)} de ${num(w.tip)}` + (left ? ` · quedan ~${duration(left)}` : ""), pct,
       };
     }
     case "queued":
-      return { what: "En cola", cls: "warn", when: `revisará los bloques ${num(w.from)} a ${num(w.to)}`, pct: 0, bar: "queued" };
-    case "filling":
+      return { short: "en cola", what: "En cola", cls: "warn", when: `revisará los bloques ${num(w.from)} a ${num(w.to)}`, pct: 0, kind: "queued" };
+    case "filling": {
+      const pct = Math.round(w.progress * 100);
       return {
-        what: `Revisando bloques anteriores · ${Math.round(w.progress * 100)} %`,
-        when: `bloque ${num(w.height ?? w.from)} de ${num(w.to)}`,
-        pct: Math.round(w.progress * 100),
+        short: `${pct} %`, what: `Revisando bloques anteriores · ${pct} %`, cls: "warn",
+        when: `bloque ${num(w.height ?? w.from)} de ${num(w.to)}`, pct,
       };
+    }
     default:
-      return { what: w.state, when: "", pct: 0 };
+      return { short: w.state, what: w.state, when: "", pct: 0 };
   }
 }
 
-// Wallet ids whose name is being edited: the poll must not rebuild their card.
-const editing = new Set();
+// --- view state ---
+const view = {
+  ws: Number(store.get("nido.ws")) || 1,
+  focus: { 1: "detail", 2: "chain", 3: "connect" },
+  selected: store.get("nido.wallet"),
+  wallets: [], chain: null, peers: null, filters: null, uptime: 0,
+  editing: false,
+};
 
-function walletCard(w) {
-  const card = el("div", "wallet");
-  card.dataset.id = w.wallet;
+function setWorkspace(n) {
+  view.ws = n;
+  store.set("nido.ws", String(n));
+  document.querySelectorAll(".desk").forEach((d) => d.classList.toggle("on", d.id === `ws${n}`));
+  document.querySelectorAll("#ws button").forEach((b) => b.classList.toggle("on", b.dataset.ws === String(n)));
+  paintFocus();
+}
 
-  const row1 = el("div", "row1");
-  const name = el("div", "name");
-  if (w.name) name.append(el("strong", "", w.name));
-  else name.append(el("strong", "unnamed", "Sin nombre"));
-  const edit = el("button", "icon-btn");
-  edit.innerHTML = ICON_EDIT;
-  edit.title = edit.ariaLabel = "Cambiar el nombre";
-  edit.onclick = () => startEdit(card, w);
-  name.append(edit);
-  row1.append(name);
-  card.append(row1);
+function paintFocus() {
+  document.querySelectorAll(`#ws${view.ws} .win`).forEach((w) => w.classList.toggle("focus", w.dataset.win === view.focus[view.ws]));
+}
 
-  const meta = el("div", "meta");
-  meta.append(el("span", "", w.type));
-  if (w.first_address) {
-    const a = el("span", "addr");
-    const short = w.first_address.length > 22
-      ? `${w.first_address.slice(0, 12)}…${w.first_address.slice(-8)}` : w.first_address;
-    a.append(el("span", "", short));
-    a.title = w.first_address;
-    const c = el("button", "icon-btn");
-    c.innerHTML = ICON_COPY;
-    c.title = c.ariaLabel = "Copiar la primera dirección";
-    c.onclick = () => copy(w.first_address);
-    a.append(c);
-    meta.append(a);
+function setTheme(name, announce) {
+  document.documentElement.dataset.theme = name;
+  store.set("nido.theme", name);
+  if (announce) toast(`tema: ${name}`);
+}
+
+function selectedWallet() {
+  return view.wallets.find((w) => w.wallet === view.selected) || view.wallets[0];
+}
+
+function select(id) {
+  view.selected = id;
+  store.set("nido.wallet", id);
+  renderWallets();
+}
+
+// --- renderers ---
+function renderList() {
+  const box = $("list");
+  $("wallet-count").textContent = view.wallets.length ? `(${view.wallets.length})` : "";
+  if (!view.wallets.length) {
+    box.replaceChildren(el("div", "empty", "—"));
+    return;
   }
-  card.append(meta);
+  const sel = selectedWallet();
+  const table = el("table", "list");
+  for (const w of view.wallets) {
+    const d = describe(w);
+    const tr = el("tr", w === sel ? "sel" : "");
+    const name = el("td", "ellip", w.name || "sin nombre");
+    if (!w.name) name.classList.add("label");
+    tr.append(
+      el("td", "", w === sel ? "▸" : " "),
+      name,
+      el("td", "r", btc(w.balance_sat)),
+      el("td", `r ${d.cls || ""}`, d.short),
+    );
+    tr.onclick = () => { view.focus[1] = "list"; paintFocus(); select(w.wallet); };
+    table.append(tr);
+  }
+  box.replaceChildren(table);
+}
 
+function renderDetail() {
+  if (view.editing) return;
+  const box = $("detail");
+  const w = selectedWallet();
+  if (!w) {
+    const e = el("div", "empty");
+    e.append(el("b", "", "Todavía no hay wallets"),
+      el("span", "", "Conecta Sparrow (escritorio 3) y abre una wallet: aparecerá aquí."));
+    box.replaceChildren(e);
+    return;
+  }
   const d = describe(w);
-  const bar = el("div", "progress" + (d.bar ? ` ${d.bar}` : ""));
-  const fill = el("div");
-  fill.style.width = `${d.pct}%`;
-  bar.append(fill);
-  card.append(bar);
-  const line = el("div", "state-line");
-  line.append(el("span", "what" + (d.cls ? ` ${d.cls}` : ""), d.what), el("span", "when", d.when));
-  card.append(line);
+  const nameRow = el("div", "name-row");
+  nameRow.append(el("h1", w.name ? "" : "unnamed", w.name || "sin nombre"));
+  const edit = el("button", "key", "e renombrar");
+  edit.onclick = () => startEdit(w);
+  nameRow.append(edit);
 
+  const big = el("div", "big", btc(w.balance_sat));
+  big.append(el("small", "", " BTC"));
+  const sats = el("div", "sats", `${num(w.balance_sat)} sats · ${num(w.txs)} ${w.txs === 1 ? "transacción" : "transacciones"}`);
+
+  const scan = el("div");
+  const line = el("div");
+  line.append(el("span", d.cls || "", d.what));
+  scan.append(el("div", "section", "## escaneo"), line, meter(d.pct, d.kind), el("div", "label", d.when));
+
+  const info = el("div", "kv");
+  const addr = el("span");
+  if (w.first_address) {
+    addr.append(el("code", "", w.first_address), " ");
+    const c = el("button", "key", "c copiar");
+    c.onclick = () => copy(w.first_address);
+    addr.append(c);
+  } else addr.textContent = "—";
+  info.append(el("span", "", "tipo"), el("span", "", w.type), el("span", "", "1ª dirección"), addr,
+    el("span", "", "id"), el("span", "label", w.wallet));
+
+  const parts = [nameRow, big, sats, el("div", "hr"), scan, el("div", "hr"), el("div", "section", "## wallet"), info];
   if (w.idle_secs >= 60) {
-    card.append(el("div", "notice",
+    parts.push(el("div", "notice",
       `No llegan datos de la red desde hace ${duration(w.idle_secs)}. Nido cambiará de nodo él solo si sigue así.`));
   }
-  return card;
+  box.replaceChildren(...parts);
 }
 
-function startEdit(card, w) {
-  editing.add(w.wallet);
-  const name = card.querySelector(".name");
+function startEdit(w) {
+  view.editing = true;
+  const row = $("detail").querySelector(".name-row");
   const input = el("input");
   input.value = w.name || "";
   input.maxLength = 64;
-  input.placeholder = "Nombre para reconocerla";
-  name.replaceChildren(input);
+  input.placeholder = "nombre para reconocerla";
+  row.replaceChildren(input);
   input.focus();
   input.select();
   let done = false;
@@ -396,96 +501,186 @@ function startEdit(card, w) {
         await rpc("setwalletname", [w.wallet, input.value]);
         toast("Nombre guardado");
       } catch (e) {
-        toast(e.message);
+        toast(e.message, true);
       }
     }
-    editing.delete(w.wallet);
+    view.editing = false;
     refresh();
   };
   input.onkeydown = (e) => {
+    e.stopPropagation();
     if (e.key === "Enter") finish(true);
     if (e.key === "Escape") finish(false);
   };
   input.onblur = () => finish(true);
 }
 
-function renderWallets(list) {
-  const box = $("wallets");
-  $("wallet-count").textContent = list.length ? `${list.length} ${list.length === 1 ? "wallet" : "wallets"}` : "";
-  if (!list.length) {
-    const empty = el("div", "empty");
-    empty.append(el("strong", "", "Todavía no hay wallets"),
-      el("span", "", "Conecta Sparrow con los datos de abajo y abre una wallet: aparecerá aquí."));
-    box.replaceChildren(empty);
-    return;
+function overall() {
+  const { chain, wallets } = view;
+  if (!chain) return { cls: "bad", label: "sin conexión", text: "No se puede hablar con Nido." };
+  const busy = wallets.filter((w) => w.state !== "synced");
+  if (chain.headers === 0 || (chain.initialblockdownload && !wallets.length)) {
+    return { cls: "warn", label: "cabeceras", text: "Descargando las cabeceras de la cadena. Después Nido podrá buscar las transacciones de tus wallets." };
   }
-  const old = new Map([...box.querySelectorAll(".wallet")].map((c) => [c.dataset.id, c]));
-  box.replaceChildren(...list.map((w) => (editing.has(w.wallet) && old.get(w.wallet)) || walletCard(w)));
+  if (wallets.some((w) => w.idle_secs >= 60)) return { cls: "bad", label: "esperando red", text: "La red tarda en responder; Nido lo sigue intentando con otros nodos." };
+  if (busy.length) {
+    return { cls: "warn", label: "sincronizando",
+      text: `Buscando las transacciones de ${busy.length === 1 ? "una wallet" : `${busy.length} wallets`}. Sparrow las mostrará al terminar; puedes cerrar esta página.` };
+  }
+  if (wallets.length) return { cls: "ok", label: "al día", text: `Todo al día hasta el bloque ${num(chain.blocks)}.` };
+  return { cls: "ok", label: "listo", text: "Nido está listo. Conecta Sparrow para empezar." };
 }
 
-function renderStatus(chain, wallets) {
-  $("net").textContent = NETWORKS[chain.chain] || chain.chain;
-  $("tip").textContent = num(chain.blocks);
-  $("last-block").textContent = chain.time ? `hace ${duration(Date.now() / 1000 - chain.time)}` : "—";
+function renderSummary() {
+  const o = overall();
+  const total = view.wallets.reduce((s, w) => s + (w.balance_sat || 0), 0);
+  const head = el("div");
+  head.append(el("span", o.cls, `● ${o.label}`));
+  const kv = el("div", "kv");
+  kv.append(
+    el("span", "", "saldo total"), el("span", "", `${btc(total)} BTC`),
+    el("span", "", "wallets"), el("span", "", num(view.wallets.length)),
+    el("span", "", "bloque"), el("span", "", view.chain ? num(view.chain.blocks) : "—"),
+    el("span", "", "peers"), el("span", "", view.peers ? num(view.peers.connected) : "—"),
+  );
+  const hints = el("div", "hints", "? atajos · t tema · j/k elegir");
+  $("summary").replaceChildren(head, el("p", "", o.text), kv, hints);
+}
 
-  const busy = wallets.filter((w) => w.state !== "synced");
-  const stalled = wallets.some((w) => w.idle_secs >= 60);
-  const status = $("status");
-  let cls, label, title, sub;
-  if (chain.headers === 0 || chain.initialblockdownload) {
-    cls = "warn"; label = "Descargando cabeceras";
-    title = "Descargando las cabeceras de la cadena";
-    sub = "Es el primer paso: después Nido podrá buscar las transacciones de tus wallets.";
-  } else if (stalled) {
-    cls = "bad"; label = "Esperando a la red";
-    title = "La red tarda en responder";
-    sub = "Nido sigue intentándolo con otros nodos.";
-  } else if (busy.length) {
-    cls = "warn"; label = "Sincronizando";
-    title = busy.length === 1 ? "Buscando las transacciones de una wallet" : `Buscando las transacciones de ${busy.length} wallets`;
-    sub = "Sparrow las irá mostrando cuando termine. Puedes cerrar esta página: Nido sigue trabajando.";
-  } else if (wallets.length) {
-    cls = "ok"; label = "Al día";
-    title = "Todo al día";
-    sub = `Tus wallets están sincronizadas hasta el bloque ${num(chain.blocks)}.`;
-  } else {
-    cls = "ok"; label = "Listo";
-    title = "Nido está listo";
-    sub = "Conecta Sparrow para empezar.";
+function renderWallets() {
+  renderList();
+  renderDetail();
+  renderSummary();
+}
+
+function renderNode() {
+  const c = view.chain;
+  const chain = el("div", "kv");
+  if (c) {
+    chain.append(
+      el("span", "", "red"), el("span", "", NETWORKS[c.chain] || c.chain),
+      el("span", "", "bloque"), el("span", "", num(c.blocks)),
+      el("span", "", "último"), el("span", "", c.time ? `hace ${duration(Date.now() / 1000 - c.time)}` : "—"),
+      el("span", "", "hash"), el("code", "", c.bestblockhash || "—"),
+      el("span", "", "estado"), el("span", c.initialblockdownload ? "warn" : "ok", c.initialblockdownload ? "sincronizando" : "al día"),
+    );
   }
-  status.className = `chip ${cls}`;
-  status.lastChild.textContent = label;
-  $("hero-title").textContent = title;
-  $("hero-sub").textContent = sub;
+  $("chain").replaceChildren(chain);
+
+  const p = view.peers;
+  const peers = el("div");
+  if (p) {
+    const kv = el("div", "kv");
+    kv.append(
+      el("span", "", "conectados"), el("span", "", num(p.connected)),
+      el("span", "", "con filtros"), el("span", "", num(p.filter_peers)),
+      el("span", "", "conocidos"), el("span", "", num(p.known)),
+    );
+    peers.append(el("div", "big", num(p.connected)), el("div", "sats", "peers conectados ahora"), el("div", "hr"), kv,
+      el("div", "label", "conocidos con filtros BIP 157"), meter(p.known ? (100 * p.filter_peers) / p.known : 0));
+  }
+  $("peers").replaceChildren(peers);
+
+  const f = view.filters;
+  const filters = el("div");
+  if (f && f.enabled && f.tip != null) {
+    const kv = el("div", "kv");
+    kv.append(
+      el("span", "", "desde"), el("span", "", num(f.start)),
+      el("span", "", "hasta"), el("span", "", num(f.tip)),
+      el("span", "", "tamaño"), el("span", "", `${(f.filter_bytes / 1e9).toLocaleString("es-ES", { maximumFractionDigits: 2 })} GB`),
+    );
+    const pct = c && c.blocks > f.start ? (100 * (f.tip - f.start)) / (c.blocks - f.start) : 100;
+    filters.append(kv, meter(Math.min(100, pct), pct >= 100 ? "done" : ""));
+  } else {
+    filters.append(el("div", "empty", f && f.enabled ? "El almacén de filtros está empezando." : "Sin almacén de filtros (--filter-store)."));
+  }
+  $("filters").replaceChildren(filters);
+
+  const sys = el("div", "kv");
+  sys.append(
+    el("span", "", "encendido"), el("span", "", duration(view.uptime)),
+    el("span", "", "rpc"), el("code", "", location.origin),
+    el("span", "", "tema"), el("span", "", document.documentElement.dataset.theme),
+  );
+  $("system").replaceChildren(sys);
+}
+
+function renderBar() {
+  const o = overall();
+  const c = view.chain;
+  $("tray-net").textContent = c ? NETWORKS[c.chain] || c.chain : "";
+  $("tray-tip").textContent = c ? num(c.blocks) : "—";
+  $("tray-peers").textContent = view.peers ? num(view.peers.connected) : "—";
+  $("tray-dot").className = `dot ${o.cls === "ok" ? "" : o.cls}`;
+  $("tray-status").textContent = o.label;
+}
+
+function tick() {
+  $("clock").textContent = new Date().toLocaleString("es-ES", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
 async function refresh() {
   clearTimeout(refresh.timer);
   try {
-    const [chain, wallets, uptime] = await Promise.all([
-      rpc("getblockchaininfo"), rpc("getscanstatus"), rpc("uptime"),
+    const [chain, wallets, uptime, peers, filters] = await Promise.all([
+      rpc("getblockchaininfo"), rpc("getscanstatus"), rpc("uptime"), rpc("getpeerstatus"), rpc("getfilterstoreinfo"),
     ]);
-    renderStatus(chain, wallets);
-    renderWallets(wallets);
-    $("uptime").textContent = duration(uptime);
-    $("error").classList.remove("show");
+    Object.assign(view, { chain, wallets, uptime, peers, filters });
+    refresh.failed = false;
   } catch (e) {
-    const bar = $("error");
-    bar.textContent = e.message === "Failed to fetch" ? "No se puede hablar con Nido. ¿Sigue encendido?" : e.message;
-    bar.classList.add("show");
-    const status = $("status");
-    status.className = "chip bad";
-    status.lastChild.textContent = "Sin conexión";
+    view.chain = null;
+    if (!refresh.failed) toast(e.message === "Failed to fetch" ? "No se puede hablar con Nido. ¿Sigue encendido?" : e.message, true);
+    refresh.failed = true;
   }
+  renderWallets();
+  renderNode();
+  renderBar();
   refresh.timer = setTimeout(refresh, POLL_MS);
 }
 
+// --- input ---
+document.querySelectorAll("#ws button").forEach((b) => { b.onclick = () => setWorkspace(Number(b.dataset.ws)); });
+document.querySelectorAll(".desk .win").forEach((w) => {
+  w.addEventListener("mousedown", () => { view.focus[view.ws] = w.dataset.win; paintFocus(); });
+});
+$("help").onclick = (e) => { if (e.target === $("help")) $("help").classList.remove("on"); };
 $("url").textContent = location.origin;
-document.querySelectorAll("[data-copy-from]").forEach((b) => {
-  b.innerHTML = ICON_COPY;
-  b.onclick = () => copy($(b.dataset.copyFrom).textContent);
+$("copy-url").onclick = () => copy(location.origin);
+
+function moveSelection(step) {
+  if (!view.wallets.length) return;
+  const i = Math.max(0, view.wallets.indexOf(selectedWallet()));
+  const next = view.wallets[(i + step + view.wallets.length) % view.wallets.length];
+  select(next.wallet);
+}
+
+document.addEventListener("keydown", (e) => {
+  if (e.ctrlKey || e.metaKey || e.altKey || view.editing) return;
+  const w = selectedWallet();
+  switch (e.key) {
+    case "1": case "2": case "3": setWorkspace(Number(e.key)); break;
+    case "j": case "ArrowDown": if (view.ws === 1) moveSelection(1); break;
+    case "k": case "ArrowUp": if (view.ws === 1) moveSelection(-1); break;
+    case "e": if (view.ws === 1 && w) { e.preventDefault(); startEdit(w); } break;
+    case "c": if (view.ws === 1 && w?.first_address) copy(w.first_address); break;
+    case "t": {
+      const cur = THEMES.indexOf(document.documentElement.dataset.theme);
+      setTheme(THEMES[(cur + 1) % THEMES.length], true);
+      renderNode();
+      break;
+    }
+    case "?": $("help").classList.toggle("on"); break;
+    case "Escape": $("help").classList.remove("on"); break;
+    default: return;
+  }
 });
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+
+setTheme(THEMES.includes(store.get("nido.theme")) ? store.get("nido.theme") : THEMES[0]);
+setWorkspace([1, 2, 3].includes(view.ws) ? view.ws : 1);
+tick();
+setInterval(tick, 15000);
 refresh();
 </script>
 </body>

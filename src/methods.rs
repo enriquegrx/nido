@@ -413,6 +413,9 @@ pub async fn dispatch(
                 v["name"] = json!(state.names.get(&id));
                 v["type"] = json!(e.script_type());
                 v["first_address"] = json!(e.first_address().await);
+                v["balance_sat"] = json!(e.balance_sat().await);
+                let txids: std::collections::HashSet<_> = e.transactions().await.into_iter().map(|t| t.txid).collect();
+                v["txs"] = json!(txids.len());
                 v["wallet"] = json!(id);
                 if let Some(idle) = e.idle_secs() {
                     v["idle_secs"] = json!(idle);
@@ -432,6 +435,12 @@ pub async fn dispatch(
             let kept = state.names.set(id, name).map_err(|e| RpcError::new(-8, &e.to_string()))?;
             Ok(json!({ "wallet": id, "name": kept }))
         }
+        // Nido's own: the P2P peers, for a graphical client.
+        "getpeerstatus" => Ok(json!({
+            "connected": state.peer_book.connected(),
+            "known": state.peer_book.known(),
+            "filter_peers": state.peer_book.filter_peers(),
+        })),
         // Nido's own: the filters kept on disk with --filter-store.
         "getfilterstoreinfo" => {
             let Some(store) = &state.filter_store else {
@@ -1033,6 +1042,8 @@ mod tests {
         assert_eq!(status[0]["type"], json!("Native Segwit (P2WPKH)"));
         assert_eq!(status[0]["first_address"], json!(first));
         assert!(first.starts_with("bcrt1q"), "{first}");
+        assert_eq!(status[0]["balance_sat"], json!(0));
+        assert_eq!(status[0]["txs"], json!(0));
 
         let set = dispatch(&s, None, "setwalletname", &json!([id, " Abandon about "])).await.unwrap();
         assert_eq!(set, json!({"wallet": id, "name": "Abandon about"}));
@@ -1045,6 +1056,16 @@ mod tests {
         assert_eq!(long.code, -8);
         let cleared = dispatch(&s, None, "setwalletname", &json!([id, ""])).await.unwrap();
         assert_eq!(cleared["name"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn peer_status_reports_connected_and_known_peers() {
+        let s = state();
+        let offer = s.peer_book.offer(1);
+        s.peer_book.set_connected(offer.node, &["1.2.3.4".parse().unwrap()]);
+        s.peer_book.observe(offer.node, &["1.2.3.4".parse().unwrap()]);
+        let status = dispatch(&s, None, "getpeerstatus", &json!([])).await.unwrap();
+        assert_eq!(status, json!({"connected": 1, "known": 1, "filter_peers": 0}));
     }
 
     // Sparrow's "Scan for previous transactions?" re-imports the SAME descriptor with an
