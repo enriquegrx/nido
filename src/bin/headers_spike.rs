@@ -156,7 +156,7 @@ async fn main() -> Result<()> {
     };
     let birthday = env::var("BIRTHDAY").unwrap_or_else(|_| "now".to_string());
 
-    let mut wallet = Wallet::create(recv, change).network(network).create_wallet_no_persist()?;
+    let mut wallet = Wallet::create(recv, change).network(network).lookahead(range).create_wallet_no_persist()?;
 
     let mut builder = Builder::new(network);
     if let Ok(peers) = env::var("PEERS") {
@@ -170,7 +170,7 @@ async fn main() -> Result<()> {
     let client = builder
         .build_with_wallet(
             &wallet,
-            SyncConfig::wallet_recovery_sync(HashCheckpoint::from_genesis(network), range).build(),
+            SyncConfig::wallet_recovery_sync(HashCheckpoint::from_genesis(network)).build(),
         )
         .map_err(|e| anyhow!("build_with_wallet: {e:?}"))?;
     let (client, logging, mut update_subscriber) = client.subscribe();

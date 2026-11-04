@@ -12,13 +12,15 @@ use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
-use bdk_kyoto::{HashCheckpoint, Requester, WalletScan};
+use bdk_kyoto::{HashCheckpoint, Requester};
 use bdk_wallet::bitcoin::hashes::{sha256, Hash};
 use bdk_wallet::bitcoin::{consensus, Address, BlockHash, Network, ScriptBuf, Transaction, Txid};
 use bdk_wallet::chain::{ChainPosition, Merge};
 use bdk_wallet::{ChangeSet, KeychainKind, Wallet};
 
 use tokio::sync::Mutex;
+
+use crate::wallet_scan::WalletScan;
 
 /// Addresses per keychain whose scripts we watch for unconfirmed (mempool) payments.
 const GOSSIP_LOOKAHEAD: usize = 100;

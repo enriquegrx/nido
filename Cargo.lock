@@ -187,6 +187,7 @@ dependencies = [
 [[package]]
 name = "bdk_kyoto"
 version = "0.18.1"
+source = "git+https://github.com/bitcoindevkit/bdk-kyoto?rev=669aedc45676e2268f87e57b4a2fd2c6385c85a6#669aedc45676e2268f87e57b4a2fd2c6385c85a6"
 dependencies = [
  "bdk_wallet",
  "bip157",

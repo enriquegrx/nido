@@ -5,7 +5,7 @@
 //! time, blocks downloaded, balance, tx heights, for docs/kyoto-sync-benchmarks.md.
 //!
 //! Usage: kyoto_sync "<multipath descriptor>" [label] [range]
-//!   range            = scan range (used_script_index), default 1000.
+//!   range            = scan range (the wallet lookahead), default 1000.
 //! Env:
 //!   PEERS=ip1,ip2    = trusted filter-serving peers (signet port 38333).
 //!   DERIVE=N         = just print first N addresses per keychain, then exit.
@@ -82,7 +82,7 @@ async fn main() -> Result<()> {
     // DERIVE mode: print first N addresses per keychain (no sync) and exit.
     if let Ok(n) = env::var("DERIVE") {
         let n: u32 = n.parse().unwrap_or(10);
-        let w = Wallet::create(recv, change).network(network).create_wallet_no_persist()?;
+        let w = Wallet::create(recv, change).network(network).lookahead(range).create_wallet_no_persist()?;
         for i in 0..n {
             println!("ext {i} {}", w.peek_address(KeychainKind::External, i).address);
         }
@@ -108,7 +108,7 @@ async fn main() -> Result<()> {
             .load_wallet_no_persist(cs)?
             .ok_or_else(|| anyhow!("changeset vacio"))?
     } else {
-        Wallet::create(recv, change).network(network).create_wallet_no_persist()?
+        Wallet::create(recv, change).network(network).lookahead(range).create_wallet_no_persist()?
     };
 
     // Trusted peers (signet discovery is sparse). Public filter-serving nodes.
@@ -138,7 +138,7 @@ async fn main() -> Result<()> {
                 HashCheckpoint::from_genesis(network)
             }
         };
-        builder.build_with_wallet(&wallet, SyncConfig::wallet_recovery_sync(cp, range).build())
+        builder.build_with_wallet(&wallet, SyncConfig::wallet_recovery_sync(cp).build())
     }
     .map_err(|e| anyhow!("build_with_wallet: {e:?}"))?;
     let (client, logging, mut update_subscriber) = client.subscribe();

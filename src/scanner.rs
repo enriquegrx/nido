@@ -17,8 +17,7 @@ use std::time::Duration;
 
 use bdk_kyoto::bip157::tokio::sync::oneshot;
 use bdk_kyoto::builder::Builder;
-use bdk_kyoto::prefetch::Prefetch;
-use bdk_kyoto::{HashCheckpoint, Info, Requester, TrustedPeer, WalletScan};
+use bdk_kyoto::{HashCheckpoint, Info, Requester, TrustedPeer};
 use bdk_wallet::bitcoin::bip158::BlockFilter;
 use bdk_wallet::bitcoin::{BlockHash, Network, ScriptBuf, Transaction};
 use bip157::chain::{BlockHeaderChanges, ChainState};
@@ -31,6 +30,8 @@ use crate::engine::{Engine, Gap, ScanLink};
 use crate::filter_store::SharedStore;
 use crate::headers::HeaderChain;
 use crate::peer_book::{self, PeerBook};
+use crate::prefetch::Prefetch;
+use crate::wallet_scan::WalletScan;
 
 /// How long the first wallet waits for others before the node starts. Cormorant imports
 /// every open wallet one after another when it connects.

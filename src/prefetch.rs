@@ -1,0 +1,116 @@
+//! Blocks whose filters matched, requested ahead of the moment they are applied. Moved
+//! from Nido's bdk_kyoto fork, which official bdk_kyoto does not have.
+//!
+//! Matching blocks are applied in order once every filter is synced. Requesting each one only
+//! then leaves the connection idle between blocks and serialises their download after the
+//! filters. Instead, the first [`WINDOW`] blocks not yet applied are requested as soon as their
+//! filters match, so their downloads overlap the filters and one another, while at most
+//! [`WINDOW`] downloaded blocks wait in memory.
+use std::collections::VecDeque;
+
+use bip157::BlockHash;
+
+/// Blocks requested ahead of the one being applied.
+pub const WINDOW: usize = 16;
+
+/// Matching blocks in the order they are applied, the first `window` of them requested.
+#[derive(Debug)]
+pub struct Prefetch<R> {
+    window: usize,
+    blocks: VecDeque<(BlockHash, Option<R>)>,
+}
+
+impl<R> Default for Prefetch<R> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<R> Prefetch<R> {
+    /// An empty list with the default window.
+    pub fn new() -> Self {
+        Self::with_window(WINDOW)
+    }
+
+    fn with_window(window: usize) -> Self {
+        Self {
+            window,
+            blocks: VecDeque::new(),
+        }
+    }
+
+    /// Add a matching block after the others, and request blocks up to the window.
+    pub fn push(&mut self, hash: BlockHash, request: impl FnMut(BlockHash) -> Option<R>) {
+        self.blocks.push_back((hash, None));
+        self.fill(request);
+    }
+
+    /// The next block to apply, with its request if one was sent. Requests the next block
+    /// beyond the window, so the window stays full while blocks are applied.
+    pub fn pop(
+        &mut self,
+        request: impl FnMut(BlockHash) -> Option<R>,
+    ) -> Option<(BlockHash, Option<R>)> {
+        let next = self.blocks.pop_front();
+        self.fill(request);
+        next
+    }
+
+    fn fill(&mut self, mut request: impl FnMut(BlockHash) -> Option<R>) {
+        for (hash, pending) in self.blocks.iter_mut().take(self.window) {
+            if pending.is_none() {
+                *pending = request(*hash);
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use bdk_wallet::bitcoin::hashes::Hash;
+
+    use super::*;
+
+    fn hash(n: u8) -> BlockHash {
+        BlockHash::from_byte_array([n; 32])
+    }
+
+    #[test]
+    fn matching_blocks_are_requested_up_to_the_window() {
+        let mut requested = Vec::new();
+        let mut prefetch = Prefetch::with_window(2);
+        for n in 1..=4 {
+            prefetch.push(hash(n), |h| {
+                requested.push(h);
+                Some(h)
+            });
+        }
+        assert_eq!(requested, vec![hash(1), hash(2)]);
+    }
+
+    #[test]
+    fn blocks_come_out_in_the_order_they_matched_and_the_window_moves_on() {
+        let mut requested = Vec::new();
+        let mut prefetch = Prefetch::with_window(2);
+        for n in 1..=3 {
+            prefetch.push(hash(n), |h| Some(h));
+        }
+        let first = prefetch.pop(|h| {
+            requested.push(h);
+            Some(h)
+        });
+        assert_eq!(first, Some((hash(1), Some(hash(1)))));
+        // The third enters the window as the first leaves it.
+        assert_eq!(requested, vec![hash(3)]);
+        assert_eq!(prefetch.pop(|h| Some(h)), Some((hash(2), Some(hash(2)))));
+        assert_eq!(prefetch.pop(|h| Some(h)), Some((hash(3), Some(hash(3)))));
+        assert_eq!(prefetch.pop(|h| Some(h)), None);
+    }
+
+    #[test]
+    fn a_request_that_could_not_be_sent_is_tried_again_later() {
+        let mut prefetch = Prefetch::with_window(2);
+        prefetch.push(hash(1), |_| None);
+        assert_eq!(prefetch.pop(|h| Some(h)), Some((hash(1), None)));
+    }
+}

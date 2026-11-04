@@ -7,14 +7,11 @@ edition = "2024"
 anyhow = "1.0.104"
 axum = "0.8.9"
 base64 = "0.23.1"
-# bdk_kyoto 0.18 publicado fija bip157 0.7; su git main ya usa bip157 0.8
-# (Tor via socks5_proxy, persistencia de tabla de peers). Aún sin release en
-# crates.io. Apuntamos a nuestro fork, que sobre el merge upstream 7abe482
-# añade el fix de orden de bloques (aplicar en orden ascendente para no dejar
-# UTXOs fantasma en la recuperación). Pendiente de PR upstream.
-# Temporal: forks locales sin publicar (bdk-kyoto feat/header-snapshot 7b55683, Kyoto
-# feat/peer-speed 846027e). Volver a dependencias git cuando se suban.
-bdk_kyoto = { path = "../bdk-kyoto-fork" }
+# bdk_kyoto oficial, git main fijado: la 0.18 publicada fija bip157 0.7 y aplica los
+# bloques del más nuevo al más antiguo (UTXOs fantasma al recuperar), y main ya usa
+# bip157 0.8 y los aplica en orden. El escaneo compartido no usa su `UpdateSubscriber`:
+# `WalletScan` y `Prefetch` viven en Nido (src/wallet_scan.rs, src/prefetch.rs).
+bdk_kyoto = { git = "https://github.com/bitcoindevkit/bdk-kyoto", rev = "669aedc45676e2268f87e57b4a2fd2c6385c85a6" }
 bdk_wallet = "3.2"
 bip157 = "0.8.1"
 clap = { version = "4.6.7", features = ["derive"] }

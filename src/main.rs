@@ -13,9 +13,11 @@ mod headers;
 mod mem;
 mod methods;
 mod peer_book;
+mod prefetch;
 mod rpc;
 mod scanner;
 mod state;
+mod wallet_scan;
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
