@@ -1,5 +1,5 @@
 {
-  "commit": "690198c",
+  "commit": "60315dc",
   "rule": "worse if metric > median + max(20%, 2*spread); better symmetric",
   "runs": 3,
   "scenarios": {
@@ -9,29 +9,43 @@
         "txs": 3
       },
       "rss_kb": {
-        "median": 16804,
+        "median": 17484,
         "n": 3,
-        "spread": 48
+        "spread": 88
       },
       "status": "pass",
       "wall_s": {
-        "median": 6.43,
+        "median": 7.27,
         "n": 3,
-        "spread": 0.34
+        "spread": 0.09
+      }
+    },
+    "late-wallet": {
+      "counts": {},
+      "rss_kb": {
+        "median": 19976,
+        "n": 3,
+        "spread": 172
+      },
+      "status": "pass",
+      "wall_s": {
+        "median": 11.34,
+        "n": 3,
+        "spread": 1.05
       }
     },
     "mempool": {
       "counts": {},
       "rss_kb": {
-        "median": 16800,
+        "median": 17420,
         "n": 3,
-        "spread": 48
+        "spread": 56
       },
       "status": "fail",
       "wall_s": {
-        "median": 46.85,
+        "median": 47.65,
         "n": 3,
-        "spread": 0.13
+        "spread": 0.09
       }
     },
     "multiwallet": {
@@ -41,15 +55,15 @@
         "txs": 2
       },
       "rss_kb": {
-        "median": 18316,
+        "median": 18412,
         "n": 3,
-        "spread": 252
+        "spread": 168
       },
       "status": "pass",
       "wall_s": {
-        "median": 7.21,
+        "median": 7.02,
         "n": 3,
-        "spread": 0.22
+        "spread": 0.15
       }
     },
     "persistence": {
@@ -58,15 +72,15 @@
         "txs": 4
       },
       "rss_kb": {
-        "median": 16884,
+        "median": 17560,
         "n": 3,
-        "spread": 52
+        "spread": 84
       },
       "status": "pass",
       "wall_s": {
-        "median": 11.42,
+        "median": 13.24,
         "n": 3,
-        "spread": 1.02
+        "spread": 0.28
       }
     },
     "reconnect": {
@@ -74,15 +88,15 @@
         "balance": 1.25
       },
       "rss_kb": {
-        "median": 16808,
+        "median": 17472,
         "n": 3,
-        "spread": 84
+        "spread": 68
       },
       "status": "pass",
       "wall_s": {
-        "median": 9.74,
+        "median": 12.67,
         "n": 3,
-        "spread": 0.18
+        "spread": 0.3
       }
     },
     "send-change": {
@@ -92,29 +106,57 @@
         "send": 2
       },
       "rss_kb": {
-        "median": 16752,
+        "median": 17660,
         "n": 3,
-        "spread": 60
+        "spread": 24
       },
       "status": "pass",
       "wall_s": {
-        "median": 7.22,
+        "median": 7.92,
         "n": 3,
-        "spread": 0.21
+        "spread": 0.08
+      }
+    },
+    "send-no-engine": {
+      "counts": {},
+      "rss_kb": {
+        "median": 11948,
+        "n": 1,
+        "spread": 0
+      },
+      "status": "pass",
+      "wall_s": {
+        "median": 3.44,
+        "n": 3,
+        "spread": 0.12
+      }
+    },
+    "store-gap": {
+      "counts": {},
+      "rss_kb": {
+        "median": 20860,
+        "n": 3,
+        "spread": 408
+      },
+      "status": "pass",
+      "wall_s": {
+        "median": 11.24,
+        "n": 3,
+        "spread": 0.35
       }
     },
     "wallet-states": {
       "counts": {},
       "rss_kb": {
-        "median": 18144,
+        "median": 19320,
         "n": 3,
-        "spread": 160
+        "spread": 88
       },
       "status": "pass",
       "wall_s": {
-        "median": 12.4,
+        "median": 16.18,
         "n": 3,
-        "spread": 0.29
+        "spread": 0.19
       }
     }
   }
