@@ -123,7 +123,9 @@ impl AppState {
     }
 
     pub fn create_wallet(&self, name: &str) {
-        self.wallets.lock().unwrap().entry(name.to_string()).or_default();
+        let mut wallets = self.wallets.lock().unwrap();
+        wallets.entry(name.to_string()).or_default();
+        self.save_wallets(&wallets);
     }
 
     pub fn descriptors(&self, name: &str) -> Vec<Value> {
@@ -141,6 +143,43 @@ impl AppState {
                 Some(pos) => list[pos] = d,
                 None => list.push(d),
             }
+        }
+        self.save_wallets(&wallets);
+    }
+
+    /// The Core wallets and their imported descriptors, as `create_wallet` and
+    /// `import_descriptors` left them before the last stop. Like Core's wallets loaded on
+    /// startup, Sparrow finds them loaded when it reconnects.
+    pub fn restore_wallets(&self) -> Vec<(String, Vec<Value>)> {
+        let Some(path) = self.wallets_path() else { return Vec::new() };
+        let Ok(json) = std::fs::read_to_string(&path) else { return Vec::new() };
+        let saved: HashMap<String, Vec<Value>> = match serde_json::from_str(&json) {
+            Ok(saved) => saved,
+            Err(e) => {
+                tracing::warn!("no se pudieron leer las wallets guardadas en {path:?}: {e}");
+                return Vec::new();
+            }
+        };
+        let mut wallets = self.wallets.lock().unwrap();
+        for (name, descs) in &saved {
+            wallets.insert(name.clone(), descs.clone());
+        }
+        saved.into_iter().collect()
+    }
+
+    fn wallets_path(&self) -> Option<PathBuf> {
+        self.data_dir.as_ref().map(|dir| dir.join("core-wallets.json"))
+    }
+
+    fn save_wallets(&self, wallets: &HashMap<String, Vec<Value>>) {
+        let Some(path) = self.wallets_path() else { return };
+        let tmp = path.with_extension("json.tmp");
+        let saved = serde_json::to_string(wallets)
+            .map_err(std::io::Error::other)
+            .and_then(|json| std::fs::write(&tmp, json))
+            .and_then(|()| std::fs::rename(&tmp, &path));
+        if let Err(e) = saved {
+            tracing::warn!("no se pudieron guardar las wallets en {path:?}: {e}");
         }
     }
 }

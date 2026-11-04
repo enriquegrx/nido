@@ -45,6 +45,10 @@ getnetworkinfo / getblockchaininfo       -> comprobación de versión y cadena
 
 Al **reconectar** sobre una wallet existente: `loadwallet` tiene éxito y arranca
 directamente el bucle de sondeo.
+Nido guarda las wallets Core y sus descriptores importados en
+`<data-dir>/core-wallets.json` y los recupera al arrancar, con sus motores desde el estado
+guardado: tras un reinicio de Nido, `listwallets` ya incluye `cormorant` y el sondeo sigue sin
+reimportar.
 
 ## Métodos (18) — referencia para emular
 

@@ -135,6 +135,11 @@ async fn main() {
         tokio::spawn(cbf_probe::discover(state.peer_book.clone(), state.network_kind));
     }
     let state = Arc::new(state);
+    // Wallets imported before the last stop start scanning again, as Core loads its wallets.
+    tokio::spawn({
+        let state = state.clone();
+        async move { methods::restore_wallets(&state).await }
+    });
 
     let app = Router::new()
         .route("/", post(rpc::handle_root))

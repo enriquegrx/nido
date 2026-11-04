@@ -173,6 +173,35 @@ async fn compute_checkpoint(state: &AppState, entries: &[Value], external: &str)
     }
 }
 
+/// Load the Core wallets saved before the last stop and start an engine for each wallet
+/// imported into them, from its saved state: Sparrow, reconnecting, finds them as Core
+/// leaves them, loaded and scanning.
+pub async fn restore_wallets(state: &AppState) {
+    for (name, entries) in state.restore_wallets() {
+        let pairs = descriptor_pairs(&entries);
+        tracing::info!("wallet {name} recuperada del disco con {} wallets", pairs.len());
+        for pair in pairs {
+            maybe_start_engine(state, &pair).await;
+        }
+    }
+}
+
+/// The imported entries as external and change pairs, one per Sparrow wallet: the change
+/// descriptor is the external one with `/1/*` for `/0/*`.
+fn descriptor_pairs(entries: &[Value]) -> Vec<Vec<Value>> {
+    let desc = |e: &Value| e.get("desc").and_then(Value::as_str).unwrap_or("").split('#').next().unwrap_or("").to_string();
+    let internal = |e: &Value| e.get("internal").and_then(Value::as_bool).unwrap_or(false);
+    entries
+        .iter()
+        .filter(|e| !internal(e) && desc(e).contains("/0/*"))
+        .filter_map(|ext| {
+            let wanted = desc(ext).replace("/0/*", "/1/*");
+            let change = entries.iter().find(|e| internal(e) && desc(e) == wanted)?;
+            Some(vec![ext.clone(), change.clone()])
+        })
+        .collect()
+}
+
 /// Add a wallet for the imported descriptor pair to the shared scan, unless one already
 /// exists for this external descriptor (dedup across repeated imports / multiple wallets).
 /// A re-import with an earlier birthday (Sparrow's "Scan for previous transactions?")
@@ -803,6 +832,48 @@ mod tests {
 
     const DESC_A: &str = "wpkh(tpubDDMzuftV5wjCfAa9hgkVbqMDeFNiaqF2XGEdMkSak6Cis2PtB6Dsuz9LmzcixXgm7bDaeazF1t6SVaLQb2aeNVr9ZzHe1yRt9e4SLojDu4G/0/*)";
     const DESC_B: &str = "wpkh(tpubDCkwqDKE5SnauJCXvZUUWYATRi6q2JFs3kTobbVdTFpEh2v5GaUWyf1uPAmHnDMG3jYQ3JCPgbwzAvqYj7BHaDChRVF4nq6wqk14P92LpPo/0/*)";
+
+    #[test]
+    fn the_core_wallet_and_its_descriptors_survive_a_restart() {
+        let dir = std::env::temp_dir().join(format!("nido-core-wallets-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let entries = vec![
+            json!({"desc": "wpkh(X/0/*)#aaaa", "active": true, "internal": false, "timestamp": 5, "range": 1000}),
+            json!({"desc": "wpkh(X/1/*)#bbbb", "active": false, "internal": true, "timestamp": 5, "range": 1000}),
+        ];
+        let before = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        before.create_wallet("cormorant");
+        before.import_descriptors("cormorant", entries.clone());
+        drop(before);
+
+        let after = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        assert!(!after.wallet_exists("cormorant"), "only restored on startup");
+        assert_eq!(after.restore_wallets(), vec![("cormorant".to_string(), entries.clone())]);
+        assert!(after.wallet_exists("cormorant"));
+        assert_eq!(after.descriptors("cormorant"), entries);
+        std::fs::remove_dir_all(&dir).unwrap();
+
+        // Without a data dir nothing is saved or restored.
+        let memory = AppState::new("regtest", "u", "p", vec![], None, None, None);
+        memory.create_wallet("cormorant");
+        assert!(memory.restore_wallets().is_empty());
+    }
+
+    #[test]
+    fn imported_entries_pair_each_external_descriptor_with_its_change() {
+        let e = |desc: &str, internal: bool| json!({"desc": desc, "internal": internal});
+        let entries = vec![
+            e("wpkh(A/0/*)#1111", false),
+            e("wpkh(A/1/*)#2222", true),
+            e("addr(bc1qxyz)#3333", true),
+            e("tr(B/0/*)#4444", false),
+            e("tr(B/1/*)#5555", true),
+            e("wpkh(C/0/*)#6666", false),
+        ];
+        let pairs = descriptor_pairs(&entries);
+        assert_eq!(pairs, vec![vec![entries[0].clone(), entries[1].clone()], vec![entries[3].clone(), entries[4].clone()]]);
+    }
 
     #[tokio::test]
     async fn getrawmempool_verbose_is_an_object_and_unknown_txs_are_not_found() {
