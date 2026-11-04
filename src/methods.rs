@@ -67,6 +67,52 @@ async fn engines(state: &AppState) -> Vec<Arc<Engine>> {
 
 /// One listsinceblock entry. Matches Core: `parent_descs` only on `receive` entries
 /// (absent on sends, so Cormorant's descriptor filter keeps them), `fee` only on sends.
+/// A mempool entry as Core gives it, with the fields Cormorant reads.
+fn mempool_entry_json(txid: Txid, m: &crate::engine::MempoolEntry) -> Value {
+    let base = sats_to_btc(m.fee_sat);
+    json!({
+        "vsize": m.vsize,
+        "weight": m.weight,
+        "time": now_secs(),
+        "height": 0,
+        "descendantcount": 1,
+        "descendantsize": m.vsize,
+        "ancestorcount": 1,
+        "ancestorsize": m.vsize,
+        "wtxid": txid.to_string(),
+        "fees": {
+            "base": base, "modified": base,
+            "ancestor": base, "descendant": base,
+        },
+        "depends": [],
+        "spentby": [],
+        "bip125-replaceable": m.rbf,
+        "unbroadcast": false,
+    })
+}
+
+/// The decoded fields of a transaction Cormorant reads from a verbose answer.
+fn decoded_tx(hex: &str) -> Option<Value> {
+    let tx: Transaction = consensus::encode::deserialize_hex(hex).ok()?;
+    Some(json!({
+        "txid": tx.compute_txid().to_string(),
+        "hash": tx.compute_wtxid().to_string(),
+        "version": tx.version.0,
+        "size": tx.total_size(),
+        "vsize": tx.vsize(),
+        "weight": tx.weight().to_wu(),
+        "locktime": tx.lock_time.to_consensus_u32(),
+    }))
+}
+
+/// The time of the block at `height` from the header chain; now for an unconfirmed one.
+async fn block_time(state: &AppState, height: Option<u32>) -> u64 {
+    match (height, &state.headers) {
+        (Some(h), Some(headers)) => headers.times(h).await.map_or_else(now_secs, |(time, _)| u64::from(time)),
+        _ => now_secs(),
+    }
+}
+
 fn tx_json(t: &TxInfo) -> Value {
     let mut v = json!({
         "address": t.address,
@@ -509,6 +555,16 @@ pub async fn dispatch(
                     if let Some(f) = fee {
                         v["fee"] = json!(f);
                     }
+                    let time = block_time(state, first.height).await;
+                    v["time"] = json!(time);
+                    v["timereceived"] = json!(time);
+                    if first.height.is_some() {
+                        v["blocktime"] = json!(time);
+                    }
+                    // [txid, include_watchonly, verbose]
+                    if params.get(2).and_then(Value::as_bool).unwrap_or(false) {
+                        v["decoded"] = decoded_tx(&first.hex).unwrap_or(Value::Null);
+                    }
                     return Ok(v);
                 }
             }
@@ -532,16 +588,59 @@ pub async fn dispatch(
             }))
         }
         "getrawmempool" => {
-            let mut ids: Vec<String> = Vec::new();
+            // [verbose]: like Core, an object of entries by txid instead of a list of txids.
+            let verbose = params.get(0).and_then(Value::as_bool).unwrap_or(false);
+            let mut ids: Vec<Txid> = Vec::new();
+            let mut entries = serde_json::Map::new();
             for e in engines(state).await {
                 for txid in e.unconfirmed_txids().await {
-                    let s = txid.to_string();
-                    if !ids.contains(&s) {
-                        ids.push(s);
+                    if ids.contains(&txid) {
+                        continue;
+                    }
+                    ids.push(txid);
+                    if verbose {
+                        if let Some(m) = e.mempool_entry(txid).await {
+                            entries.insert(txid.to_string(), mempool_entry_json(txid, &m));
+                        }
                     }
                 }
             }
-            Ok(json!(ids))
+            if verbose {
+                Ok(Value::Object(entries))
+            } else {
+                Ok(json!(ids.iter().map(|t| t.to_string()).collect::<Vec<_>>()))
+            }
+        }
+        // Like Core without -txindex: only the wallet's transactions (and those in its mempool).
+        "getrawtransaction" => {
+            let txid = Txid::from_str(param_str(params, 0))
+                .map_err(|_| RpcError::new(-8, "parameter 1 must be hexadecimal string"))?;
+            let verbose = match params.get(1) {
+                Some(Value::Bool(b)) => *b,
+                Some(Value::Number(n)) => n.as_u64().is_some_and(|n| n > 0),
+                _ => false,
+            };
+            for e in engines(state).await {
+                let entries = e.transaction(txid).await;
+                let Some(first) = entries.first() else { continue };
+                if !verbose {
+                    return Ok(json!(first.hex));
+                }
+                let mut v = decoded_tx(&first.hex).unwrap_or_else(|| json!({}));
+                let time = block_time(state, first.height).await;
+                v["hex"] = json!(first.hex);
+                v["confirmations"] = json!(first.confirmations.max(0));
+                v["time"] = json!(time);
+                if let Some(hash) = first.blockhash {
+                    v["blockhash"] = json!(hash.to_string());
+                    v["blocktime"] = json!(time);
+                }
+                return Ok(v);
+            }
+            Err(RpcError::new(
+                -5,
+                "No such mempool or blockchain transaction. Use gettransaction for wallet transactions.",
+            ))
         }
         "getmempoolentry" => {
             let txid = Txid::from_str(param_str(params, 0))
@@ -554,28 +653,7 @@ pub async fn dispatch(
                 }
             }
             match found {
-                Some(m) => {
-                    let base = sats_to_btc(m.fee_sat);
-                    Ok(json!({
-                        "vsize": m.vsize,
-                        "weight": m.weight,
-                        "time": now_secs(),
-                        "height": 0,
-                        "descendantcount": 1,
-                        "descendantsize": m.vsize,
-                        "ancestorcount": 1,
-                        "ancestorsize": m.vsize,
-                        "wtxid": txid.to_string(),
-                        "fees": {
-                            "base": base, "modified": base,
-                            "ancestor": base, "descendant": base,
-                        },
-                        "depends": [],
-                        "spentby": [],
-                        "bip125-replaceable": m.rbf,
-                        "unbroadcast": false,
-                    }))
-                }
+                Some(m) => Ok(mempool_entry_json(txid, &m)),
                 None => Err(RpcError::new(-5, "Transaction not in mempool")),
             }
         }
@@ -725,6 +803,34 @@ mod tests {
 
     const DESC_A: &str = "wpkh(tpubDDMzuftV5wjCfAa9hgkVbqMDeFNiaqF2XGEdMkSak6Cis2PtB6Dsuz9LmzcixXgm7bDaeazF1t6SVaLQb2aeNVr9ZzHe1yRt9e4SLojDu4G/0/*)";
     const DESC_B: &str = "wpkh(tpubDCkwqDKE5SnauJCXvZUUWYATRi6q2JFs3kTobbVdTFpEh2v5GaUWyf1uPAmHnDMG3jYQ3JCPgbwzAvqYj7BHaDChRVF4nq6wqk14P92LpPo/0/*)";
+
+    #[tokio::test]
+    async fn getrawmempool_verbose_is_an_object_and_unknown_txs_are_not_found() {
+        let s = state();
+        assert_eq!(dispatch(&s, None, "getrawmempool", &json!([])).await.unwrap(), json!([]));
+        assert_eq!(dispatch(&s, None, "getrawmempool", &json!([true])).await.unwrap(), json!({}));
+        let txid = "8a9cc9253407b3f5842a3a7bd1308f9ae84a79c51126af48abe5ec16284c8cdf";
+        let err = dispatch(&s, None, "getrawtransaction", &json!([txid, true])).await.unwrap_err();
+        assert_eq!(err.code, -5);
+    }
+
+    #[test]
+    fn a_verbose_transaction_carries_the_decoded_fields_cormorant_reads() {
+        use bdk_wallet::bitcoin::{absolute, transaction, Amount, OutPoint, ScriptBuf, TxIn, TxOut};
+        let tx = Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::from_consensus(800_000),
+            input: vec![TxIn { previous_output: OutPoint::null(), ..Default::default() }],
+            output: vec![TxOut { value: Amount::from_sat(1_000), script_pubkey: ScriptBuf::new() }],
+        };
+        let d = decoded_tx(&consensus::encode::serialize_hex(&tx)).unwrap();
+        assert_eq!(d["txid"], json!(tx.compute_txid().to_string()));
+        assert_eq!(d["hash"], json!(tx.compute_wtxid().to_string()));
+        assert_eq!(d["version"], json!(2));
+        assert_eq!(d["locktime"], json!(800_000));
+        assert_eq!(d["size"], json!(tx.total_size()));
+        assert!(decoded_tx("zz").is_none());
+    }
 
     #[tokio::test]
     async fn a_wallet_gets_a_name_shown_with_its_type_and_first_address() {

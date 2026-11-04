@@ -80,7 +80,7 @@ Todos en `POST /wallet/cormorant`, JSON-RPC 1.0/2.0, auth HTTP Basic.
 |---|---|---|
 | `estimatesmartfee` | `[1]` | `[conf_target]`; sondeado 48x; en regtest → `{errors:[...], blocks:0}` |
 | `getmempoolinfo` | `[]` | `mempoolminfee`, `minrelaytxfee`, `incrementalrelayfee`, `fullrbf` |
-| `getrawmempool` | `[]` | lista de txids en mempool |
+| `getrawmempool` | `[]` / `[true]` | lista de txids en mempool; con `verbose=true`, un objeto `{txid: entrada}` con los campos de `getmempoolentry` (Cormorant lo pide así al arrancar) |
 | `getmempoolentry` | `[txid]` | tras emitir; `vsize`, `fees.base`, `bip125-replaceable`, `unbroadcast` |
 
 ### Emisión
@@ -202,7 +202,12 @@ campos que faltan rompen**.
   `WalletInfo.scanning` = `{scanning: bool, duration, progress}`. El puente lo
   necesita cuando emule un rescan con fecha de nacimiento.
 - **`getrawtransaction(txid, verbose)`**: fallback de `getTransaction()` si
-  `gettransaction` falla.
+  `gettransaction` falla. Nido lo responde como un Core sin `-txindex`: solo para
+  transacciones de la wallet (hex, o con `verbose` `txid, hash, version, size, vsize,
+  weight, locktime, hex, confirmations, time, blockhash, blocktime`); el resto, -5.
+- **`gettransaction(txid, true, true)`** (verbose): Cormorant lee `decoded` y le añade
+  `hex, confirmations, blockhash, time, blocktime`. Nido da `decoded` con los campos de
+  `VerboseTransaction` y `time`/`blocktime` de la cabecera del bloque.
 - **`getblockheader`** se usa en dos formas (verbose y no verbose); de la verbose
   (`VerboseBlockHeader`) se consumen: `height, version, merkleroot, time, nonce,
   bits, previousblockhash` para reconstruir la cabecera. El stub actual del
