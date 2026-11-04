@@ -13,7 +13,7 @@ base64 = "0.23.1"
 # añade el fix de orden de bloques (aplicar en orden ascendente para no dejar
 # UTXOs fantasma en la recuperación). Pendiente de PR upstream.
 # Temporal: forks locales sin publicar (bdk-kyoto feat/header-snapshot 7b55683, Kyoto
-# feat/peer-speed 72c98fc). Volver a dependencias git cuando se suban.
+# feat/peer-speed 846027e). Volver a dependencias git cuando se suban.
 bdk_kyoto = { path = "../bdk-kyoto-fork" }
 bdk_wallet = "3.2"
 bip157 = "0.8.1"
