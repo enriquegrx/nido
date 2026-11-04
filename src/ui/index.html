@@ -1,0 +1,492 @@
+<!doctype html>
+<html lang="es">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Nido</title>
+<link rel="icon" type="image/png" href="/favicon.png">
+<style>
+:root {
+  --bg: #f3f1ed;
+  --surface: #ffffff;
+  --surface-2: #eceae5;
+  --line: #dedad2;
+  --text: #1d2229;
+  --muted: #677080;
+  --accent: #d97a06;
+  --accent-soft: #fdeed9;
+  --ok: #2f8a57;
+  --ok-soft: #e0f1e7;
+  --warn: #b26b00;
+  --warn-soft: #fcefd9;
+  --bad: #c0413a;
+  --bad-soft: #f9e2df;
+  --shadow: 0 1px 2px rgba(20, 24, 30, .06), 0 4px 16px rgba(20, 24, 30, .05);
+  --radius: 14px;
+  --mono: ui-monospace, "SF Mono", "Cascadia Code", Menlo, Consolas, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root {
+    --bg: #0d0f12;
+    --surface: #161a1f;
+    --surface-2: #1f242b;
+    --line: #2b313a;
+    --text: #ece8e1;
+    --muted: #9aa2ad;
+    --accent: #f7931a;
+    --accent-soft: #33240f;
+    --ok: #5cc28a;
+    --ok-soft: #15291e;
+    --warn: #f0aa45;
+    --warn-soft: #33260f;
+    --bad: #ec7b70;
+    --bad-soft: #3a1c19;
+    --shadow: 0 1px 2px rgba(0, 0, 0, .4), 0 4px 16px rgba(0, 0, 0, .3);
+  }
+}
+* { box-sizing: border-box; }
+html, body { margin: 0; }
+body {
+  background: var(--bg);
+  color: var(--text);
+  font: 15px/1.5 system-ui, -apple-system, "Segoe UI", Roboto, Ubuntu, sans-serif;
+  -webkit-font-smoothing: antialiased;
+}
+.wrap { max-width: 960px; margin: 0 auto; padding: 0 16px 48px; }
+
+header.top {
+  display: flex; align-items: center; justify-content: space-between; gap: 16px;
+  padding: 20px 0 8px;
+}
+.brand { display: flex; align-items: center; gap: 12px; }
+.brand img { width: 48px; height: 48px; flex: none; }
+.brand h1 { font-size: 22px; margin: 0; letter-spacing: -.01em; }
+.brand p { margin: 0; color: var(--muted); font-size: 13px; }
+.chips { display: flex; gap: 8px; flex-wrap: wrap; justify-content: flex-end; }
+.chip {
+  display: inline-flex; align-items: center; gap: 6px;
+  padding: 4px 10px; border-radius: 999px; font-size: 12.5px; font-weight: 600;
+  background: var(--surface-2); color: var(--muted); border: 1px solid var(--line);
+  white-space: nowrap;
+}
+.chip.net { background: var(--accent-soft); color: var(--accent); border-color: transparent; }
+.dot { width: 8px; height: 8px; border-radius: 50%; background: currentColor; }
+.chip.ok { color: var(--ok); background: var(--ok-soft); border-color: transparent; }
+.chip.warn { color: var(--warn); background: var(--warn-soft); border-color: transparent; }
+.chip.bad { color: var(--bad); background: var(--bad-soft); border-color: transparent; }
+.chip.ok .dot, .chip.warn .dot { animation: pulse 2s ease-in-out infinite; }
+@keyframes pulse { 50% { opacity: .35; } }
+
+.hero {
+  margin: 16px 0 28px; padding: 22px 24px; border-radius: var(--radius);
+  background: var(--surface); border: 1px solid var(--line); box-shadow: var(--shadow);
+  display: grid; grid-template-columns: 1fr auto; gap: 8px 24px; align-items: center;
+}
+.hero h2 { margin: 0; font-size: 20px; letter-spacing: -.01em; }
+.hero .sub { color: var(--muted); font-size: 14px; }
+.hero .stats { display: flex; gap: 28px; grid-row: span 2; }
+.stat .k { font-size: 12px; color: var(--muted); text-transform: uppercase; letter-spacing: .05em; }
+.stat .v { font-size: 18px; font-weight: 650; font-variant-numeric: tabular-nums; }
+
+section { margin-bottom: 32px; }
+.section-head { display: flex; align-items: baseline; justify-content: space-between; margin: 0 0 12px; }
+.section-head h3 { margin: 0; font-size: 15px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
+.section-head span { color: var(--muted); font-size: 13px; }
+
+.wallets { display: grid; gap: 14px; }
+.wallet {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: var(--shadow); padding: 18px 20px;
+}
+.wallet .row1 { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.name { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.name strong { font-size: 17px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.name .unnamed { color: var(--muted); font-weight: 500; font-style: italic; }
+.name input {
+  font: inherit; font-size: 16px; font-weight: 600; color: var(--text);
+  background: var(--surface-2); border: 1px solid var(--accent); border-radius: 8px;
+  padding: 4px 8px; width: min(320px, 60vw); outline: none;
+}
+.icon-btn {
+  border: 0; background: transparent; color: var(--muted); cursor: pointer;
+  padding: 4px; border-radius: 6px; line-height: 0;
+}
+.icon-btn:hover { background: var(--surface-2); color: var(--text); }
+.icon-btn svg { width: 16px; height: 16px; }
+.meta { display: flex; flex-wrap: wrap; gap: 6px 18px; margin: 6px 0 14px; color: var(--muted); font-size: 13.5px; }
+.addr { font-family: var(--mono); font-size: 12.5px; display: inline-flex; align-items: center; gap: 4px; }
+
+.progress { height: 8px; border-radius: 999px; background: var(--surface-2); overflow: hidden; }
+.progress > div { height: 100%; border-radius: inherit; background: var(--accent); transition: width .6s ease; }
+.progress.done > div { background: var(--ok); }
+.progress.queued > div { background: var(--muted); opacity: .4; }
+.state-line { display: flex; justify-content: space-between; gap: 12px; margin-top: 8px; font-size: 13.5px; }
+.state-line .what { font-weight: 600; }
+.state-line .when { color: var(--muted); font-variant-numeric: tabular-nums; text-align: right; }
+.what.ok { color: var(--ok); }
+.what.warn { color: var(--warn); }
+.notice {
+  margin-top: 12px; padding: 10px 12px; border-radius: 10px; font-size: 13.5px;
+  background: var(--warn-soft); color: var(--warn);
+}
+
+.empty {
+  border: 1.5px dashed var(--line); border-radius: var(--radius); padding: 32px 24px;
+  text-align: center; color: var(--muted);
+}
+.empty strong { display: block; color: var(--text); font-size: 16px; margin-bottom: 4px; }
+
+.connect {
+  background: var(--surface); border: 1px solid var(--line); border-radius: var(--radius);
+  box-shadow: var(--shadow); padding: 20px 22px;
+}
+.connect ol { margin: 0; padding-left: 20px; }
+.connect li { margin: 6px 0; }
+.field {
+  display: flex; align-items: center; gap: 8px; margin: 14px 0 4px;
+  background: var(--surface-2); border-radius: 10px; padding: 10px 12px;
+}
+.field .label { color: var(--muted); font-size: 12.5px; width: 92px; flex: none; }
+.field code { font-family: var(--mono); font-size: 13.5px; flex: 1; overflow-wrap: anywhere; }
+.connect .hint { color: var(--muted); font-size: 13px; margin: 10px 0 0; }
+
+footer { color: var(--muted); font-size: 12.5px; text-align: center; padding-top: 8px; }
+.toast {
+  position: fixed; left: 50%; bottom: 24px; transform: translateX(-50%) translateY(20px);
+  background: var(--text); color: var(--bg); padding: 8px 14px; border-radius: 10px;
+  font-size: 13.5px; opacity: 0; transition: .25s ease; pointer-events: none;
+}
+.toast.show { opacity: 1; transform: translateX(-50%); }
+.error-bar {
+  display: none; margin-top: 12px; padding: 10px 14px; border-radius: 10px;
+  background: var(--bad-soft); color: var(--bad); font-size: 14px;
+}
+.error-bar.show { display: block; }
+
+@media (max-width: 640px) {
+  header.top { flex-direction: column; align-items: flex-start; }
+  .chips { justify-content: flex-start; }
+  .hero { grid-template-columns: 1fr; }
+  .hero .stats { grid-row: auto; gap: 20px; }
+  .field .label { width: 70px; }
+}
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <div class="brand">
+      <img src="/logo.png" alt="" width="48" height="48">
+      <div>
+        <h1>Nido</h1>
+        <p>Tu Sparrow conectado a Bitcoin sin nodo completo</p>
+      </div>
+    </div>
+    <div class="chips">
+      <span class="chip net" id="net">…</span>
+      <span class="chip" id="status"><span class="dot"></span><span>Conectando…</span></span>
+    </div>
+  </header>
+  <div class="error-bar" id="error"></div>
+
+  <div class="hero">
+    <div>
+      <h2 id="hero-title">Leyendo el estado de Nido…</h2>
+    </div>
+    <div class="stats">
+      <div class="stat"><div class="k">Bloque</div><div class="v" id="tip">—</div></div>
+      <div class="stat"><div class="k">Último bloque</div><div class="v" id="last-block">—</div></div>
+      <div class="stat"><div class="k">Encendido</div><div class="v" id="uptime">—</div></div>
+    </div>
+    <div class="sub" id="hero-sub">&nbsp;</div>
+  </div>
+
+  <section>
+    <div class="section-head"><h3>Wallets</h3><span id="wallet-count"></span></div>
+    <div class="wallets" id="wallets"></div>
+  </section>
+
+  <section>
+    <div class="section-head"><h3>Conectar Sparrow</h3></div>
+    <div class="connect">
+      <ol>
+        <li>En Sparrow, abre <b>Preferencias → Servidor</b> y elige <b>Bitcoin Core</b>.</li>
+        <li>Pon esta URL y la usuaria y contraseña con las que has entrado aquí.</li>
+        <li>Pulsa <b>Probar conexión</b> y después abre o crea tu wallet: Nido empieza a buscar sus transacciones.</li>
+      </ol>
+      <div class="field">
+        <span class="label">URL</span><code id="url"></code>
+        <button class="icon-btn" data-copy-from="url" title="Copiar URL" aria-label="Copiar URL"></button>
+      </div>
+      <p class="hint">Tus claves nunca salen de Sparrow: Nido solo conoce tus direcciones públicas y descarga los filtros de bloques (BIP 157/158) de nodos de la red.</p>
+    </div>
+  </section>
+
+  <footer id="footer">Nido</footer>
+</div>
+<div class="toast" id="toast"></div>
+
+<script>
+"use strict";
+const ICON_EDIT = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4z"/></svg>';
+const ICON_COPY = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+const NETWORKS = { main: "Mainnet", mainnet: "Mainnet", test: "Testnet", testnet4: "Testnet4", signet: "Signet", regtest: "Regtest" };
+const POLL_MS = 3000;
+
+const $ = (id) => document.getElementById(id);
+const num = (n) => Number(n).toLocaleString("es-ES");
+const el = (tag, cls, text) => {
+  const e = document.createElement(tag);
+  if (cls) e.className = cls;
+  if (text !== undefined) e.textContent = text;
+  return e;
+};
+
+async function rpc(method, params = []) {
+  // location.origin drops any user:password typed in the URL, which fetch refuses.
+  const r = await fetch(`${location.origin}/`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ jsonrpc: "1.0", id: method, method, params }),
+  });
+  if (r.status === 401) throw new Error("La sesión ha caducado: recarga la página para entrar otra vez.");
+  if (!r.ok) throw new Error(`Nido respondió ${r.status}`);
+  const body = await r.json();
+  if (body.error) throw new Error(body.error.message);
+  return body.result;
+}
+
+function duration(secs) {
+  secs = Math.max(0, Math.round(secs));
+  if (secs < 60) return `${secs} s`;
+  const m = Math.floor(secs / 60);
+  if (m < 60) return `${m} min`;
+  const h = Math.floor(m / 60);
+  if (h < 48) return `${h} h ${m % 60} min`;
+  return `${Math.floor(h / 24)} días`;
+}
+
+function toast(text) {
+  const t = $("toast");
+  t.textContent = text;
+  t.classList.add("show");
+  clearTimeout(toast.timer);
+  toast.timer = setTimeout(() => t.classList.remove("show"), 1600);
+}
+
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    toast("Copiado");
+  } catch {
+    toast("No se pudo copiar");
+  }
+}
+
+// Blocks per second seen for each wallet, to estimate how long its scan still needs.
+const speed = new Map();
+function eta(w) {
+  const now = Date.now() / 1000;
+  const prev = speed.get(w.wallet);
+  let rate = prev?.rate;
+  if (prev && w.height > prev.height && now > prev.at) {
+    const r = (w.height - prev.height) / (now - prev.at);
+    rate = rate ? rate * 0.7 + r * 0.3 : r;
+  }
+  speed.set(w.wallet, { height: w.height, at: now, rate });
+  if (!rate || rate <= 0) return null;
+  return (w.tip - w.height) / rate;
+}
+
+function describe(w) {
+  switch (w.state) {
+    case "synced":
+      return { what: "Al día", cls: "ok", when: `bloque ${num(w.tip)}`, pct: 100, bar: "done" };
+    case "scanning": {
+      const left = eta(w);
+      const pct = Math.round(w.progress * 100);
+      return {
+        what: `Buscando transacciones · ${pct} %`,
+        when: `bloque ${num(w.height)} de ${num(w.tip)}` + (left ? ` · quedan ~${duration(left)}` : ""),
+        pct,
+      };
+    }
+    case "queued":
+      return { what: "En cola", cls: "warn", when: `revisará los bloques ${num(w.from)} a ${num(w.to)}`, pct: 0, bar: "queued" };
+    case "filling":
+      return {
+        what: `Revisando bloques anteriores · ${Math.round(w.progress * 100)} %`,
+        when: `bloque ${num(w.height ?? w.from)} de ${num(w.to)}`,
+        pct: Math.round(w.progress * 100),
+      };
+    default:
+      return { what: w.state, when: "", pct: 0 };
+  }
+}
+
+// Wallet ids whose name is being edited: the poll must not rebuild their card.
+const editing = new Set();
+
+function walletCard(w) {
+  const card = el("div", "wallet");
+  card.dataset.id = w.wallet;
+
+  const row1 = el("div", "row1");
+  const name = el("div", "name");
+  if (w.name) name.append(el("strong", "", w.name));
+  else name.append(el("strong", "unnamed", "Sin nombre"));
+  const edit = el("button", "icon-btn");
+  edit.innerHTML = ICON_EDIT;
+  edit.title = edit.ariaLabel = "Cambiar el nombre";
+  edit.onclick = () => startEdit(card, w);
+  name.append(edit);
+  row1.append(name);
+  card.append(row1);
+
+  const meta = el("div", "meta");
+  meta.append(el("span", "", w.type));
+  if (w.first_address) {
+    const a = el("span", "addr");
+    const short = w.first_address.length > 22
+      ? `${w.first_address.slice(0, 12)}…${w.first_address.slice(-8)}` : w.first_address;
+    a.append(el("span", "", short));
+    a.title = w.first_address;
+    const c = el("button", "icon-btn");
+    c.innerHTML = ICON_COPY;
+    c.title = c.ariaLabel = "Copiar la primera dirección";
+    c.onclick = () => copy(w.first_address);
+    a.append(c);
+    meta.append(a);
+  }
+  card.append(meta);
+
+  const d = describe(w);
+  const bar = el("div", "progress" + (d.bar ? ` ${d.bar}` : ""));
+  const fill = el("div");
+  fill.style.width = `${d.pct}%`;
+  bar.append(fill);
+  card.append(bar);
+  const line = el("div", "state-line");
+  line.append(el("span", "what" + (d.cls ? ` ${d.cls}` : ""), d.what), el("span", "when", d.when));
+  card.append(line);
+
+  if (w.idle_secs >= 60) {
+    card.append(el("div", "notice",
+      `No llegan datos de la red desde hace ${duration(w.idle_secs)}. Nido cambiará de nodo él solo si sigue así.`));
+  }
+  return card;
+}
+
+function startEdit(card, w) {
+  editing.add(w.wallet);
+  const name = card.querySelector(".name");
+  const input = el("input");
+  input.value = w.name || "";
+  input.maxLength = 64;
+  input.placeholder = "Nombre para reconocerla";
+  name.replaceChildren(input);
+  input.focus();
+  input.select();
+  let done = false;
+  const finish = async (save) => {
+    if (done) return;
+    done = true;
+    if (save && input.value.trim() !== (w.name || "")) {
+      try {
+        await rpc("setwalletname", [w.wallet, input.value]);
+        toast("Nombre guardado");
+      } catch (e) {
+        toast(e.message);
+      }
+    }
+    editing.delete(w.wallet);
+    refresh();
+  };
+  input.onkeydown = (e) => {
+    if (e.key === "Enter") finish(true);
+    if (e.key === "Escape") finish(false);
+  };
+  input.onblur = () => finish(true);
+}
+
+function renderWallets(list) {
+  const box = $("wallets");
+  $("wallet-count").textContent = list.length ? `${list.length} ${list.length === 1 ? "wallet" : "wallets"}` : "";
+  if (!list.length) {
+    const empty = el("div", "empty");
+    empty.append(el("strong", "", "Todavía no hay wallets"),
+      el("span", "", "Conecta Sparrow con los datos de abajo y abre una wallet: aparecerá aquí."));
+    box.replaceChildren(empty);
+    return;
+  }
+  const old = new Map([...box.querySelectorAll(".wallet")].map((c) => [c.dataset.id, c]));
+  box.replaceChildren(...list.map((w) => (editing.has(w.wallet) && old.get(w.wallet)) || walletCard(w)));
+}
+
+function renderStatus(chain, wallets) {
+  $("net").textContent = NETWORKS[chain.chain] || chain.chain;
+  $("tip").textContent = num(chain.blocks);
+  $("last-block").textContent = chain.time ? `hace ${duration(Date.now() / 1000 - chain.time)}` : "—";
+
+  const busy = wallets.filter((w) => w.state !== "synced");
+  const stalled = wallets.some((w) => w.idle_secs >= 60);
+  const status = $("status");
+  let cls, label, title, sub;
+  if (chain.headers === 0 || chain.initialblockdownload) {
+    cls = "warn"; label = "Descargando cabeceras";
+    title = "Descargando las cabeceras de la cadena";
+    sub = "Es el primer paso: después Nido podrá buscar las transacciones de tus wallets.";
+  } else if (stalled) {
+    cls = "bad"; label = "Esperando a la red";
+    title = "La red tarda en responder";
+    sub = "Nido sigue intentándolo con otros nodos.";
+  } else if (busy.length) {
+    cls = "warn"; label = "Sincronizando";
+    title = busy.length === 1 ? "Buscando las transacciones de una wallet" : `Buscando las transacciones de ${busy.length} wallets`;
+    sub = "Sparrow las irá mostrando cuando termine. Puedes cerrar esta página: Nido sigue trabajando.";
+  } else if (wallets.length) {
+    cls = "ok"; label = "Al día";
+    title = "Todo al día";
+    sub = `Tus wallets están sincronizadas hasta el bloque ${num(chain.blocks)}.`;
+  } else {
+    cls = "ok"; label = "Listo";
+    title = "Nido está listo";
+    sub = "Conecta Sparrow para empezar.";
+  }
+  status.className = `chip ${cls}`;
+  status.lastChild.textContent = label;
+  $("hero-title").textContent = title;
+  $("hero-sub").textContent = sub;
+}
+
+async function refresh() {
+  clearTimeout(refresh.timer);
+  try {
+    const [chain, wallets, uptime] = await Promise.all([
+      rpc("getblockchaininfo"), rpc("getscanstatus"), rpc("uptime"),
+    ]);
+    renderStatus(chain, wallets);
+    renderWallets(wallets);
+    $("uptime").textContent = duration(uptime);
+    $("error").classList.remove("show");
+  } catch (e) {
+    const bar = $("error");
+    bar.textContent = e.message === "Failed to fetch" ? "No se puede hablar con Nido. ¿Sigue encendido?" : e.message;
+    bar.classList.add("show");
+    const status = $("status");
+    status.className = "chip bad";
+    status.lastChild.textContent = "Sin conexión";
+  }
+  refresh.timer = setTimeout(refresh, POLL_MS);
+}
+
+$("url").textContent = location.origin;
+document.querySelectorAll("[data-copy-from]").forEach((b) => {
+  b.innerHTML = ICON_COPY;
+  b.onclick = () => copy($(b.dataset.copyFrom).textContent);
+});
+document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+refresh();
+</script>
+</body>
+</html>

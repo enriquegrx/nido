@@ -17,6 +17,7 @@ mod prefetch;
 mod rpc;
 mod scanner;
 mod state;
+mod ui;
 mod wallet_names;
 mod wallet_scan;
 
@@ -24,7 +25,10 @@ use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use axum::{routing::post, Router};
+use axum::{
+    routing::{get, post},
+    Router,
+};
 use clap::Parser;
 
 use state::AppState;
@@ -142,7 +146,9 @@ async fn main() {
     });
 
     let app = Router::new()
-        .route("/", post(rpc::handle_root))
+        .route("/", post(rpc::handle_root).get(ui::index))
+        .route("/logo.png", get(ui::logo))
+        .route("/favicon.png", get(ui::favicon))
         .route("/wallet/{wallet}", post(rpc::handle_wallet))
         .with_state(state);
 

@@ -33,6 +33,9 @@ pub async fn handle_wallet(
 }
 
 async fn handle(state: Arc<AppState>, wallet: Option<String>, headers: HeaderMap, body: Bytes) -> Response {
+    if !same_origin(&headers) {
+        return (StatusCode::FORBIDDEN, "403 Forbidden").into_response();
+    }
     if !authorized(&state, &headers) {
         return (StatusCode::UNAUTHORIZED, "401 Unauthorized").into_response();
     }
@@ -94,7 +97,19 @@ async fn handle_one(state: &AppState, wallet: Option<&str>, req: &Value) -> Valu
     }
 }
 
-fn authorized(state: &AppState, headers: &HeaderMap) -> bool {
+/// A browser sends `Origin` on every cross-site POST, and would attach the Basic credentials it
+/// keeps for the web interface: refuse any origin but Nido's own page. RPC clients such as
+/// Sparrow send no `Origin`.
+fn same_origin(headers: &HeaderMap) -> bool {
+    let Some(origin) = headers.get("origin") else {
+        return true;
+    };
+    let host = headers.get("host").and_then(|h| h.to_str().ok());
+    let origin_host = origin.to_str().ok().and_then(|o| o.split_once("://")).map(|(_, rest)| rest);
+    host.is_some() && origin_host == host
+}
+
+pub fn authorized(state: &AppState, headers: &HeaderMap) -> bool {
     use base64::Engine;
 
     let Some(header) = headers.get("authorization").and_then(|v| v.to_str().ok()) else {
@@ -110,4 +125,50 @@ fn authorized(state: &AppState, headers: &HeaderMap) -> bool {
         return false;
     };
     creds == format!("{}:{}", state.rpc_user, state.rpc_password)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use base64::Engine;
+
+    fn state() -> Arc<AppState> {
+        Arc::new(AppState::new("regtest", "u", "p", vec![], None, None, None))
+    }
+
+    fn headers(pairs: &[(&'static str, &str)]) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        let b64 = base64::engine::general_purpose::STANDARD.encode("u:p");
+        h.insert("authorization", format!("Basic {b64}").parse().unwrap());
+        for (k, v) in pairs {
+            h.insert(*k, v.parse().unwrap());
+        }
+        h
+    }
+
+    async fn call(h: HeaderMap) -> (StatusCode, Value) {
+        let body = Bytes::from_static(br#"{"id":1,"method":"uptime","params":[]}"#);
+        let r = handle_root(State(state()), h, body).await;
+        let status = r.status();
+        let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn a_request_from_another_site_is_refused() {
+        let (status, _) = call(headers(&[("host", "100.1.2.3:8332"), ("origin", "https://evil.example")])).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _) = call(headers(&[("origin", "http://100.1.2.3:8332")])).await;
+        assert_eq!(status, StatusCode::FORBIDDEN, "an Origin without a Host is refused too");
+    }
+
+    #[tokio::test]
+    async fn nido_own_page_and_clients_without_origin_are_served() {
+        let (status, body) = call(headers(&[("host", "100.1.2.3:8332"), ("origin", "http://100.1.2.3:8332")])).await;
+        assert_eq!(status, StatusCode::OK);
+        assert!(body["result"].is_u64());
+        let (status, body) = call(headers(&[("host", "100.1.2.3:8332")])).await;
+        assert_eq!(status, StatusCode::OK, "Sparrow sends no Origin");
+        assert!(body["result"].is_u64());
+    }
 }
