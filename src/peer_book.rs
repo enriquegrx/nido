@@ -356,9 +356,7 @@ pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer) {
         // Kyoto drops every peer that serves no filters, and once the peers it was given
         // are gone it dials random addresses, most of which serve none: a node left with
         // no filter peer gets more of the book's.
-        if !filters.is_empty() {
-            starved_since = None;
-        } else if now.duration_since(*starved_since.get_or_insert(now)) >= STARVED_AFTER {
+        if starved(&mut starved_since, !filters.is_empty(), now) {
             let more = book.more_filter_peers(offer.node, &offered, MORE_PEERS);
             if !more.is_empty() {
                 tracing::info!("un nodo sin peers de filtros desde hace {} s; le doy {} de la libreta", STARVED_AFTER.as_secs(), more.len());
@@ -367,7 +365,6 @@ pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer) {
                 let _ = requester.add_peer(TrustedPeer::from_ip(*ip));
             }
             offered.extend(more);
-            starved_since = Some(now);
         }
         if observed.is_none_or(|at| now.duration_since(at) >= OBSERVE_EVERY) {
             let connected: Vec<IpAddr> = info.into_iter().filter_map(|(addr, _)| ip_of(addr)).collect();
@@ -383,6 +380,21 @@ pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer) {
         tokio::time::sleep(CHECK_EVERY).await;
     }
     book.release(offer.node);
+}
+
+/// Whether a node has gone `STARVED_AFTER` with no filter peer since `since`, the first check
+/// without one. Once it has, the wait starts again, so it gets more peers at most once each
+/// `STARVED_AFTER`.
+fn starved(since: &mut Option<tokio::time::Instant>, has_filter_peers: bool, now: tokio::time::Instant) -> bool {
+    if has_filter_peers {
+        *since = None;
+        return false;
+    }
+    if now.duration_since(*since.get_or_insert(now)) < STARVED_AFTER {
+        return false;
+    }
+    *since = Some(now);
+    true
 }
 
 fn ip_of(addr: AddrV2) -> Option<IpAddr> {
@@ -698,6 +710,23 @@ mod tests {
         let offer = book.offer(4);
         let tried: Vec<IpAddr> = offer.peers.into_iter().rev().collect();
         assert_eq!(tried, ips(&["2.0.0.1", "3.0.0.1", "4.0.0.1", "1.0.0.1"]));
+    }
+
+    #[test]
+    fn a_node_is_starved_after_a_minute_with_no_filter_peer_then_again_a_minute_later() {
+        let t0 = tokio::time::Instant::now();
+        let at = |secs: u64| t0 + Duration::from_secs(secs);
+        let mut since = None;
+        assert!(!starved(&mut since, false, at(0)), "the wait starts");
+        assert!(!starved(&mut since, false, at(45)));
+        assert!(starved(&mut since, false, at(60)), "a minute with none");
+        assert!(!starved(&mut since, false, at(75)), "the wait starts again");
+        assert!(starved(&mut since, false, at(120)));
+        // A filter peer resets the wait.
+        assert!(!starved(&mut since, true, at(130)));
+        assert!(!starved(&mut since, false, at(135)));
+        assert!(!starved(&mut since, false, at(190)));
+        assert!(starved(&mut since, false, at(195)));
     }
 
     #[test]

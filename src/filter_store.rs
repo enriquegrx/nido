@@ -342,25 +342,7 @@ async fn fill(
                     let Some(theirs) = theirs else {
                         break Err(anyhow!("el nodo no tiene la cabecera de filtro {}", next - 1));
                     };
-                    let mut guard = store.lock().unwrap();
-                    match guard.as_mut() {
-                        None => {
-                            *guard = Some(FilterStore::open(dir, next, theirs)?);
-                            tracing::info!("almacén de filtros empezado en la altura {next}");
-                        }
-                        Some(s) if s.header(next - 1) != Some(theirs) => {
-                            let back = (next - 1).saturating_sub(MISMATCH_BACKOFF);
-                            if back < s.start() {
-                                // Even its anchor disagrees: start the store again.
-                                *guard = None;
-                                FilterStore::remove(dir);
-                                break Err(anyhow!("la cabecera ancla del almacén no coincide con la del nodo; lo empiezo de nuevo"));
-                            }
-                            s.truncate(back)?;
-                            break Err(anyhow!("la cabecera de filtro {} no coincide con la del nodo; recorto a {back}", next - 1));
-                        }
-                        Some(_) => {}
-                    }
+                    continue_chain(&mut store.lock().unwrap(), dir, next, theirs)?;
                 }
                 let height = filter.height();
                 let mut guard = store.lock().unwrap();
@@ -400,6 +382,31 @@ async fn fill(
             }
         }
     }
+}
+
+/// Make sure the store continues `theirs`, the node's filter header at `next - 1`, opening it
+/// at `next` if there is none. If it disagrees, cut it `MISMATCH_BACKOFF` filters back, or
+/// start it again when even its anchor disagrees, and fail so the follower starts over.
+fn continue_chain(slot: &mut Option<FilterStore>, dir: &Path, next: u32, theirs: FilterHeader) -> Result<()> {
+    match slot.as_mut() {
+        None => {
+            *slot = Some(FilterStore::open(dir, next, theirs)?);
+            tracing::info!("almacén de filtros empezado en la altura {next}");
+        }
+        Some(s) if s.header(next - 1) != Some(theirs) => {
+            let back = (next - 1).saturating_sub(MISMATCH_BACKOFF);
+            if back < s.start() {
+                // Even its anchor disagrees: start the store again.
+                *slot = None;
+                FilterStore::remove(dir);
+                bail!("la cabecera ancla del almacén no coincide con la del nodo; lo empiezo de nuevo");
+            }
+            s.truncate(back)?;
+            bail!("la cabecera de filtro {} no coincide con la del nodo; recorto a {back}", next - 1);
+        }
+        Some(_) => {}
+    }
+    Ok(())
 }
 
 /// The BIP157 filter header of the genesis block: its basic filter (its coinbase input has
@@ -546,6 +553,57 @@ mod tests {
         store.index.write_all_at(&1u64.to_le_bytes(), INDEX_BYTES).unwrap();
         let err = store.read(2).unwrap_err().to_string();
         assert!(err.contains("índice dañado"), "{err}");
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_store_that_disagrees_with_the_node_is_cut_back_or_started_again() {
+        let d = dir("chain");
+        let mut slot = None;
+        // No store yet: it opens at `next`, anchored on the node's header.
+        continue_chain(&mut slot, &d, 10, anchor()).unwrap();
+        let s = slot.as_mut().unwrap();
+        assert_eq!((s.start(), s.tip()), (10, None));
+        let mut last = anchor();
+        for h in 10..400 {
+            last = s.append(h, &filter(h as u8)).unwrap();
+        }
+        // It continues the node's chain: kept as it is.
+        continue_chain(&mut slot, &d, 400, last).unwrap();
+        assert_eq!(slot.as_ref().unwrap().tip(), Some(399));
+        // A header above the anchor disagrees: cut MISMATCH_BACKOFF filters back.
+        let other = FilterHeader::from_byte_array([9; 32]);
+        let err = continue_chain(&mut slot, &d, 400, other).unwrap_err().to_string();
+        assert!(err.contains("recorto a 255"), "{err}");
+        assert_eq!(slot.as_ref().unwrap().tip(), Some(254));
+        // Within MISMATCH_BACKOFF of the start, even the anchor is in doubt: start again.
+        let err = continue_chain(&mut slot, &d, 100, other).unwrap_err().to_string();
+        assert!(err.contains("lo empiezo de nuevo"), "{err}");
+        assert!(slot.is_none() && !d.join("meta.json").exists());
+        continue_chain(&mut slot, &d, 100, other).unwrap();
+        assert_eq!(slot.as_ref().unwrap().start(), 100);
+        std::fs::remove_dir_all(&d).unwrap();
+    }
+
+    #[test]
+    fn a_damaged_filter_cut_off_keeps_the_ones_below_and_is_stored_again() {
+        let d = dir("damaged-cut");
+        let mut store = FilterStore::open(&d, 0, anchor()).unwrap();
+        store.append(0, &filter(1)).unwrap();
+        let end0 = store.end_of(0).unwrap();
+        store.append(1, &filter(2)).unwrap();
+        store.append(2, &filter(3)).unwrap();
+        store.filters.write_all_at(&[0xff], end0 + 2).unwrap();
+        assert!(store.read(1).is_err());
+        // What the gap fill does with a damaged filter.
+        store.truncate(1).unwrap();
+        assert_eq!(store.tip(), Some(0));
+        assert_eq!(store.read(0).unwrap(), filter(1));
+        store.append(1, &filter(2)).unwrap();
+        assert_eq!(store.read(1).unwrap(), filter(2));
+        drop(store);
+        let store = FilterStore::open(&d, 0, anchor()).unwrap();
+        assert_eq!((store.tip(), store.read(1).unwrap()), (Some(1), filter(2)));
         std::fs::remove_dir_all(&d).unwrap();
     }
 

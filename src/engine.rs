@@ -840,6 +840,43 @@ mod tests {
     }
 
     #[test]
+    fn a_wallet_reports_idle_time_only_while_scanned_or_filled() {
+        use bdk_wallet::bitcoin::bip32::{Xpriv, Xpub};
+        let secp = bdk_wallet::bitcoin::secp256k1::Secp256k1::new();
+        let xpub = Xpub::from_priv(&secp, &Xpriv::new_master(Network::Regtest, &[7; 32]).unwrap());
+        let link = Arc::new(ScanLink::default());
+        let engine = Engine::open(
+            &format!("wpkh({xpub}/0/*)"),
+            &format!("wpkh({xpub}/1/*)"),
+            Network::Regtest,
+            HashCheckpoint::from_genesis(Network::Regtest),
+            10,
+            None,
+            link.clone(),
+        )
+        .unwrap();
+        let old = now_unix() - 500;
+
+        // Scanned by the shared node: the node's idle time.
+        link.moved_at.store(old, Ordering::Relaxed);
+        assert!(engine.idle_secs().unwrap() >= 500);
+        // Synced: none.
+        engine.synced.store(true, Ordering::Relaxed);
+        assert_eq!(engine.idle_secs(), None);
+        // Waiting for its gap's turn, after the shared scan synced it: none.
+        engine.begin_gap(100);
+        assert_eq!(engine.idle_secs(), None);
+        // Waiting for its turn while the shared scan still runs: the node's idle time.
+        engine.synced.store(false, Ordering::Relaxed);
+        assert!(engine.idle_secs().unwrap() >= 500);
+        // Filling its gap: the gap's own idle time, not the node's.
+        engine.gap_progress(1);
+        assert!(engine.idle_secs().unwrap() < 500);
+        engine.gap.lock().unwrap().as_mut().unwrap().moved_at = old - 100;
+        assert!(engine.idle_secs().unwrap() >= 600);
+    }
+
+    #[test]
     fn rescan_only_when_requested_start_is_earlier() {
         assert!(needs_rescan(320_000, 180_000), "earlier birthday must rescan");
         assert!(!needs_rescan(180_000, 180_000), "same start is already covered");
