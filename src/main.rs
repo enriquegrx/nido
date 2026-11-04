@@ -17,6 +17,7 @@ mod prefetch;
 mod rpc;
 mod scanner;
 mod state;
+mod wallet_names;
 mod wallet_scan;
 
 use std::net::{IpAddr, SocketAddr};

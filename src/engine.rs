@@ -278,6 +278,16 @@ impl Engine {
         wallet_key(&self.external)
     }
 
+    /// The kind of script the wallet pays to, named as Sparrow names it.
+    pub fn script_type(&self) -> &'static str {
+        script_type(&self.external)
+    }
+
+    /// The wallet's first receive address, which the user can find in Sparrow too.
+    pub async fn first_address(&self) -> String {
+        self.wallet.lock().await.peek_address(KeychainKind::External, 0).address.to_string()
+    }
+
     pub fn start_height(&self) -> u32 {
         self.start_height
     }
@@ -671,6 +681,28 @@ fn tx_to_entries(
     }
 
     entries
+}
+
+/// The script type of a descriptor, by its outermost functions.
+fn script_type(descriptor: &str) -> &'static str {
+    let d = descriptor.trim_start();
+    if d.starts_with("wpkh(") {
+        "Native Segwit (P2WPKH)"
+    } else if d.starts_with("sh(wpkh(") {
+        "Nested Segwit (P2SH-P2WPKH)"
+    } else if d.starts_with("tr(") {
+        "Taproot (P2TR)"
+    } else if d.starts_with("pkh(") {
+        "Legacy (P2PKH)"
+    } else if d.starts_with("wsh(") {
+        "Native Segwit (P2WSH)"
+    } else if d.starts_with("sh(wsh(") {
+        "Nested Segwit (P2SH-P2WSH)"
+    } else if d.starts_with("sh(") {
+        "Legacy (P2SH)"
+    } else {
+        "Other"
+    }
 }
 
 /// The first 16 hex digits of the hash of an external descriptor.

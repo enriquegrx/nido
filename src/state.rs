@@ -48,6 +48,8 @@ pub struct AppState {
     pub scanner: Scanner,
     /// Filters kept on disk, with --filter-store.
     pub filter_store: Option<crate::filter_store::SharedStore>,
+    /// Names the user gave the wallets in Nido.
+    pub names: crate::wallet_names::WalletNames,
 }
 
 /// The network named by `--network`; anything unknown is regtest.
@@ -83,6 +85,7 @@ impl AppState {
             rpc_password: pass.to_string(),
             scanner: Scanner::new(network_kind, peer_book.clone(), socks5),
             filter_store: None,
+            names: crate::wallet_names::WalletNames::open(data_dir.as_deref()),
             peer_book,
             birthday,
             data_dir,

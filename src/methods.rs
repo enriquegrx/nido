@@ -281,7 +281,11 @@ pub async fn dispatch(
                     }
                     ScanState::Synced { tip } => json!({ "state": "synced", "tip": tip }),
                 };
-                v["wallet"] = json!(e.id());
+                let id = e.id();
+                v["name"] = json!(state.names.get(&id));
+                v["type"] = json!(e.script_type());
+                v["first_address"] = json!(e.first_address().await);
+                v["wallet"] = json!(id);
                 if let Some(idle) = e.idle_secs() {
                     v["idle_secs"] = json!(idle);
                 }
@@ -289,6 +293,16 @@ pub async fn dispatch(
                 out.push(v);
             }
             Ok(json!(out))
+        }
+        // Nido's own: give a wallet (by its id in getscanstatus) a name to tell it apart.
+        "setwalletname" => {
+            let id = param_str(params, 0);
+            if !engines(state).await.iter().any(|e| e.id() == id) {
+                return Err(RpcError::new(-18, "Unknown wallet: use an id from getscanstatus"));
+            }
+            let name = params.get(1).and_then(Value::as_str).unwrap_or("");
+            let kept = state.names.set(id, name).map_err(|e| RpcError::new(-8, &e.to_string()))?;
+            Ok(json!({ "wallet": id, "name": kept }))
         }
         // Nido's own: the filters kept on disk with --filter-store.
         "getfilterstoreinfo" => {
@@ -711,6 +725,42 @@ mod tests {
 
     const DESC_A: &str = "wpkh(tpubDDMzuftV5wjCfAa9hgkVbqMDeFNiaqF2XGEdMkSak6Cis2PtB6Dsuz9LmzcixXgm7bDaeazF1t6SVaLQb2aeNVr9ZzHe1yRt9e4SLojDu4G/0/*)";
     const DESC_B: &str = "wpkh(tpubDCkwqDKE5SnauJCXvZUUWYATRi6q2JFs3kTobbVdTFpEh2v5GaUWyf1uPAmHnDMG3jYQ3JCPgbwzAvqYj7BHaDChRVF4nq6wqk14P92LpPo/0/*)";
+
+    #[tokio::test]
+    async fn a_wallet_gets_a_name_shown_with_its_type_and_first_address() {
+        let s = state();
+        let engine = Engine::open(
+            DESC_A,
+            &DESC_A.replace("/0/*", "/1/*"),
+            Network::Regtest,
+            HashCheckpoint::from_genesis(Network::Regtest),
+            10,
+            None,
+            s.scanner.link(),
+        )
+        .unwrap();
+        let id = engine.id();
+        let first = engine.first_address().await;
+        s.engines.write().await.push(Arc::new(engine));
+
+        let status = dispatch(&s, None, "getscanstatus", &json!([])).await.unwrap();
+        assert_eq!(status[0]["name"], Value::Null);
+        assert_eq!(status[0]["type"], json!("Native Segwit (P2WPKH)"));
+        assert_eq!(status[0]["first_address"], json!(first));
+        assert!(first.starts_with("bcrt1q"), "{first}");
+
+        let set = dispatch(&s, None, "setwalletname", &json!([id, " Abandon about "])).await.unwrap();
+        assert_eq!(set, json!({"wallet": id, "name": "Abandon about"}));
+        let status = dispatch(&s, None, "getscanstatus", &json!([])).await.unwrap();
+        assert_eq!(status[0]["name"], json!("Abandon about"));
+
+        let unknown = dispatch(&s, None, "setwalletname", &json!(["0000", "x"])).await.unwrap_err();
+        assert_eq!(unknown.code, -18);
+        let long = dispatch(&s, None, "setwalletname", &json!([id, "n".repeat(65)])).await.unwrap_err();
+        assert_eq!(long.code, -8);
+        let cleared = dispatch(&s, None, "setwalletname", &json!([id, ""])).await.unwrap();
+        assert_eq!(cleared["name"], Value::Null);
+    }
 
     // Sparrow's "Scan for previous transactions?" re-imports the SAME descriptor with an
     // earlier birthday; listdescriptors must then report that one entry with the new date.

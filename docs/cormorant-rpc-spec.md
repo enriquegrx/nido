@@ -225,7 +225,8 @@ campos que faltan rompen**.
 
 | Método | Parámetros | Devuelve |
 |---|---|---|
-| `getscanstatus` | `[]` | una entrada por wallet: `wallet` (16 primeros dígitos hex del sha256 de su descriptor externo, el nombre de su estado guardado), `state`, `progress` (0-1), según el estado `from`, `to`, `height`, `tip`, e `idle_secs` (segundos desde el último avance, mientras escanea o rellena) |
+| `getscanstatus` | `[]` | una entrada por wallet: `wallet` (16 primeros dígitos hex del sha256 de su descriptor externo, el nombre de su estado guardado), `name` (el que le puso el usuario con `setwalletname`, o `null`), `type` (tipo de script con el nombre que usa Sparrow, p. ej. `Native Segwit (P2WPKH)`), `first_address` (su primera dirección de recepción, la misma que muestra Sparrow), `state`, `progress` (0-1), según el estado `from`, `to`, `height`, `tip`, e `idle_secs` (segundos desde el último avance, mientras escanea o rellena) |
+| `setwalletname` | `["<wallet>", "<nombre>"]` | pone a la wallet un nombre para reconocerla (Sparrow no manda los suyos: solo llegan descriptores). Se guarda en `<data-dir>/wallet-names.json`; sin `--data-dir`, solo en memoria. Hasta 64 caracteres, sin espacios al principio ni al final; un nombre vacío lo quita. Responde `{wallet, name}`. Error -18 si el id no es de una wallet cargada, -8 si el nombre es demasiado largo |
 | `getfilterstoreinfo` | `[]` | `enabled` (si Nido corre con `--filter-store`), `start` y `tip` (primera y última altura guardadas, `null` mientras está vacío) y `filter_bytes` |
 
 Estados de `getscanstatus`:
