@@ -1,5 +1,5 @@
 {
-  "commit": "60315dc",
+  "commit": "aa31140",
   "rule": "worse if metric > median + max(20%, 2*spread); better symmetric",
   "runs": 3,
   "scenarios": {
@@ -129,6 +129,147 @@
         "median": 3.44,
         "n": 3,
         "spread": 0.12
+      }
+    },
+    "sparrow-gap-limit": {
+      "commit": "aa31140",
+      "counts": {
+        "balance": 0.7,
+        "txs": 2
+      },
+      "rss_kb": {
+        "median": 19508,
+        "n": 3,
+        "spread": 396
+      },
+      "status": "pass",
+      "wall_s": {
+        "median": 35.97,
+        "n": 3,
+        "spread": 5.03
+      }
+    },
+    "sparrow-live": {
+      "commit": "aa31140",
+      "counts": {
+        "balance": 0.7,
+        "txs": 2
+      },
+      "rss_kb": {
+        "median": 20024,
+        "n": 3,
+        "spread": 224
+      },
+      "status": "pass",
+      "wall_s": {
+        "median": 21.65,
+        "n": 3,
+        "spread": 0.03
+      }
+    },
+    "sparrow-next-day": {
+      "commit": "aa31140",
+      "counts": {
+        "balance": 0.7,
+        "txs": 2
+      },
+      "rss_kb": {
+        "median": 19716,
+        "n": 3,
+        "spread": 768
+      },
+      "status": "pass",
+      "wall_s": {
+        "median": 22.24,
+        "n": 3,
+        "spread": 7.64
+      }
+    },
+    "sparrow-nido-restart": {
+      "commit": "aa31140",
+      "counts": {
+        "balance": 0.7,
+        "txs": 2
+      },
+      "rss_kb": {
+        "median": 19012,
+        "n": 3,
+        "spread": 464
+      },
+      "status": "pass",
+      "wall_s": {
+        "median": 27.5,
+        "n": 3,
+        "spread": 10.58
+      }
+    },
+    "sparrow-opreturn": {
+      "commit": "aa31140",
+      "counts": {
+        "balance": 0.0,
+        "txs": 4
+      },
+      "rss_kb": {
+        "median": 20324,
+        "n": 3,
+        "spread": 712
+      },
+      "status": "pass",
+      "wall_s": {
+        "median": 27.29,
+        "n": 3,
+        "spread": 5.35
+      }
+    },
+    "sparrow-spend": {
+      "commit": "aa31140",
+      "counts": {},
+      "rss_kb": {
+        "median": 20120,
+        "n": 3,
+        "spread": 616
+      },
+      "status": "pass",
+      "wall_s": {
+        "median": 22.1,
+        "n": 3,
+        "spread": 0.3
+      }
+    },
+    "sparrow-two-wallets": {
+      "commit": "aa31140",
+      "counts": {
+        "balance": 1.0,
+        "txs": 3
+      },
+      "rss_kb": {
+        "median": 21836,
+        "n": 3,
+        "spread": 1296
+      },
+      "status": "pass",
+      "wall_s": {
+        "median": 30.48,
+        "n": 3,
+        "spread": 5.34
+      }
+    },
+    "sparrow-types": {
+      "commit": "aa31140",
+      "counts": {
+        "balance": 1.86,
+        "txs": 8
+      },
+      "rss_kb": {
+        "median": 25508,
+        "n": 3,
+        "spread": 964
+      },
+      "status": "pass",
+      "wall_s": {
+        "median": 64.01,
+        "n": 3,
+        "spread": 9.65
       }
     },
     "store-gap": {

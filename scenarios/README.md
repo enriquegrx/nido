@@ -31,6 +31,34 @@ Por escenario mide:
 Escribe una línea JSON por escenario en `scenarios/results/<marca de tiempo>.jsonl` (los logs
 de cada script quedan en `scenarios/results/<marca de tiempo>/`) e imprime una tabla.
 
+## Escenarios con Sparrow
+
+Los escenarios `sparrow-*` manejan un Sparrow Server real en modo terminal dentro de una sesión
+de tmux, contra Nido en regtest, y comprueban lo que **muestra Sparrow**: el saldo y el número de
+txs de su vista Transactions deben coincidir con la wallet de bitcoind. Cada wallet de Sparrow es
+watch-only, creada con el descriptor público de una wallet de bitcoind, que es quien firma los
+gastos. El código está en `scenarios/sparrow/` (`harness.py` tiene el driver y `scenarios.py` los
+escenarios).
+
+| Escenario              | Qué comprueba                                                          |
+| ---------------------- | ---------------------------------------------------------------------- |
+| `sparrow-types`        | Wallets `pkh` (1…), `sh(wpkh)` (3…), `wpkh` (bc1q…) y `tr` (bc1p…) con historial previo |
+| `sparrow-live`         | Un pago minado con Sparrow abierto aparece con el saldo nuevo           |
+| `sparrow-spend`        | Gasto con cambio, y recibos gastados enteros en su mismo bloque (historial y en vivo) |
+| `sparrow-opreturn`     | Gastos con OP_RETURN, uno con cambio y un barrido que deja el saldo en 0 |
+| `sparrow-nido-restart` | Nido se reinicia con Sparrow abierto, sin bucle de `loadwallet`         |
+| `sparrow-next-day`     | Con todo cerrado entra un pago; al reabrir, aparece con 10 confirmaciones |
+| `sparrow-two-wallets`  | Una wallet añadida después, con fondos anteriores; las dos cuadran      |
+| `sparrow-gap-limit`    | Un pago en el índice 30 no se ve con gap 20; con gap 50 sí, sin escaneo nuevo |
+
+Necesitan `tmux` y Sparrow Server. La ruta se toma de `SPARROW_BIN` y, por defecto, es
+`~/.local/opt/sparrowserver-2.5.6/Sparrow/bin/Sparrow`. Si falta cualquiera de los dos, el
+ejecutor salta estos escenarios y lo avisa. Un escenario suelto se lanza con
+`python3 -I scenarios/sparrow/scenarios.py <nombre sin sparrow->`.
+
+Para ver Sparrow mientras corre un escenario: `tmux attach -t nido-sparrow`. El log de Sparrow
+siempre va a `~/.sparrow/sparrow.log`.
+
 ## Veredicto
 
 Cada métrica se compara con la mediana y la dispersión (máximo − mínimo) de la línea base:
@@ -48,6 +76,9 @@ conocido; `2` si falla la preparación (compilación, argumentos).
 
 Con una sola pasada en la línea base la dispersión es 0 y el margen es el 20 %. Para métricas
 más estables, genera la línea base con `--runs 3` o más.
+
+`--update-baseline --only …` reescribe solo los escenarios de esa pasada. Los demás mantienen su
+referencia, y cada uno guarda en `commit` el commit con el que se midió.
 
 ## Niveles
 

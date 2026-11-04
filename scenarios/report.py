@@ -187,6 +187,15 @@ def cmd_baseline(raw, out, baseline_path, known_fail, commit):
         for e in errors:
             print("baseline not written: " + e)
         return 1
+    # Scenarios left out of this run (--only) keep their previous baseline.
+    try:
+        with open(baseline_path, encoding="utf-8") as fh:
+            previous = json.load(fh).get("scenarios", {})
+    except FileNotFoundError:
+        previous = {}
+    for entry in scenarios.values():
+        entry["commit"] = commit
+    scenarios = {**previous, **scenarios}
     with open(baseline_path, "w", encoding="utf-8") as fh:
         json.dump({"commit": commit, "runs": max(r["run"] for r in rows),
                    "rule": "worse if metric > median + max(20%, 2*spread); better symmetric",

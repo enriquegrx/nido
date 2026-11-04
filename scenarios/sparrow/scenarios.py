@@ -1,0 +1,235 @@
+"""Sparrow scenarios (regtest): each one drives a real Sparrow Server against Nido and checks
+what Sparrow shows against bitcoind's own wallet.
+
+Usage: python3 -I scenarios/sparrow/scenarios.py <scenario>
+"""
+
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from harness import SCRIPT_TYPES, fail, log, run, wait_until  # noqa: E402
+
+
+def same_as_bitcoind(bitcoind, wallet):
+    """`until` predicate: Sparrow's view matches bitcoind's balance and tx count."""
+    want = {"balance": bitcoind.balance_sats(wallet), "txs": bitcoind.tx_count(wallet)}
+    return lambda view: view["balance"] == want["balance"] and view["txs"] == want["txs"]
+
+
+def types(bitcoind, nido, sparrow):
+    """SP1 for every script type: a wallet with history before Sparrow sees it."""
+    bitcoind.start()
+    payments = {"pkh": (0.5, 0.25), "sh-wpkh": (0.4, 0.15), "wpkh": (0.3, 0.05),
+                "tr": (0.2, 0.01)}
+    for kind, amounts in payments.items():
+        bitcoind.new_wallet(kind)
+        for btc in amounts:
+            address = bitcoind.address(kind, kind)
+            if not address.startswith(tuple(SCRIPT_TYPES[kind][0].split("/"))):
+                fail(f"{kind}: unexpected address {address}")
+            bitcoind.pay(address, btc)
+    bitcoind.mine(1)
+    nido.start()
+    sparrow.start()
+    total_txs = total_sats = 0
+    for kind in payments:
+        sparrow.create_watch_only(kind, bitcoind.descriptor(kind, kind))
+        view = sparrow.transactions(kind, until=same_as_bitcoind(bitcoind, kind))
+        log(f"  {kind}: Sparrow balance={view['balance']} sats txs={view['txs']}")
+        total_txs += view["txs"]
+        total_sats += view["balance"]
+        sparrow.to_main_menu()
+    return f"sparrow-types: txs={total_txs} balance={total_sats / 1e8:.8f}"
+
+
+def open_wallet_with_history(bitcoind, nido, sparrow, name="w", kind="wpkh", btc=0.5):
+    """A funded bitcoind wallet `name` and its watch-only twin open in Sparrow."""
+    bitcoind.start()
+    bitcoind.new_wallet(name)
+    bitcoind.pay(bitcoind.address(name, kind), btc)
+    nido.start()
+    sparrow.start()
+    sparrow.create_watch_only(name, bitcoind.descriptor(name, kind))
+    return sparrow.transactions(name, until=same_as_bitcoind(bitcoind, name))
+
+
+def live(bitcoind, nido, sparrow):
+    """SP2: a payment mined while Sparrow is open shows up with the new balance."""
+    open_wallet_with_history(bitcoind, nido, sparrow)
+    bitcoind.pay(bitcoind.address("w", "wpkh"), 0.2)
+    view = sparrow.transactions("w", until=same_as_bitcoind(bitcoind, "w"))
+    return f"sparrow-live: txs={view['txs']} balance={view['balance'] / 1e8:.8f}"
+
+
+def spend(bitcoind, nido, sparrow):
+    """SP3: a spend with change, and a receive spent whole (no change) in its same block, both
+    in the history Sparrow loads when the wallet is created, then one more of each live."""
+    bitcoind.start()
+    bitcoind.new_wallet("w")
+    bitcoind.pay(bitcoind.address("w", "wpkh"), 0.5)
+    bitcoind.cli("sendtoaddress", bitcoind.miner, "0.1", wallet="w")
+    bitcoind.mine(1)
+    tries = same_block_spend(bitcoind)
+    nido.start()
+    sparrow.start()
+    sparrow.create_watch_only("w", bitcoind.descriptor("w", "wpkh"))
+    sparrow.transactions("w", until=same_as_bitcoind(bitcoind, "w"))
+    tries += same_block_spend(bitcoind)
+    sparrow.transactions("w", until=same_as_bitcoind(bitcoind, "w"))
+    # The tx count depends on the tries, so the PASS line carries no compared counts.
+    return f"sparrow-spend: Sparrow matches bitcoind after {tries} same-block pairs"
+
+
+def same_block_spend(bitcoind):
+    """Receive 0.3 in `w` and spend that very output before any block, so both land in one
+    block. Without the in-block position (blockindex) Sparrow orders them by txid, and a
+    spend whose txid sorts first leaves a phantom balance: make pairs until one spend sorts
+    first by its displayed txid and one by its internal (reversed) bytes. Returns how many
+    pairs it took."""
+    first = set()
+    for tries in range(1, 25):
+        address = bitcoind.address("w", "wpkh")
+        received = bitcoind.pay(address, 0.3, mine=False)
+        tx = bitcoind.cli("getrawtransaction", received, "1")
+        vout = next(o["n"] for o in tx["vout"] if o["scriptPubKey"].get("address") == address)
+        wait_until(lambda: bitcoind.cli("listunspent", "0", wallet="w") and any(
+            u["txid"] == received for u in bitcoind.cli("listunspent", "0", wallet="w")),
+            10, "w to see its unconfirmed receive")
+        # All of it, without change: Sparrow only learns of this spend through its input.
+        spent = bitcoind.cli("-named", "send", f'outputs={{"{bitcoind.miner}": 0.3}}',
+                             f'options={{"inputs": [{{"txid": "{received}", "vout": {vout}}}],'
+                             ' "add_inputs": false, "include_unsafe": true,'
+                             ' "subtract_fee_from_outputs": [0]}', wallet="w")["txid"]
+        block = bitcoind.mine(1)[0]
+        if len(bitcoind.cli("getblock", block)["tx"]) != 3:
+            fail("the receive and its spend did not land in the same block")
+        if spent < received:
+            first.add("displayed")
+        if bytes.fromhex(spent)[::-1] < bytes.fromhex(received)[::-1]:
+            first.add("internal")
+        if len(first) == 2:
+            return tries
+    fail(f"no spend sorting before its receive in 24 tries (only by: {first})")
+
+
+def opreturn(bitcoind, nido, sparrow):
+    """SP8: spends with an OP_RETURN output, one with change and one that sweeps the
+    wallet, are listed and the balance stays right (zero after the sweep)."""
+    open_wallet_with_history(bitcoind, nido, sparrow)
+    bitcoind.pay(bitcoind.address("w", "wpkh"), 0.2)
+    bitcoind.cli("-named", "send",
+                 f'outputs=[{{"data": "6e69646f"}}, {{"{bitcoind.miner}": 0.01}}]', wallet="w")
+    bitcoind.mine(1)
+    sparrow.transactions("w", until=same_as_bitcoind(bitcoind, "w"))
+    utxos = bitcoind.cli("listunspent", wallet="w")
+    inputs = ", ".join(f'{{"txid": "{u["txid"]}", "vout": {u["vout"]}}}' for u in utxos)
+    total = sum(round(u["amount"] * 1e8) for u in utxos) / 1e8
+    bitcoind.cli("-named", "send",
+                 f'outputs=[{{"data": "6e69646f"}}, {{"{bitcoind.miner}": {total:.8f}}}]',
+                 f'options={{"inputs": [{inputs}], "add_inputs": false,'
+                 ' "subtract_fee_from_outputs": [1]}', wallet="w")
+    bitcoind.mine(1)
+    if bitcoind.balance_sats("w") != 0:
+        fail("the sweep left funds in w")
+    view = sparrow.transactions("w", until=same_as_bitcoind(bitcoind, "w"))
+    return f"sparrow-opreturn: txs={view['txs']} balance={view['balance'] / 1e8:.8f}"
+
+
+def nido_restart(bitcoind, nido, sparrow):
+    """SP4: Nido restarts while Sparrow stays open; Sparrow keeps working without a
+    loadwallet error loop and sees a payment made while Nido was down."""
+    open_wallet_with_history(bitcoind, nido, sparrow)
+    nido.stop()
+    bitcoind.pay(bitcoind.address("w", "wpkh"), 0.2)
+    mark = len(nido.log_text())
+    nido.start()
+    view = sparrow.transactions("w", until=same_as_bitcoind(bitcoind, "w"), timeout=120)
+    after = nido.log_text()[mark:]
+    errors = after.count("loadwallet -> error")
+    if errors > 2:
+        fail(f"Sparrow looped on loadwallet after the restart ({errors} errors)")
+    return f"sparrow-nido-restart: txs={view['txs']} balance={view['balance'] / 1e8:.8f}"
+
+
+def next_day(bitcoind, nido, sparrow):
+    """SP5: with Sparrow and Nido closed, blocks are mined and a payment arrives; on the
+    next start the wallet shows it with its confirmations."""
+    open_wallet_with_history(bitcoind, nido, sparrow)
+    sparrow.to_main_menu()
+    sparrow.stop()
+    nido.stop()
+    bitcoind.mine(5)
+    txid = bitcoind.pay(bitcoind.address("w", "wpkh"), 0.2)
+    bitcoind.mine(9)
+    nido.start()
+    sparrow.start()
+    sparrow.open_wallet("w")
+    view = sparrow.transactions("w", until=same_as_bitcoind(bitcoind, "w"), timeout=120)
+    # The confirmations Sparrow is given for the new payment.
+    confs = nido.rpc("gettransaction", [txid], wallet="cormorant")["result"]["confirmations"]
+    if confs != 10:
+        fail(f"Nido reports {confs} confirmations for the new payment, expected 10")
+    return f"sparrow-next-day: txs={view['txs']} balance={view['balance'] / 1e8:.8f}"
+
+
+def two_wallets(bitcoind, nido, sparrow):
+    """SP6: wallet A is synced; wallet B, funded before A's history, is added later. Both
+    end with their own balance, and A also gets a payment mined after B joins."""
+    bitcoind.start()
+    bitcoind.new_wallet("b")
+    bitcoind.pay(bitcoind.address("b", "tr"), 0.3)
+    bitcoind.mine(10)
+    bitcoind.new_wallet("a")
+    bitcoind.pay(bitcoind.address("a", "wpkh"), 0.5)
+    nido.start()
+    sparrow.start()
+    sparrow.create_watch_only("a", bitcoind.descriptor("a", "wpkh"))
+    sparrow.transactions("a", until=same_as_bitcoind(bitcoind, "a"))
+    sparrow.to_main_menu()
+    sparrow.create_watch_only("b", bitcoind.descriptor("b", "tr"))
+    bitcoind.pay(bitcoind.address("a", "wpkh"), 0.2)
+    b = sparrow.transactions("b", until=same_as_bitcoind(bitcoind, "b"), timeout=120)
+    sparrow.to_main_menu()
+    sparrow.open_wallet("a")
+    a = sparrow.transactions("a", until=same_as_bitcoind(bitcoind, "a"))
+    return (f"sparrow-two-wallets: txs={a['txs'] + b['txs']}"
+            f" balance={(a['balance'] + b['balance']) / 1e8:.8f}")
+
+
+def gap_limit(bitcoind, nido, sparrow):
+    """SP7: a payment to receive index 30 is beyond Sparrow's default gap limit (20), so
+    Sparrow does not show it; with the gap at 50 it does, without a new filter scan."""
+    bitcoind.start()
+    bitcoind.new_wallet("w")
+    bitcoind.pay(bitcoind.address("w", "wpkh"), 0.5)
+    desc = bitcoind.descriptor("w", "wpkh")
+    checksum = bitcoind.cli("getdescriptorinfo", desc)["checksum"]
+    far = bitcoind.cli("deriveaddresses", f"{desc}#{checksum}", "[30,30]")[0]
+    bitcoind.pay(far, 0.2)
+    nido.start()
+    sparrow.start()
+    sparrow.create_watch_only("w", desc)
+    sparrow.wait_for(rf"Connected at {bitcoind.height()}\b", 60, "Sparrow at the tip")
+    near = sparrow.transactions("w", until=lambda v: v["txs"] == 1 and v["balance"] == 50_000_000)
+    # After its first sync Sparrow imports again with the birth date it found, and Nido
+    # rescans from there as Core would. Let that finish before touching the gap limit.
+    nido.wait_settled()
+    mark = len(nido.log_text())
+    sparrow.set_gap_limit("w", 50)
+    view = sparrow.transactions("w", until=same_as_bitcoind(bitcoind, "w"))
+    # Nido already watches 1000 addresses per branch: a wider gap needs no new scan.
+    if "filtros desde la altura" in nido.log_text()[mark:]:
+        fail("raising the gap limit started a new filter scan")
+    return (f"sparrow-gap-limit: txs={view['txs']} balance={view['balance'] / 1e8:.8f}"
+            f" (gap 20: {near['txs']} txs)")
+
+
+SCENARIOS = {"types": types, "live": live, "spend": spend, "opreturn": opreturn,
+             "nido-restart": nido_restart, "next-day": next_day, "two-wallets": two_wallets,
+             "gap-limit": gap_limit}
+
+if __name__ == "__main__":
+    if len(sys.argv) != 2 or sys.argv[1] not in SCENARIOS:
+        sys.exit(f"usage: scenarios.py <{'|'.join(SCENARIOS)}>")
+    run(SCENARIOS[sys.argv[1]])

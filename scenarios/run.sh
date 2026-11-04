@@ -26,6 +26,12 @@ POLL_S=0.2
 
 # Regtest tier: scenario name -> existing script (wrapped unchanged).
 SCENARIOS=(engine persistence reconnect send-change multiwallet wallet-states late-wallet store-gap send-no-engine mempool)
+# Sparrow tier: a real Sparrow Server driven through tmux (scenarios/sparrow/). Skipped when
+# SPARROW_BIN (default below) is missing.
+SPARROW_SCENARIOS=(sparrow-types sparrow-live sparrow-spend sparrow-opreturn sparrow-nido-restart
+  sparrow-next-day sparrow-two-wallets sparrow-gap-limit)
+SPARROW_BIN="${SPARROW_BIN:-$HOME/.local/opt/sparrowserver-2.5.6/Sparrow/bin/Sparrow}"
+export SPARROW_BIN
 # Known failures: reported as "known-fail", flagged as "better" if they start passing.
 # mempool: an unconfirmed tx is not delivered by gossip yet.
 KNOWN_FAIL=(mempool)
@@ -44,10 +50,25 @@ while [ $# -gt 0 ]; do
   shift
 done
 [[ "$RUNS" =~ ^[1-9][0-9]*$ ]] || { echo "--runs needs a positive integer" >&2; exit 2; }
+if [ -x "$SPARROW_BIN" ] && command -v tmux >/dev/null; then
+  SCENARIOS+=("${SPARROW_SCENARIOS[@]}")
+else
+  echo "skipping the Sparrow scenarios: no tmux or no Sparrow Server at $SPARROW_BIN"
+fi
+# The command that runs scenario $1.
+scenario_cmd(){
+  case "$1" in
+    sparrow-*) echo "python3 -I scenarios/sparrow/scenarios.py ${1#sparrow-}" ;;
+    *) echo "bash scripts/test-$1-regtest.sh" ;;
+  esac
+}
 if [ -n "$ONLY" ]; then
   IFS=',' read -r -a SCENARIOS <<< "$ONLY"
   for s in "${SCENARIOS[@]}"; do
-    [ -f "scripts/test-$s-regtest.sh" ] || { echo "unknown scenario: $s" >&2; exit 2; }
+    case "$s" in
+      sparrow-*) [[ " ${SPARROW_SCENARIOS[*]} " == *" $s "* ]] ;;
+      *) [ -f "scripts/test-$s-regtest.sh" ] ;;
+    esac || { echo "unknown scenario: $s" >&2; exit 2; }
   done
 fi
 
@@ -104,7 +125,6 @@ KNOWN_CSV="$(IFS=,; echo "${KNOWN_FAIL[*]}")"
 
 for run in $(seq 1 "$RUNS"); do
   for name in "${SCENARIOS[@]}"; do
-    script="scripts/test-$name-regtest.sh"
     log="$RESULTS_DIR/$TS/$name.$run.log"
     rss_file="$RESULTS_DIR/$TS/$name.$run.rss"
     echo "### [$run/$RUNS] $name"
@@ -119,7 +139,8 @@ for run in $(seq 1 "$RUNS"); do
     start=$(date +%s.%N)
     # Own session (non-interactive bash: the child is not a group leader, so setsid
     # does not fork and $! is the session id) to find this scenario's neutrino.
-    setsid nice bash "$script" > "$log" 2>&1 &
+    # shellcheck disable=SC2046
+    setsid nice $(scenario_cmd "$name") > "$log" 2>&1 &
     sid=$!
     poll_rss "$sid" "$rss_file" &
     poller=$!
