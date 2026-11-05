@@ -67,7 +67,8 @@ struct Args {
     /// Keep the compact block filters and their headers on disk (in <data-dir>/filtros),
     /// from --filter-store-from up to the tip, so a wallet that joins later scans them
     /// there and only downloads its blocks. Needs --data-dir; mainnet takes about 13 GB
-    /// from genesis, 11 GB from segwit and 6 GB from taproot.
+    /// from genesis, 11 GB from segwit and 6 GB from taproot. It can also be switched on and
+    /// off from the interface (setfilterstore), and stays as left across restarts.
     #[arg(long, requires = "data_dir")]
     filter_store: bool,
     /// Height the filter store starts at (default: genesis).
@@ -113,25 +114,27 @@ async fn main() {
         state.socks5,
         state.data_dir.as_deref(),
     ));
-    if args.filter_store {
-        let dir = args.data_dir.clone().expect("--filter-store requires --data-dir").join("filtros");
-        let store = match filter_store::FilterStore::open_from(&dir, args.filter_store_from) {
-            Ok(store) => store,
-            Err(e) => {
-                tracing::warn!("almacén de filtros en {dir:?} ilegible: {e}; empiezo uno nuevo");
-                None
-            }
-        };
-        let store: filter_store::SharedStore = Arc::new(std::sync::Mutex::new(store));
-        state.scanner.set_filter_store(store.clone());
-        state.filter_store = Some(store.clone());
+    // With a data dir the filter store can be switched on, from the interface too; the
+    // scanner reads it whenever it covers a gap.
+    if let Some(data_dir) = args.data_dir.clone() {
         let config = scanner::NodeConfig::new(
             state.network_kind,
             state.peer_book.clone(),
             state.socks5,
             state.headers.clone(),
         );
-        tokio::spawn(filter_store::follow(config, store, dir, args.filter_store_from));
+        let control = filter_store::Control::new(&data_dir, config);
+        state.scanner.set_filter_store(control.store());
+        let from = match args.filter_store {
+            true => Some(args.filter_store_from),
+            false => filter_store::Control::saved_from(&data_dir),
+        };
+        if let Some(from) = from {
+            if let Err(e) = control.enable(from).await {
+                tracing::warn!("no se pudo encender el almacén de filtros: {e}");
+            }
+        }
+        state.filter_store = Some(control);
     }
     // Meanwhile, look for peers that serve compact filters, so the wallet engine never
     // runs out of them. Probes connect directly: never behind a proxy.

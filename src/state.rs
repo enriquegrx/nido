@@ -46,8 +46,8 @@ pub struct AppState {
     pub engines: Arc<RwLock<Vec<Arc<Engine>>>>,
     /// The one Kyoto node that scans the filters for every wallet.
     pub scanner: Scanner,
-    /// Filters kept on disk, with --filter-store.
-    pub filter_store: Option<crate::filter_store::SharedStore>,
+    /// Switches the filters kept on disk on and off; there is none without --data-dir.
+    pub filter_store: Option<Arc<crate::filter_store::Control>>,
     /// Names the user gave the wallets in Nido.
     pub names: crate::wallet_names::WalletNames,
 }

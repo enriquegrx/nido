@@ -102,7 +102,14 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 #ws1 .master { grid-column: 2; grid-row: 1 / 3; }
 #ws1 [data-win="list"] { grid-column: 1; grid-row: 1; }
 #ws1 [data-win="summary"] { grid-column: 1; grid-row: 2; }
-#ws2 { grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+#ws2 { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); }
+#ws2 [data-win="system"] { grid-column: 2; grid-row: 1 / 3; }
+.parts td { cursor: default; }
+.parts tr:hover td { background: transparent; }
+.partbar { width: 45%; }
+.partbar i { display: block; height: 8px; background: var(--accent); }
+.choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
+.choices .key { font-size: 12px; padding: 2px 8px; }
 #ws3 { grid-template-columns: minmax(0, 1fr); }
 
 .win {
@@ -197,7 +204,7 @@ ol li { margin: 0 0 6px; }
   .tray .opt { display: none; }
   .desk { position: static; padding: 40px 16px 16px; }
   .desk.on { display: grid; grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: none !important; }
-  #ws1 .win { grid-column: auto !important; grid-row: auto !important; }
+  #ws1 .win, #ws2 .win { grid-column: auto !important; grid-row: auto !important; }
   .big { font-size: 24px; }
 }
 </style>
@@ -207,7 +214,7 @@ ol li { margin: 0 0 6px; }
   <img src="/logo.png" alt="Nido">
   <div class="ws" id="ws">
     <button data-ws="1"><span class="n">1</span><span class="t">wallets</span></button>
-    <button data-ws="2"><span class="n">2</span><span class="t">nodo</span></button>
+    <button data-ws="2"><span class="n">2</span><span class="t">nido</span></button>
     <button data-ws="3"><span class="n">3</span><span class="t">conectar</span></button>
   </div>
   <div class="clock" id="clock"></div>
@@ -228,8 +235,7 @@ ol li { margin: 0 0 6px; }
 <main class="desk" id="ws2">
   <section class="win" data-win="chain"><div class="title"><span class="k">¹</span>cadena</div><div id="chain"></div></section>
   <section class="win" data-win="peers"><div class="title"><span class="k">²</span>peers</div><div id="peers"></div></section>
-  <section class="win" data-win="filters"><div class="title"><span class="k">³</span>filtros</div><div id="filters"></div></section>
-  <section class="win" data-win="system"><div class="title"><span class="k">⁴</span>nido</div><div id="system"></div></section>
+  <section class="win" data-win="system"><div class="title"><span class="k">³</span>nido</div><div id="system"></div></section>
 </main>
 
 <main class="desk" id="ws3">
@@ -596,31 +602,93 @@ function renderNode() {
   }
   $("peers").replaceChildren(peers);
 
-  const f = view.filters;
-  const filters = el("div");
-  if (f && f.enabled && f.tip != null) {
-    const kv = el("div", "kv");
-    kv.append(
-      el("span", "", "desde"), el("span", "", num(f.start)),
-      el("span", "", "hasta"), el("span", "", num(f.tip)),
-      el("span", "", "tamaño"), el("span", "", `${(f.filter_bytes / 1e9).toLocaleString("es-ES", { maximumFractionDigits: 2 })} GB`),
-    );
-    const pct = c && c.blocks > f.start ? (100 * (f.tip - f.start)) / (c.blocks - f.start) : 100;
-    filters.append(kv, meter(Math.min(100, pct), pct >= 100 ? "done" : ""));
-  } else {
-    filters.append(el("div", "empty", f && f.enabled ? "El almacén de filtros está empezando." : "Sin almacén de filtros (--filter-store)."));
-  }
-  $("filters").replaceChildren(filters);
+  renderNido();
+}
 
-  const sys = el("div", "kv");
-  sys.append(
-    el("span", "", "encendido"), el("span", "", duration(view.uptime)),
-    el("span", "", "disco"), el("span", "", view.disk?.data_dir ? bytes(view.disk.bytes) : "sin --data-dir"),
-    el("span", "", "datos"), el("code", "", view.disk?.data_dir || "—"),
-    el("span", "", "rpc"), el("code", "", location.origin),
-    el("span", "", "tema"), el("span", "", document.documentElement.dataset.theme),
-  );
-  $("system").replaceChildren(sys);
+// Heights the filter store can start at on mainnet, with what it takes to the tip.
+const STORE_FROM = {
+  mainnet: [[0, "génesis", "~13 GB"], [481824, "segwit", "~11 GB"], [709632, "taproot", "~6 GB"]],
+};
+STORE_FROM.main = STORE_FROM.mainnet;
+const PARTS = [["headers", "cabeceras"], ["filters", "filtros"], ["blocks", "bloques"], ["wallets", "info wallets"], ["other", "otros"]];
+
+function renderNido() {
+  const d = view.disk;
+  const box = el("div");
+  const kv = el("div", "kv");
+  kv.append(el("span", "", "encendido"), el("span", "", duration(view.uptime)));
+  if (d?.data_dir) {
+    const peak = d.peak ? `${bytes(d.peak.bytes)} · ${new Date(d.peak.at * 1000).toLocaleString("es-ES", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}` : "—";
+    kv.append(
+      el("span", "", "disco"), el("b", "", bytes(d.bytes)),
+      el("span", "", "máximo"), el("span", "", peak),
+      el("span", "", "datos"), el("code", "", d.data_dir),
+    );
+  } else {
+    kv.append(el("span", "", "disco"), el("span", "label", "sin --data-dir: Nido no guarda nada"));
+  }
+  kv.append(el("span", "", "rpc"), el("code", "", location.origin));
+  box.append(kv);
+
+  if (d?.parts) {
+    box.append(el("div", "hr"), el("div", "section", "## en qué se ocupa"));
+    const table = el("table", "list parts");
+    for (const [key, label] of PARTS) {
+      const n = d.parts[key] || 0;
+      const tr = el("tr");
+      const bar = el("td", "partbar");
+      const fill = el("i");
+      fill.style.width = `${d.bytes ? Math.max(n ? 1 : 0, (100 * n) / d.bytes) : 0}%`;
+      bar.append(fill);
+      tr.append(el("td", "label", label), el("td", "r", key === "blocks" ? "no se guardan" : bytes(n)), bar);
+      table.append(tr);
+    }
+    box.append(table);
+  }
+
+  box.append(el("div", "hr"), el("div", "section", "## filtros compactos"));
+  const f = view.filters;
+  if (!f?.available) {
+    box.append(el("div", "label", "Hace falta --data-dir para guardarlos."));
+  } else if (!f.enabled) {
+    box.append(el("p", "label",
+      "Guardar los filtros en disco hace que una wallet nueva se escanee aquí mismo: solo se bajan sus bloques, no los filtros otra vez."));
+    const row = el("div", "choices");
+    const options = STORE_FROM[view.chain?.chain] || [[0, "génesis", ""]];
+    for (const [from, label, size] of options) {
+      const b = el("button", "key", `guardar desde ${label}${size ? ` (${size})` : ""}`);
+      b.onclick = () => switchStore(true, from);
+      row.append(b);
+    }
+    box.append(row);
+  } else {
+    const c = view.chain;
+    const kv2 = el("div", "kv");
+    kv2.append(
+      el("span", "", "desde"), el("span", "", num(f.start ?? f.from)),
+      el("span", "", "hasta"), el("span", "", f.tip != null ? num(f.tip) : "empezando…"),
+      el("span", "", "ocupan"), el("span", "", bytes(f.filter_bytes || 0)),
+    );
+    const base = f.start ?? f.from;
+    const pct = f.tip != null && c && c.blocks > base ? Math.min(100, (100 * (f.tip - base)) / (c.blocks - base)) : 0;
+    const off = el("button", "key", "dejar de guardarlos y borrarlos");
+    off.onclick = () => {
+      if (confirm(`Se borrarán ${bytes(f.filter_bytes || 0)} de filtros. ¿Seguro?`)) switchStore(false);
+    };
+    box.append(kv2, meter(pct, pct >= 100 ? "done" : ""), el("div", "label", pct >= 100 ? "al día: siguen la punta de la cadena" : `${Math.floor(pct)} % descargado`), el("div", "choices", undefined));
+    box.lastChild.append(off);
+  }
+  $("system").replaceChildren(box);
+}
+
+async function switchStore(on, from) {
+  try {
+    view.filters = await rpc("setfilterstore", on ? [true, from] : [false]);
+    toast(on ? "Guardando los filtros compactos" : "Filtros borrados");
+  } catch (e) {
+    toast(e.message, true);
+  }
+  refresh();
 }
 
 function renderBar() {
@@ -696,7 +764,10 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 
 setTheme(THEMES.includes(store.get("nido.theme")) ? store.get("nido.theme") : THEMES[0]);
-setWorkspace([1, 2, 3].includes(view.ws) ? view.ws : 1);
+// #1, #2 or #3 in the URL opens that workspace, so each one can be bookmarked.
+const fromHash = () => Number(location.hash.slice(1));
+window.addEventListener("hashchange", () => { if ([1, 2, 3].includes(fromHash())) setWorkspace(fromHash()); });
+setWorkspace([1, 2, 3].includes(fromHash()) ? fromHash() : [1, 2, 3].includes(view.ws) ? view.ws : 1);
 tick();
 setInterval(tick, 15000);
 refresh();

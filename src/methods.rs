@@ -303,6 +303,66 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
     }
 }
 
+fn filter_store_info(state: &AppState) -> Value {
+    let Some(control) = &state.filter_store else {
+        return json!({ "enabled": false, "available": false });
+    };
+    let Some(from) = control.from() else {
+        return json!({ "enabled": false, "available": true });
+    };
+    let store = control.store();
+    let guard = store.lock().unwrap();
+    match guard.as_ref() {
+        Some(s) => json!({
+            "enabled": true, "available": true, "from": from,
+            "start": s.start(), "tip": s.tip(), "filter_bytes": s.filter_bytes(),
+        }),
+        None => json!({ "enabled": true, "available": true, "from": from, "start": null, "tip": null, "filter_bytes": 0 }),
+    }
+}
+
+/// File in the data dir with the most it ever took: bytes and UNIX seconds, one line.
+const DISK_PEAK_FILE: &str = "disco-max";
+
+/// What `dir` takes by kind, and the most it ever took, updated when exceeded. Nido keeps no
+/// blocks: it reads the ones a filter matched and drops them.
+fn disk_usage(dir: &std::path::Path) -> Value {
+    let (mut headers, mut filters, mut wallets, mut other) = (0, 0, 0, 0);
+    for entry in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        let size = match entry.file_type() {
+            Ok(t) if t.is_dir() => dir_size(&entry.path()),
+            Ok(t) if t.is_file() => entry.metadata().map_or(0, |m| m.len()),
+            _ => 0,
+        };
+        match name.as_str() {
+            "filtros" => filters += size,
+            n if n.starts_with("headers-") => headers += size,
+            n if n.ends_with(".json") => wallets += size,
+            _ => other += size,
+        }
+    }
+    let bytes = headers + filters + wallets + other;
+    let path = dir.join(DISK_PEAK_FILE);
+    let saved = std::fs::read_to_string(&path).ok().and_then(|text| {
+        let mut parts = text.split_whitespace().map(str::parse::<u64>);
+        Some((parts.next()?.ok()?, parts.next()?.ok()?))
+    });
+    let peak = match saved {
+        Some((peak, at)) if peak >= bytes => (peak, at),
+        _ => {
+            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let _ = std::fs::write(&path, format!("{bytes} {now}\n"));
+            (bytes, now)
+        }
+    };
+    json!({
+        "bytes": bytes,
+        "parts": { "headers": headers, "filters": filters, "blocks": 0, "wallets": wallets, "other": other },
+        "peak": { "bytes": peak.0, "at": peak.1 },
+    })
+}
+
 /// Bytes of every file under `dir`; what cannot be read counts as nothing.
 fn dir_size(dir: &std::path::Path) -> u64 {
     let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
@@ -458,26 +518,31 @@ pub async fn dispatch(
             "filter_peers": state.peer_book.filter_peers(),
         })),
         // Nido's own: what the data dir takes on disk (headers, wallets, peers, filters).
+        // Nido's own: what the data dir takes on disk, by kind, and the most it ever took.
         "getdiskusage" => {
             let Some(dir) = state.data_dir.clone() else {
                 return Ok(json!({ "data_dir": null, "bytes": 0 }));
             };
             let shown = dir.display().to_string();
-            let bytes = tokio::task::spawn_blocking(move || dir_size(&dir)).await.unwrap_or(0);
-            Ok(json!({ "data_dir": shown, "bytes": bytes }))
+            let usage = tokio::task::spawn_blocking(move || disk_usage(&dir)).await.unwrap_or(Value::Null);
+            let mut usage = if usage.is_null() { json!({ "bytes": 0 }) } else { usage };
+            usage["data_dir"] = json!(shown);
+            Ok(usage)
         }
-        // Nido's own: the filters kept on disk with --filter-store.
-        "getfilterstoreinfo" => {
-            let Some(store) = &state.filter_store else {
-                return Ok(json!({ "enabled": false }));
+        "getfilterstoreinfo" => Ok(filter_store_info(state)),
+        // Nido's own: keep the filters on disk from a height on (`true`, height), or stop and
+        // delete them (`false`).
+        "setfilterstore" => {
+            let Some(control) = &state.filter_store else {
+                return Err(RpcError::new(-8, "Nido runs without --data-dir: there is nowhere to keep the filters"));
             };
-            let guard = store.lock().unwrap();
-            Ok(match guard.as_ref() {
-                Some(s) => json!({
-                    "enabled": true, "start": s.start(), "tip": s.tip(), "filter_bytes": s.filter_bytes(),
-                }),
-                None => json!({ "enabled": true, "start": null, "tip": null, "filter_bytes": 0 }),
-            })
+            if params.get(0).and_then(Value::as_bool).unwrap_or(false) {
+                let from = params.get(1).and_then(Value::as_u64).unwrap_or(0) as u32;
+                control.enable(from).await.map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            } else {
+                control.disable().await;
+            }
+            Ok(filter_store_info(state))
         }
         "getwalletinfo" => {
             let w = require_wallet(state, wallet)?;
@@ -1093,13 +1158,45 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nido-disk-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(dir.join("filtros")).unwrap();
-        std::fs::write(dir.join("headers.dat"), [0u8; 300]).unwrap();
-        std::fs::write(dir.join("filtros").join("a.bin"), [0u8; 1200]).unwrap();
+        std::fs::write(dir.join("headers-bitcoin.dat"), [0u8; 300]).unwrap();
+        std::fs::write(dir.join("filtros").join("filters.dat"), [0u8; 1200]).unwrap();
+        std::fs::write(dir.join("5a30f0f5f8686ee0.json"), [0u8; 40]).unwrap();
+        std::fs::write(dir.join("wallet-names.json"), [0u8; 2]).unwrap();
+        std::fs::write(dir.join("peers-bitcoin.txt"), [0u8; 7]).unwrap();
+        let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        let usage = dispatch(&s, None, "getdiskusage", &json!([])).await.unwrap();
+        assert_eq!(usage["bytes"], json!(1549));
+        assert_eq!(usage["data_dir"], json!(dir.display().to_string()));
+        assert_eq!(usage["parts"], json!({"headers": 300, "filters": 1200, "blocks": 0, "wallets": 42, "other": 7}));
+        assert_eq!(usage["peak"]["bytes"], json!(1549));
+
+        // The peak is kept on disk and stays when the data dir shrinks.
+        std::fs::remove_file(dir.join("filtros").join("filters.dat")).unwrap();
         let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
         let usage = dispatch(&s, None, "getdiskusage", &json!([])).await.unwrap();
         let _ = std::fs::remove_dir_all(&dir);
-        assert_eq!(usage["bytes"], json!(1500));
-        assert_eq!(usage["data_dir"], json!(dir.display().to_string()));
+        assert_eq!(usage["parts"]["filters"], json!(0));
+        assert_eq!(usage["peak"]["bytes"], json!(1549));
+        assert!(usage["peak"]["at"].as_u64().unwrap() > 1_700_000_000);
+    }
+
+    #[tokio::test]
+    async fn the_filter_store_is_switched_on_and_off_over_rpc() {
+        let without = dispatch(&state(), None, "setfilterstore", &json!([true, 0])).await.unwrap_err();
+        assert_eq!(without.code, -8);
+
+        let dir = std::env::temp_dir().join(format!("nido-setstore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = state();
+        let config = crate::scanner::NodeConfig::new(Network::Regtest, s.peer_book.clone(), None, None);
+        s.filter_store = Some(crate::filter_store::Control::new(&dir, config));
+        let off = dispatch(&s, None, "getfilterstoreinfo", &json!([])).await.unwrap();
+        assert_eq!(off, json!({"enabled": false, "available": true}));
+        let on = dispatch(&s, None, "setfilterstore", &json!([true, 709_632])).await.unwrap();
+        assert_eq!((on["enabled"].clone(), on["from"].clone()), (json!(true), json!(709_632)));
+        let off = dispatch(&s, None, "setfilterstore", &json!([false])).await.unwrap();
+        assert_eq!(off, json!({"enabled": false, "available": true}));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]

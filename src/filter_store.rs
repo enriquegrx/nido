@@ -44,6 +44,98 @@ const RETRY_AFTER: Duration = Duration::from_secs(10);
 /// the wallets that read it.
 pub type SharedStore = Arc<Mutex<Option<FilterStore>>>;
 
+/// Name of the file, in the store's directory, that keeps the height it was switched on
+/// from; there is none while it is off.
+const SWITCH_FILE: &str = "desde";
+
+/// Switches the store on and off while Nido runs. The scanner always holds its `store`,
+/// empty while it is off, so turning it on needs no restart.
+pub struct Control {
+    dir: PathBuf,
+    config: NodeConfig,
+    store: SharedStore,
+    running: tokio::sync::Mutex<Option<Running>>,
+}
+
+struct Running {
+    from: u32,
+    stop: tokio::sync::watch::Sender<bool>,
+    task: tokio::task::JoinHandle<()>,
+}
+
+impl Control {
+    /// The control of the store in `<data_dir>/filtros`, off until `enable`.
+    pub fn new(data_dir: &Path, config: NodeConfig) -> Arc<Control> {
+        Arc::new(Control {
+            dir: data_dir.join("filtros"),
+            config,
+            store: Arc::new(Mutex::new(None)),
+            running: tokio::sync::Mutex::new(None),
+        })
+    }
+
+    /// The height the store in `<data_dir>/filtros` was switched on from, if it is on.
+    pub fn saved_from(data_dir: &Path) -> Option<u32> {
+        std::fs::read_to_string(data_dir.join("filtros").join(SWITCH_FILE)).ok()?.trim().parse().ok()
+    }
+
+    pub fn store(&self) -> SharedStore {
+        self.store.clone()
+    }
+
+    /// The height the store keeps filters from, while it is on.
+    pub fn from(&self) -> Option<u32> {
+        self.running.try_lock().ok().and_then(|r| r.as_ref().map(|r| r.from))
+    }
+
+    /// Keep the filters from `from` on: open what is stored, follow the chain from there, and
+    /// remember it for the next start. Switched on from another height, it starts again.
+    pub async fn enable(&self, from: u32) -> Result<()> {
+        let mut running = self.running.lock().await;
+        if running.as_ref().is_some_and(|r| r.from == from) {
+            return Ok(());
+        }
+        if let Some(r) = running.take() {
+            r.stop_and_wait().await;
+        }
+        std::fs::create_dir_all(&self.dir)?;
+        std::fs::write(self.dir.join(SWITCH_FILE), from.to_string())?;
+        let store = match FilterStore::open_from(&self.dir, from) {
+            Ok(store) => store,
+            Err(e) => {
+                tracing::warn!("almacén de filtros en {:?} ilegible: {e}; empiezo uno nuevo", self.dir);
+                FilterStore::remove(&self.dir);
+                None
+            }
+        };
+        *self.store.lock().unwrap() = store;
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(follow(self.config.clone(), self.store.clone(), self.dir.clone(), from, stopped));
+        *running = Some(Running { from, stop, task });
+        tracing::info!("almacén de filtros encendido desde la altura {from}");
+        Ok(())
+    }
+
+    /// Stop keeping filters and delete the ones stored.
+    pub async fn disable(&self) {
+        let mut running = self.running.lock().await;
+        if let Some(r) = running.take() {
+            r.stop_and_wait().await;
+        }
+        *self.store.lock().unwrap() = None;
+        FilterStore::remove(&self.dir);
+        let _ = std::fs::remove_file(self.dir.join(SWITCH_FILE));
+        tracing::info!("almacén de filtros apagado y borrado");
+    }
+}
+
+impl Running {
+    async fn stop_and_wait(self) {
+        let _ = self.stop.send(true);
+        let _ = self.task.await;
+    }
+}
+
 pub struct FilterStore {
     dir: PathBuf,
     /// Height of the first filter.
@@ -283,22 +375,38 @@ impl FilterStore {
 
 /// Fill the store with a node of its own, from `from` (or where the store got to) up to the
 /// tip, then keep following the tip. Its filter headers are checked against the node's,
-/// which it checked against several peers: where the node starts, and at every tip.
-pub async fn follow(config: NodeConfig, store: SharedStore, dir: PathBuf, from: u32) {
+/// which it checked against several peers: where the node starts, and at every tip. Ends,
+/// with its node stopped, once `stop` turns true.
+async fn follow(
+    config: NodeConfig,
+    store: SharedStore,
+    dir: PathBuf,
+    from: u32,
+    mut stop: tokio::sync::watch::Receiver<bool>,
+) {
     // Kyoto delivers no filter for genesis: the first one is at height 1.
     let from = from.max(1);
-    loop {
+    while !*stop.borrow() {
         let next = store.lock().unwrap().as_ref().map_or(from, |s| s.next_height());
-        if let Err(e) = follow_once(&config, &store, &dir, next).await {
+        if let Err(e) = follow_once(&config, &store, &dir, next, &mut stop).await {
             tracing::warn!("almacén de filtros: {e}; vuelvo a arrancar su nodo en {} s", RETRY_AFTER.as_secs());
         }
-        tokio::time::sleep(RETRY_AFTER).await;
+        tokio::select! {
+            _ = tokio::time::sleep(RETRY_AFTER) => {}
+            _ = stop.changed() => {}
+        }
     }
 }
 
-/// Run one node that delivers the filters from `next` on, until it stops or disagrees with
-/// the store.
-async fn follow_once(config: &NodeConfig, store: &SharedStore, dir: &Path, next: u32) -> Result<()> {
+/// Run one node that delivers the filters from `next` on, until it stops, disagrees with
+/// the store, or `stop` turns true.
+async fn follow_once(
+    config: &NodeConfig,
+    store: &SharedStore,
+    dir: &Path,
+    next: u32,
+    stop: &mut tokio::sync::watch::Receiver<bool>,
+) -> Result<()> {
     let headers = config.headers.as_ref().ok_or_else(|| anyhow!("sin cadena de cabeceras"))?;
     // The node holds the filter header of every height above the one it starts at: start
     // it two below `next`, so it holds the one under `next` that the store continues. Below
@@ -313,7 +421,10 @@ async fn follow_once(config: &NodeConfig, store: &SharedStore, dir: &Path, next:
     config.drain_info(started.info);
     tracing::info!("almacén de filtros: nodo desde la altura {next}");
     // Whatever ends the run, its node stops with it.
-    let result = fill(store, dir, next, anchor, &started.requester, started.events).await;
+    let result = tokio::select! {
+        result = fill(store, dir, next, anchor, &started.requester, started.events) => result,
+        _ = stop.changed() => Ok(()),
+    };
     let _ = requester.shutdown();
     result
 }
@@ -346,7 +457,7 @@ async fn fill(
                 }
                 let height = filter.height();
                 let mut guard = store.lock().unwrap();
-                let s = guard.as_mut().expect("opened above");
+                let Some(s) = guard.as_mut() else { break Err(anyhow!("el almacén se cerró")) };
                 if height < s.next_height() {
                     continue;
                 }
@@ -445,6 +556,33 @@ mod tests {
 
     fn anchor() -> FilterHeader {
         FilterHeader::from_byte_array([7; 32])
+    }
+
+    fn control(data_dir: &Path) -> Arc<Control> {
+        let book = Arc::new(crate::peer_book::PeerBook::open(None, vec![]));
+        // Without a header chain the follower cannot start a node: it only retries.
+        let config = NodeConfig::new(Network::Regtest, book, None, None);
+        Control::new(data_dir, config)
+    }
+
+    #[tokio::test]
+    async fn the_store_is_switched_on_and_off_and_remembered() {
+        let d = dir("control");
+        let c = control(&d);
+        assert_eq!(c.from(), None);
+        c.enable(481_824).await.unwrap();
+        assert_eq!(c.from(), Some(481_824));
+        // A later Nido finds it switched on, from the same height.
+        assert_eq!(Control::saved_from(&d), Some(481_824));
+
+        // Some filters were stored; switching off stops the follower and deletes them.
+        *c.store().lock().unwrap() = Some(FilterStore::open(&d.join("filtros"), 481_824, anchor()).unwrap());
+        c.disable().await;
+        assert_eq!(c.from(), None);
+        assert!(c.store().lock().unwrap().is_none());
+        assert_eq!(Control::saved_from(&d), None);
+        assert!(!d.join("filtros").join("filters.dat").exists());
+        let _ = std::fs::remove_dir_all(&d);
     }
 
     #[test]
