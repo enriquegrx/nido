@@ -22,7 +22,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build the package
         id: build
-        run: echo "deb=$(packaging/deb/build.sh | tail -1)" >> "$GITHUB_OUTPUT"
+        run: |
+          out=$(packaging/deb/build.sh)
+          echo "deb=$(echo "$out" | tail -1)" >> "$GITHUB_OUTPUT"
       - name: Show it
         run: |
           dpkg-deb --info "${{ steps.build.outputs.deb }}"
