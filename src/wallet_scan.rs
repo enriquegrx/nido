@@ -75,13 +75,15 @@ impl WalletScan {
 
     /// Add the wallet's transactions in a block. Apply blocks in ascending height, so a receive
     /// is known before the spend of it.
-    pub fn apply_block(&mut self, block: &IndexedBlock) {
+    /// Returns whether the block held a transaction of the wallet; if not, its filter
+    /// matched by chance (a false positive).
+    pub fn apply_block(&mut self, block: &IndexedBlock) -> bool {
         let height = block.height;
         let block = &block.block;
         // The update must hold every block a transaction is anchored to, also when the node
         // reported no header as connected (a node started from a snapshot of headers).
         self.insert_blocks(&[BlockId { height, hash: block.block_hash() }]);
-        let _ = self.graph.apply_block_relevant(block, height);
+        !self.graph.apply_block_relevant(block, height).tx_graph.txs.is_empty()
     }
 
     /// Record the tip and recent headers of a finished sync.
@@ -167,6 +169,40 @@ mod tests {
         let last = w.peek_address(KeychainKind::External, 99).script_pubkey();
         assert!(scan.scripts().contains(&last));
         assert!(scan.graph.index.index_of_spk(last).is_some());
+    }
+
+    fn block_paying(script: ScriptBuf) -> IndexedBlock {
+        use bdk_wallet::bitcoin::{
+            absolute, block, transaction, Amount, Block, BlockHash, CompactTarget, OutPoint, Transaction,
+            TxIn, TxMerkleNode, TxOut,
+        };
+        use bdk_wallet::bitcoin::hashes::Hash;
+        let tx = Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![TxIn { previous_output: OutPoint::null(), ..Default::default() }],
+            output: vec![TxOut { value: Amount::from_sat(5_000), script_pubkey: script }],
+        };
+        let header = block::Header {
+            version: block::Version::TWO,
+            prev_blockhash: BlockHash::all_zeros(),
+            merkle_root: TxMerkleNode::all_zeros(),
+            time: 0,
+            bits: CompactTarget::from_consensus(0x207fffff),
+            nonce: 0,
+        };
+        IndexedBlock { height: 1, block: Block { header, txdata: vec![tx] } }
+    }
+
+    #[test]
+    fn applying_a_block_says_whether_it_held_a_transaction_of_the_wallet() {
+        let w = wallet(25);
+        let mut scan = WalletScan::from_last_checkpoint(&w);
+        let mine = w.peek_address(KeychainKind::External, 3).script_pubkey();
+        assert!(scan.apply_block(&block_paying(mine)), "a payment to the wallet");
+        let mut scan = WalletScan::from_last_checkpoint(&w);
+        let theirs = ScriptBuf::new_op_return([7u8; 20]);
+        assert!(!scan.apply_block(&block_paying(theirs)), "a false positive of the filter");
     }
 
     #[test]

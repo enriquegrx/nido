@@ -416,6 +416,9 @@ pub async fn dispatch(
                 v["balance_sat"] = json!(e.balance_sat().await);
                 let txids: std::collections::HashSet<_> = e.transactions().await.into_iter().map(|t| t.txid).collect();
                 v["txs"] = json!(txids.len());
+                let (fetched, with_txs) = e.block_counts();
+                v["blocks_fetched"] = json!(fetched);
+                v["blocks_with_txs"] = json!(with_txs);
                 v["wallet"] = json!(id);
                 if let Some(idle) = e.idle_secs() {
                     v["idle_secs"] = json!(idle);
@@ -1044,6 +1047,8 @@ mod tests {
         assert!(first.starts_with("bcrt1q"), "{first}");
         assert_eq!(status[0]["balance_sat"], json!(0));
         assert_eq!(status[0]["txs"], json!(0));
+        assert_eq!(status[0]["blocks_fetched"], json!(0));
+        assert_eq!(status[0]["blocks_with_txs"], json!(0));
 
         let set = dispatch(&s, None, "setwalletname", &json!([id, " Abandon about "])).await.unwrap();
         assert_eq!(set, json!({"wallet": id, "name": "Abandon about"}));

@@ -517,7 +517,7 @@ impl Task {
             };
             self.link.moved();
             for slot in self.slots.iter_mut().filter(|s| ids.contains(&s.id)) {
-                slot.scan.apply_block(&block);
+                slot.engine.count_block(slot.scan.apply_block(&block));
                 if let Some(replay) = &mut slot.replay {
                     replay.push(hash);
                 }
@@ -714,7 +714,7 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSe
         while let Some((hash, pending)) = blocks.pop(|hash| requester.request_block(hash).ok()) {
             match fetch(&requester, hash, pending).await {
                 Fetched::Block(block) => {
-                    scan.apply_block(&block);
+                    engine.count_block(scan.apply_block(&block));
                     engine.gap_progress(gap.from);
                 }
                 Fetched::Reorganized => {}
@@ -787,7 +787,7 @@ async fn fill_gap_from_store(config: &NodeConfig, engine: &Arc<Engine>, gap: Gap
         let Some((hash, pending)) = blocks.pop(|hash| requester.request_block(hash).ok()) else { break };
         match fetch(&requester, hash, pending).await {
             Fetched::Block(block) => {
-                scan.apply_block(&block);
+                engine.count_block(scan.apply_block(&block));
                 engine.gap_progress(gap.from);
             }
             Fetched::Reorganized => {}

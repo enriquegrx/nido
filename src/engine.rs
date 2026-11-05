@@ -123,6 +123,10 @@ pub struct Engine {
     gossip_spks: Vec<ScriptBuf>,
     /// The stretch below the shared scan this wallet still has to fill, if it joined late.
     gap: std::sync::Mutex<Option<Gap>>,
+    /// Blocks downloaded for this wallet since Nido started, and how many of them held a
+    /// transaction of it; the rest were false positives of the filters.
+    blocks_fetched: AtomicU64,
+    blocks_with_txs: AtomicU64,
 }
 
 /// History a wallet that joined the shared scan late still lacks: from its start up to
@@ -265,6 +269,8 @@ impl Engine {
             stopped: AtomicBool::new(false),
             gossip_spks,
             gap: std::sync::Mutex::new(None),
+            blocks_fetched: AtomicU64::new(0),
+            blocks_with_txs: AtomicU64::new(0),
         })
     }
 
@@ -479,6 +485,19 @@ impl Engine {
 
     pub fn elapsed_secs(&self) -> u64 {
         self.started.elapsed().as_secs()
+    }
+
+    /// Count a block downloaded for this wallet: `with_txs` if it held a transaction of it.
+    pub fn count_block(&self, with_txs: bool) {
+        self.blocks_fetched.fetch_add(1, Ordering::Relaxed);
+        if with_txs {
+            self.blocks_with_txs.fetch_add(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Blocks downloaded for this wallet since Nido started, and how many held its transactions.
+    pub fn block_counts(&self) -> (u64, u64) {
+        (self.blocks_fetched.load(Ordering::Relaxed), self.blocks_with_txs.load(Ordering::Relaxed))
     }
 
     pub async fn tip(&self) -> (u32, BlockHash) {

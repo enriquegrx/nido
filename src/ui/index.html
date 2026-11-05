@@ -464,6 +464,12 @@ function renderDetail() {
   const line = el("div");
   line.append(el("span", d.cls || "", d.what));
   scan.append(el("div", "section", "## escaneo"), line, meter(d.pct, d.kind), el("div", "label", d.when));
+  if (w.blocks_fetched) {
+    const falsos = w.blocks_fetched - w.blocks_with_txs;
+    const pct = ((100 * falsos) / w.blocks_fetched).toLocaleString("es-ES", { maximumFractionDigits: 1 });
+    scan.append(el("div", "label",
+      `${num(w.blocks_fetched)} bloques bajados desde que arrancó Nido · ${num(w.blocks_with_txs)} con txs tuyas · ${pct} % falsos positivos`));
+  }
 
   const info = el("div", "kv");
   const addr = el("span");
