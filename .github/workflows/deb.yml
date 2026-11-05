@@ -1,0 +1,41 @@
+name: deb
+
+# Build the nido .deb for amd64. Ubuntu 22.04 has an old glibc (2.35), so the package
+# also runs on Debian 12 and newer Ubuntu releases.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    # Also when the packaging changes on a branch: workflow_dispatch only runs from main.
+    branches: ["**"]
+    paths: ["packaging/**", ".github/workflows/deb.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  deb-amd64:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the package
+        id: build
+        run: echo "deb=$(packaging/deb/build.sh | tail -1)" >> "$GITHUB_OUTPUT"
+      - name: Show it
+        run: |
+          dpkg-deb --info "${{ steps.build.outputs.deb }}"
+          dpkg-deb --contents "${{ steps.build.outputs.deb }}"
+      - name: Install, start and remove it
+        run: |
+          sudo apt-get install -y "./${{ steps.build.outputs.deb }}"
+          nido --version
+          sudo systemctl is-active nido
+          sudo sh -c '. /etc/nido/secret && curl -fsS --retry 15 --retry-connrefused --retry-delay 1 -o /dev/null -u "nido:$NIDO_RPC_PASSWORD" http://127.0.0.1:8332/'
+          sudo apt-get purge -y nido
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nido-deb-amd64
+          path: dist/*.deb
+          if-no-files-found: error

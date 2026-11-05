@@ -28,12 +28,14 @@ for script in postinst prerm postrm; do
     install -m 0755 "$HERE/$script" "$PKG/DEBIAN/$script"
 done
 echo /etc/default/nido > "$PKG/DEBIAN/conffiles"
+# The newest glibc symbol the binary uses is the oldest glibc it runs on.
+GLIBC=$(objdump -T "$PKG/usr/bin/nido" | grep -oE 'GLIBC_[0-9]+(\.[0-9]+)+' | sed 's/GLIBC_//' | sort -V | tail -1)
 cat > "$PKG/DEBIAN/control" <<EOF
 Package: nido
 Version: $DEB_VERSION
 Architecture: $ARCH
 Maintainer: Nido <noreply@semillabitcoin.com>
-Depends: libc6, adduser, systemd
+Depends: libc6 (>= $GLIBC), adduser, systemd
 Section: net
 Priority: optional
 Installed-Size: $(du -sk "$PKG" | cut -f1)
