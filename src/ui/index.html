@@ -279,6 +279,12 @@ const el = (tag, cls, text) => {
   if (text !== undefined) e.textContent = text;
   return e;
 };
+const bytes = (n) => {
+  const units = ["B", "KB", "MB", "GB", "TB"];
+  let i = 0;
+  while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
+  return `${n.toLocaleString("es-ES", { maximumFractionDigits: i ? 1 : 0 })} ${units[i]}`;
+};
 const btc = (sat) => (sat / 1e8).toLocaleString("es-ES", { minimumFractionDigits: 8, maximumFractionDigits: 8 });
 
 // Per-viewer conveniences only; the page works the same without storage.
@@ -550,6 +556,7 @@ function renderSummary() {
     el("span", "", "wallets"), el("span", "", num(view.wallets.length)),
     el("span", "", "bloque"), el("span", "", view.chain ? num(view.chain.blocks) : "—"),
     el("span", "", "peers"), el("span", "", view.peers ? num(view.peers.connected) : "—"),
+    el("span", "", "disco"), el("span", "", view.disk?.data_dir ? bytes(view.disk.bytes) : "—"),
   );
   const hints = el("div", "hints", "? atajos · t tema · j/k elegir");
   $("summary").replaceChildren(head, el("p", "", o.text), kv, hints);
@@ -608,6 +615,8 @@ function renderNode() {
   const sys = el("div", "kv");
   sys.append(
     el("span", "", "encendido"), el("span", "", duration(view.uptime)),
+    el("span", "", "disco"), el("span", "", view.disk?.data_dir ? bytes(view.disk.bytes) : "sin --data-dir"),
+    el("span", "", "datos"), el("code", "", view.disk?.data_dir || "—"),
     el("span", "", "rpc"), el("code", "", location.origin),
     el("span", "", "tema"), el("span", "", document.documentElement.dataset.theme),
   );
@@ -631,10 +640,11 @@ function tick() {
 async function refresh() {
   clearTimeout(refresh.timer);
   try {
-    const [chain, wallets, uptime, peers, filters] = await Promise.all([
+    const [chain, wallets, uptime, peers, filters, disk] = await Promise.all([
       rpc("getblockchaininfo"), rpc("getscanstatus"), rpc("uptime"), rpc("getpeerstatus"), rpc("getfilterstoreinfo"),
+      rpc("getdiskusage"),
     ]);
-    Object.assign(view, { chain, wallets, uptime, peers, filters });
+    Object.assign(view, { chain, wallets, uptime, peers, filters, disk });
     refresh.failed = false;
   } catch (e) {
     view.chain = null;

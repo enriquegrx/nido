@@ -303,6 +303,19 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
     }
 }
 
+/// Bytes of every file under `dir`; what cannot be read counts as nothing.
+fn dir_size(dir: &std::path::Path) -> u64 {
+    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    entries
+        .flatten()
+        .map(|entry| match entry.file_type() {
+            Ok(t) if t.is_dir() => dir_size(&entry.path()),
+            Ok(t) if t.is_file() => entry.metadata().map_or(0, |m| m.len()),
+            _ => 0,
+        })
+        .sum()
+}
+
 /// Address lookahead of each keychain while scanning.
 const SCAN_RANGE: u32 = 1000;
 
@@ -444,6 +457,15 @@ pub async fn dispatch(
             "known": state.peer_book.known(),
             "filter_peers": state.peer_book.filter_peers(),
         })),
+        // Nido's own: what the data dir takes on disk (headers, wallets, peers, filters).
+        "getdiskusage" => {
+            let Some(dir) = state.data_dir.clone() else {
+                return Ok(json!({ "data_dir": null, "bytes": 0 }));
+            };
+            let shown = dir.display().to_string();
+            let bytes = tokio::task::spawn_blocking(move || dir_size(&dir)).await.unwrap_or(0);
+            Ok(json!({ "data_dir": shown, "bytes": bytes }))
+        }
         // Nido's own: the filters kept on disk with --filter-store.
         "getfilterstoreinfo" => {
             let Some(store) = &state.filter_store else {
@@ -1061,6 +1083,23 @@ mod tests {
         assert_eq!(long.code, -8);
         let cleared = dispatch(&s, None, "setwalletname", &json!([id, ""])).await.unwrap();
         assert_eq!(cleared["name"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn disk_usage_adds_up_every_file_in_the_data_dir() {
+        let none = dispatch(&state(), None, "getdiskusage", &json!([])).await.unwrap();
+        assert_eq!(none, json!({"data_dir": null, "bytes": 0}));
+
+        let dir = std::env::temp_dir().join(format!("nido-disk-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("filtros")).unwrap();
+        std::fs::write(dir.join("headers.dat"), [0u8; 300]).unwrap();
+        std::fs::write(dir.join("filtros").join("a.bin"), [0u8; 1200]).unwrap();
+        let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        let usage = dispatch(&s, None, "getdiskusage", &json!([])).await.unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(usage["bytes"], json!(1500));
+        assert_eq!(usage["data_dir"], json!(dir.display().to_string()));
     }
 
     #[tokio::test]
