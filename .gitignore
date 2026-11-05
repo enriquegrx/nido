@@ -26,3 +26,6 @@ neutrino-data/
 
 # Resultados del ejecutor de escenarios (scenarios/run.sh)
 scenarios/results/
+
+# Paquetes generados (packaging/deb/build.sh)
+/dist/

@@ -1,0 +1,20 @@
+# Settings for the nido service. After a change: sudo systemctl restart nido
+#
+# The password is in /etc/nido/secret, generated when the package was installed.
+# Sparrow connects with NIDO_RPC_USER and that password, at
+# http://NIDO_LISTEN_HOST:NIDO_LISTEN_PORT.
+
+# mainnet | signet | testnet | regtest
+NIDO_NETWORK=mainnet
+
+# 127.0.0.1 serves only this computer. To reach Nido from another one (for example over
+# a tailnet), put the address of that interface here.
+NIDO_LISTEN_HOST=127.0.0.1
+
+# Bitcoin Core uses 8332 on mainnet, 38332 on signet, 48332 on testnet4, 18443 on regtest.
+NIDO_LISTEN_PORT=8332
+
+NIDO_RPC_USER=nido
+
+# More options, for example: --socks5 127.0.0.1:9050 (Tor) or --filter-store
+NIDO_EXTRA_ARGS=

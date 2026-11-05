@@ -1,0 +1,31 @@
+#!/bin/sh
+set -e
+
+if [ "$1" = "configure" ]; then
+    if ! getent passwd nido >/dev/null; then
+        adduser --system --group --home /var/lib/nido --no-create-home --quiet nido
+    fi
+
+    # A password of its own for each install, readable by nido only; kept on upgrades.
+    mkdir -p /etc/nido
+    if [ ! -s /etc/nido/secret ]; then
+        umask 077
+        printf 'NIDO_RPC_PASSWORD=%s\n' "$(head -c 24 /dev/urandom | base64 | tr -d '/+=')" > /etc/nido/secret
+    fi
+    chown root:nido /etc/nido /etc/nido/secret
+    chmod 0750 /etc/nido
+    chmod 0640 /etc/nido/secret
+
+    if [ -d /run/systemd/system ]; then
+        systemctl daemon-reload
+        systemctl enable nido.service >/dev/null 2>&1 || true
+        systemctl restart nido.service || true
+    fi
+
+    . /etc/default/nido
+    echo "Nido is running: http://${NIDO_LISTEN_HOST}:${NIDO_LISTEN_PORT}/"
+    echo "User: ${NIDO_RPC_USER}. Password: sudo cat /etc/nido/secret"
+    echo "Settings: /etc/default/nido"
+fi
+
+exit 0

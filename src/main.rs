@@ -34,7 +34,7 @@ use clap::Parser;
 use state::AppState;
 
 #[derive(Parser, Debug)]
-#[command(name = "neutrino", about = "Bitcoin Core RPC emulator for Sparrow (CBF bridge skeleton)")]
+#[command(name = "nido", version, about = "Nido: the Bitcoin Core RPC for Sparrow over compact block filters (BIP157/158)")]
 struct Args {
     #[arg(long, default_value = "127.0.0.1")]
     listen_host: String,
@@ -42,7 +42,8 @@ struct Args {
     listen_port: u16,
     #[arg(long, default_value = "neutrino")]
     rpc_user: String,
-    #[arg(long, default_value = "neutrino")]
+    /// Also read from NIDO_RPC_PASSWORD, which keeps it out of the process list.
+    #[arg(long, env = "NIDO_RPC_PASSWORD", hide_env_values = true, default_value = "neutrino")]
     rpc_password: String,
     /// Bitcoin network reported to the client (mainnet | regtest | signet | testnet)
     #[arg(long, default_value = "regtest")]
