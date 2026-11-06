@@ -5,6 +5,7 @@
 //! connect, create its watch-only wallet and import descriptors. The real engine
 //! (Kyoto + BDK) and the mempool listener come in later layers.
 
+mod browser;
 mod cbf_probe;
 mod engine;
 mod filter_store;
@@ -21,6 +22,7 @@ mod ui;
 mod wallet_names;
 mod wallet_scan;
 
+use std::io::IsTerminal;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -40,11 +42,15 @@ struct Args {
     listen_host: String,
     #[arg(long, default_value_t = 8332)]
     listen_port: u16,
-    #[arg(long, default_value = "neutrino")]
+    #[arg(long, default_value = "nido")]
     rpc_user: String,
     /// Also read from NIDO_RPC_PASSWORD, which keeps it out of the process list.
-    #[arg(long, env = "NIDO_RPC_PASSWORD", hide_env_values = true, default_value = "neutrino")]
+    #[arg(long, env = "NIDO_RPC_PASSWORD", hide_env_values = true, default_value = "nido")]
     rpc_password: String,
+    /// Do not open the interface in the browser. It only opens when Nido is started from
+    /// a terminal or by double click, never as a service.
+    #[arg(long)]
+    no_browser: bool,
     /// Bitcoin network reported to the client (mainnet | regtest | signet | testnet)
     #[arg(long, default_value = "regtest")]
     network: String,
@@ -154,8 +160,17 @@ async fn main() {
         .route("/logo.png", get(ui::logo))
         .route("/favicon.png", get(ui::favicon))
         .route("/wallet/{wallet}", post(rpc::handle_wallet))
-        .with_state(state);
+        .with_state(state.clone());
 
     tracing::info!("neutrino RPC emulator listening on http://{addr} (network={})", args.network);
-    axum::serve(listener, app).await.expect("server error");
+    // Started by hand (double click, a terminal): show the interface. Never under a
+    // service manager, which has no terminal.
+    if !args.no_browser && std::io::stdout().is_terminal() {
+        browser::open(&browser::url(&args.listen_host, args.listen_port));
+    }
+    axum::serve(listener, app)
+        .with_graceful_shutdown(async move { state.shutdown.notified().await })
+        .await
+        .expect("server error");
+    tracing::info!("Nido apagado desde su interfaz o con el RPC stop");
 }

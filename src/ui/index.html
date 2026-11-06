@@ -681,7 +681,29 @@ function renderNido() {
     box.append(kv2, meter(pct, pct >= 100 ? "done" : ""), el("div", "label", pct >= 100 ? "al día: siguen la punta de la cadena" : `${Math.floor(pct)} % descargado`), el("div", "choices", undefined));
     box.lastChild.append(off);
   }
+
+  box.append(el("div", "hr"), el("div", "section", "## apagar"));
+  const stop = el("button", "key", "apagar nido");
+  stop.onclick = stopNido;
+  box.append(el("div", "choices"));
+  box.lastChild.append(stop);
   $("system").replaceChildren(box);
+}
+
+async function stopNido() {
+  if (!confirm("Nido se apagará y Sparrow no podrá conectarse hasta que lo vuelvas a abrir. ¿Apagar?")) return;
+  try {
+    await rpc("stop");
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  view.stopped = true;
+  clearTimeout(refresh.timer);
+  $("tray-dot").className = "dot bad";
+  $("tray-status").textContent = "apagado";
+  $("system").replaceChildren(el("p", "label", "Nido está apagado. Para encenderlo, vuelve a abrirlo (o «sudo systemctl start nido» si lo instalaste como servicio)."));
+  toast("Nido apagado");
 }
 
 async function switchStore(on, from) {
@@ -710,6 +732,7 @@ function tick() {
 
 async function refresh() {
   clearTimeout(refresh.timer);
+  if (view.stopped) return;
   try {
     const [chain, wallets, uptime, peers, filters, disk] = await Promise.all([
       rpc("getblockchaininfo"), rpc("getscanstatus"), rpc("uptime"), rpc("getpeerstatus"), rpc("getfilterstoreinfo"),

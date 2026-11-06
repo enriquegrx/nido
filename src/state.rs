@@ -50,6 +50,8 @@ pub struct AppState {
     pub filter_store: Option<Arc<crate::filter_store::Control>>,
     /// Names the user gave the wallets in Nido.
     pub names: crate::wallet_names::WalletNames,
+    /// Notified by the `stop` RPC; the server finishes its replies and exits.
+    pub shutdown: tokio::sync::Notify,
 }
 
 /// The network named by `--network`; anything unknown is regtest.
@@ -85,6 +87,7 @@ impl AppState {
             rpc_password: pass.to_string(),
             scanner: Scanner::new(network_kind, peer_book.clone(), socks5),
             filter_store: None,
+            shutdown: tokio::sync::Notify::new(),
             names: crate::wallet_names::WalletNames::open(data_dir.as_deref()),
             peer_book,
             birthday,

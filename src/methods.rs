@@ -563,6 +563,11 @@ pub async fn dispatch(
         "uptime" => Ok(json!(state.uptime_secs())),
         // For the connect tab: only an authenticated caller gets here, so it already knows them.
         "getrpcauth" => Ok(json!({"user": state.rpc_user, "password": state.rpc_password})),
+        // As Core: reply first, then stop. A clean exit, so systemd does not restart it.
+        "stop" => {
+            state.shutdown.notify_one();
+            Ok(json!("Nido stopping"))
+        }
         "getblockhash" => {
             let height = param_u64(params, 0);
             if let Some(headers) = &state.headers {
@@ -1156,6 +1161,16 @@ mod tests {
     async fn rpc_auth_returns_the_credentials_sparrow_needs() {
         let auth = dispatch(&state(), None, "getrpcauth", &json!([])).await.unwrap();
         assert_eq!(auth, json!({"user": "u", "password": "p"}));
+    }
+
+    #[tokio::test]
+    async fn stop_answers_like_core_and_asks_the_server_to_shut_down() {
+        let s = state();
+        let reply = dispatch(&s, None, "stop", &json!([])).await.unwrap();
+        assert_eq!(reply, json!("Nido stopping"));
+        tokio::time::timeout(std::time::Duration::from_secs(1), s.shutdown.notified())
+            .await
+            .expect("stop must signal the shutdown");
     }
 
     #[tokio::test]
