@@ -5,7 +5,10 @@
 //! connect, create its watch-only wallet and import descriptors. The real engine
 //! (Kyoto + BDK) and the mempool listener come in later layers.
 
-mod browser;
+// Nido.exe, the Windows app, runs without a console window.
+#![cfg_attr(all(windows, feature = "app"), windows_subsystem = "windows")]
+
+mod desktop;
 mod cbf_probe;
 mod engine;
 mod filter_store;
@@ -48,9 +51,14 @@ struct Args {
     #[arg(long, env = "NIDO_RPC_PASSWORD", hide_env_values = true, default_value = "nido")]
     rpc_password: String,
     /// Do not open the interface in the browser. It only opens when Nido is started from
-    /// a terminal or by double click, never as a service.
+    /// a terminal or with --app, never as a service.
     #[arg(long)]
     no_browser: bool,
+    /// Run as the desktop app (what Nido.app and Nido.exe do): open the interface in the
+    /// browser, keep the data and the log (nido.log) in the user's folder unless
+    /// --data-dir says otherwise, and if Nido is already running just open its tab.
+    #[arg(long)]
+    app: bool,
     /// Bitcoin network reported to the client (mainnet | regtest | signet | testnet)
     #[arg(long, default_value = "regtest")]
     network: String,
@@ -83,10 +91,48 @@ struct Args {
     filter_store_from: u32,
 }
 
+/// The app keeps its data in the user's folder for the system unless told where.
+fn with_app_defaults(mut args: Args, env: impl Fn(&str) -> Option<String>) -> Args {
+    if args.app && args.data_dir.is_none() {
+        args.data_dir = desktop::data_dir(&args.network, env);
+    }
+    args
+}
+
+/// Started by hand (a terminal, the app): show the interface. Never under a service
+/// manager, which has no terminal.
+fn opens_browser(args: &Args, terminal: bool) -> bool {
+    !args.no_browser && (args.app || terminal)
+}
+
+/// The app has no terminal to log to: it writes nido.log in its data dir instead.
+fn init_logging(args: &Args) {
+    let file = match (&args.data_dir, args.app) {
+        (Some(dir), true) => std::fs::create_dir_all(dir)
+            .and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(dir.join("nido.log")))
+            .ok(),
+        _ => None,
+    };
+    match file {
+        Some(f) => tracing_subscriber::fmt()
+            .with_target(false)
+            .with_ansi(false)
+            .with_writer(std::sync::Mutex::new(f))
+            .init(),
+        None => tracing_subscriber::fmt().with_target(false).init(),
+    }
+}
+
 #[tokio::main]
 async fn main() {
-    tracing_subscriber::fmt().with_target(false).init();
-    let args = Args::parse();
+    // Nido.exe is opened by double click, with no arguments: it is the mainnet app.
+    let args = if cfg!(feature = "app") && std::env::args_os().len() == 1 {
+        Args::parse_from(["nido", "--app", "--network", "mainnet"])
+    } else {
+        Args::parse()
+    };
+    let args = with_app_defaults(args, |k| std::env::var(k).ok());
+    init_logging(&args);
 
     let configured: Vec<IpAddr> = args
         .peers
@@ -100,9 +146,19 @@ async fn main() {
     // Bind first: loading the stored headers takes a few seconds, and clients that
     // connect meanwhile wait in the accept backlog instead of being refused.
     let addr = format!("{}:{}", args.listen_host, args.listen_port);
-    let listener = tokio::net::TcpListener::bind(&addr)
-        .await
-        .unwrap_or_else(|e| panic!("cannot bind {addr}: {e}"));
+    let url = desktop::url(&args.listen_host, args.listen_port);
+    let listener = match tokio::net::TcpListener::bind(&addr).await {
+        Ok(listener) => listener,
+        // Opened again while running: show the running one instead of failing.
+        Err(e) if args.app && e.kind() == std::io::ErrorKind::AddrInUse => {
+            tracing::info!("Nido ya está en marcha en {addr}: abro su pestaña");
+            if !args.no_browser {
+                desktop::open(&url);
+            }
+            return;
+        }
+        Err(e) => panic!("cannot bind {addr}: {e}"),
+    };
 
     let mut state = AppState::new(
         &args.network,
@@ -163,14 +219,40 @@ async fn main() {
         .with_state(state.clone());
 
     tracing::info!("neutrino RPC emulator listening on http://{addr} (network={})", args.network);
-    // Started by hand (double click, a terminal): show the interface. Never under a
-    // service manager, which has no terminal.
-    if !args.no_browser && std::io::stdout().is_terminal() {
-        browser::open(&browser::url(&args.listen_host, args.listen_port));
+    if opens_browser(&args, std::io::stdout().is_terminal()) {
+        desktop::open(&url);
     }
     axum::serve(listener, app)
         .with_graceful_shutdown(async move { state.shutdown.notified().await })
         .await
         .expect("server error");
     tracing::info!("Nido apagado desde su interfaz o con el RPC stop");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn app_mode_keeps_the_data_in_the_users_folder_and_opens_the_browser() {
+        let args = Args::try_parse_from(["nido", "--app", "--network", "mainnet"]).unwrap();
+        let args = with_app_defaults(args, |k| (k == "HOME").then(|| "/home/ana".to_string()));
+        assert!(args.app);
+        assert_eq!(args.data_dir, desktop::data_dir("mainnet", |k| (k == "HOME").then(|| "/home/ana".to_string())));
+        assert!(opens_browser(&args, false), "the app opens it even without a terminal");
+
+        let explicit = Args::try_parse_from(["nido", "--app", "--data-dir", "/srv/nido"]).unwrap();
+        let explicit = with_app_defaults(explicit, |_| Some("/home/ana".to_string()));
+        assert_eq!(explicit.data_dir, Some(PathBuf::from("/srv/nido")));
+    }
+
+    #[test]
+    fn without_app_mode_only_a_terminal_opens_the_browser() {
+        let args = with_app_defaults(Args::try_parse_from(["nido"]).unwrap(), |_| Some("/h".to_string()));
+        assert_eq!(args.data_dir, None, "a plain start keeps nothing unless asked");
+        assert!(opens_browser(&args, true));
+        assert!(!opens_browser(&args, false));
+        let quiet = Args::try_parse_from(["nido", "--app", "--no-browser"]).unwrap();
+        assert!(!opens_browser(&quiet, true));
+    }
 }

@@ -1,42 +1,35 @@
 name: binaries
 
-# Plain nido binaries for macOS (one universal file for Apple Silicon and Intel) and
-# Windows. Each is started and asked for its credentials before it is uploaded.
+# Nido for macOS and Windows: the plain binary (macOS universal: Apple Silicon and Intel)
+# and the desktop app (Nido.app in a .dmg, Nido.exe). Each is tested, started and stopped
+# before it is uploaded.
 on:
   workflow_dispatch:
   push:
     tags: ["v*"]
-    # Also when this workflow changes on a branch: workflow_dispatch only runs from main.
+    # Also when the packaging changes on a branch: workflow_dispatch only runs from main.
     branches: ["**"]
-    paths: [".github/workflows/binaries.yml"]
+    paths:
+      - ".github/workflows/binaries.yml"
+      - "packaging/macos/**"
+      - "packaging/windows/**"
+      - "build.rs"
 
 permissions:
   contents: read
 
 jobs:
-  build:
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: macos-latest
-            name: nido-macos-universal
-            exe: nido
-          - os: windows-latest
-            name: nido-windows-x86_64
-            exe: nido.exe
-    runs-on: ${{ matrix.os }}
-    defaults:
-      run:
-        shell: bash
+  macos:
+    runs-on: macos-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
-          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
       - uses: Swatinem/rust-cache@v2
-      - name: Build (macOS, universal)
-        if: runner.os == 'macOS'
+      - name: Test
+        run: cargo test --locked -q
+      - name: Build the universal binary
         run: |
           cargo build --release --locked --target aarch64-apple-darwin
           cargo build --release --locked --target x86_64-apple-darwin
@@ -45,32 +38,98 @@ jobs:
             target/aarch64-apple-darwin/release/neutrino \
             target/x86_64-apple-darwin/release/neutrino
           lipo -info dist/nido
-      - name: Build (Windows)
-        if: runner.os == 'Windows'
+      - name: Build Nido.app and the .dmg
+        id: dmg
+        run: echo "dmg=$(packaging/macos/build.sh dist/nido | tail -1)" >> "$GITHUB_OUTPUT"
+      - name: Open the app from the .dmg, again, and stop it
         run: |
+          hdiutil attach -quiet -mountpoint /tmp/nido-dmg "${{ steps.dmg.outputs.dmg }}"
+          app=/tmp/nido-dmg/Nido.app
+          codesign --verify "$app"
+          "$app/Contents/MacOS/launch"
+          rpc() {
+            curl -fsS --retry 20 --retry-connrefused --retry-delay 1 -u nido:nido \
+              -H 'Content-Type: application/json' \
+              -d "{\"jsonrpc\":\"1.0\",\"id\":\"ci\",\"method\":\"$1\",\"params\":[]}" \
+              http://127.0.0.1:8332/
+          }
+          rpc getblockchaininfo | grep -q '"chain":"mainnet"'
+          log="$HOME/Library/Application Support/Nido/mainnet/nido.log"
+          # A second double click only opens the tab of the one already running.
+          "$app/Contents/MacOS/launch"
+          for i in $(seq 20); do grep -q "ya está en marcha" "$log" && break; sleep 1; done
+          grep "ya está en marcha" "$log"
+          test "$(pgrep -x nido | wc -l)" -eq 1
+          rpc stop
+          for i in $(seq 20); do pgrep -x nido >/dev/null || break; sleep 1; done
+          if pgrep -x nido; then echo 'nido is still running'; exit 1; fi
+          cat "$log"
+          hdiutil detach -quiet /tmp/nido-dmg
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nido-macos-dmg
+          path: ${{ steps.dmg.outputs.dmg }}
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nido-macos-universal
+          path: dist/nido
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Test
+        run: cargo test --locked -q
+      - name: Build nido.exe (terminal) and Nido.exe (app, no console)
+        run: |
+          mkdir -p dist/cli dist/app
           cargo build --release --locked
-          mkdir -p dist
-          cp target/release/neutrino.exe dist/nido.exe
-      - name: Start it and ask for its credentials
+          cp target/release/neutrino.exe dist/cli/nido.exe
+          cargo build --release --locked --features app
+          cp target/release/neutrino.exe dist/app/Nido.exe
+      - name: Start nido.exe and ask for its credentials
         env:
           NIDO_RPC_PASSWORD: ci-secret
         run: |
-          dist/${{ matrix.exe }} --version
-          dist/${{ matrix.exe }} --network signet --listen-port 38332 --rpc-user nido \
+          dist/cli/nido.exe --version
+          dist/cli/nido.exe --network signet --listen-port 38332 --no-browser \
             --data-dir "$RUNNER_TEMP/nido" > "$RUNNER_TEMP/nido.log" 2>&1 &
+          curl -fsS --retry 20 --retry-connrefused --retry-delay 1 -u nido:ci-secret \
+            -d '{"jsonrpc":"1.0","id":"ci","method":"getrpcauth","params":[]}' \
+            http://127.0.0.1:38332/ | grep -q '"password":"ci-secret"'
+          curl -fsS -u nido:ci-secret -d '{"jsonrpc":"1.0","id":"ci","method":"stop","params":[]}' http://127.0.0.1:38332/
+      - name: Open Nido.exe as by double click, again, and stop it
+        run: |
+          dist/app/Nido.exe &
           rpc() {
-            curl -fsS --retry 20 --retry-connrefused --retry-delay 1 -u nido:ci-secret \
+            curl -fsS --retry 20 --retry-connrefused --retry-delay 1 -u nido:nido \
               -H 'Content-Type: application/json' \
               -d "{\"jsonrpc\":\"1.0\",\"id\":\"ci\",\"method\":\"$1\",\"params\":[]}" \
-              http://127.0.0.1:38332/
+              http://127.0.0.1:8332/
           }
-          rpc getrpcauth | tee "$RUNNER_TEMP/auth.json"
-          grep -q '"password":"ci-secret"' "$RUNNER_TEMP/auth.json"
-          rpc getdiskusage
-          echo
-          cat "$RUNNER_TEMP/nido.log"
+          rpc getblockchaininfo | grep -q '"chain":"mainnet"'
+          log="$LOCALAPPDATA/Nido/mainnet/nido.log"
+          # Opened again: it only opens the tab of the one already running, and exits.
+          timeout 20 dist/app/Nido.exe
+          grep "ya está en marcha" "$log"
+          rpc stop
+          for i in $(seq 20); do tasklist //FI "IMAGENAME eq Nido.exe" | grep -qi nido.exe || break; sleep 1; done
+          if tasklist //FI "IMAGENAME eq Nido.exe" | grep -qi nido.exe; then echo 'Nido.exe is still running'; exit 1; fi
+          cat "$log"
       - uses: actions/upload-artifact@v4
         with:
-          name: ${{ matrix.name }}
-          path: dist/${{ matrix.exe }}
+          name: nido-windows-app
+          path: dist/app/Nido.exe
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nido-windows-x86_64
+          path: dist/cli/nido.exe
           if-no-files-found: error
