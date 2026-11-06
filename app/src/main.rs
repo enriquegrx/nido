@@ -2,9 +2,9 @@
 //! sidecar) behind the scenes, with a one-time secret, and shows its interface in a window
 //! that opens it with that secret: the window has no login prompt of its own.
 //!
-//! Closing the window only hides it: Sparrow keeps using Nido. The tray icon opens it again
-//! or shuts Nido down; quitting the app shuts Nido down too, and if Nido is shut down from
-//! its interface the app quits with it. When the interface switches network, Nido exits
+//! Nido runs while its window is open: closing the window, quitting the app or the tray's
+//! "Apagar Nido" shut it down, so with encrypted wallets it asks for their password again when
+//! opened. If Nido is shut down from its interface the app quits with it. When the interface switches network, Nido exits
 //! asking to be started again, and the window follows it to the new network's address.
 
 // No console window next to the app on Windows.
@@ -213,10 +213,9 @@ fn main() {
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing hides it: Sparrow still needs Nido. The tray quits.
-            if let WindowEvent::CloseRequested { api, .. } = event {
-                api.prevent_close();
-                let _ = window.hide();
+            // Closing the window shuts Nido down: nothing of the wallets stays open behind it.
+            if let WindowEvent::CloseRequested { .. } = event {
+                window.app_handle().exit(0);
             }
         })
         .build(tauri::generate_context!())

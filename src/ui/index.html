@@ -165,7 +165,7 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
   font-size: 18px; background: var(--bg-dark); border: 1px solid var(--accent);
   padding: 2px 6px; outline: none; color: var(--fg-bright); width: min(32ch, 100%);
 }
-#ask-input {
+#ask-input, #lock-input {
   background: var(--bg-dark); border: 1px solid var(--accent); padding: 2px 6px;
   outline: none; color: var(--fg-bright); width: 100%;
 }
@@ -201,6 +201,8 @@ ol li { margin: 0 0 6px; }
   place-items: center; background: color-mix(in srgb, var(--bg-darker) 55%, transparent);
 }
 .float.on { display: grid; }
+/* nothing of the wallets shows behind the lock */
+#lock { background: var(--bg-darker); }
 .float .win { width: min(520px, calc(100% - 32px)); overflow: visible; border-color: var(--accent); }
 
 @media (max-width: 760px) {
@@ -272,6 +274,15 @@ ol li { margin: 0 0 6px; }
       <span>c</span><span>copiar su primera dirección</span>
       <span>t</span><span>cambiar de tema</span>
       <span>? · esc</span><span>mostrar u ocultar esta ayuda</span>
+    </div>
+  </section>
+</div>
+<div class="float" id="lock">
+  <section class="win focus"><div class="title">nido bloqueado</div>
+    <div>
+      <p>Las wallets de Nido están cifradas. Escribe su contraseña para abrirlas.</p>
+      <p><input id="lock-input" type="password" autocomplete="current-password" aria-label="contraseña de las wallets"></p>
+      <div class="choices"><button class="key" id="lock-open">abrir</button> <button class="key" id="lock-forget">la he olvidado</button> <button class="key" id="lock-stop">apagar nido</button></div>
     </div>
   </section>
 </div>
@@ -712,6 +723,8 @@ function renderNido() {
     box.append(row, el("p", "label", "Cada red guarda sus datos aparte y tiene su puerto, distinto del de Bitcoin Core: en Sparrow copia la URL de «conectar»."));
   }
 
+  if (app?.encryptable) renderEncryption(box, app);
+
   box.append(el("div", "hr"), el("div", "section", "## apagar"));
   const stop = el("button", "key", "apagar nido");
   stop.onclick = stopNido;
@@ -719,6 +732,107 @@ function renderNido() {
   box.lastChild.append(stop);
   $("system").replaceChildren(box);
 }
+
+function renderEncryption(box, app) {
+  box.append(el("div", "hr"), el("div", "section", "## contraseña de las wallets"));
+  const row = el("div", "choices");
+  if (app.encrypted) {
+    box.append(el("p", "label", "Las wallets están cifradas: Nido pide la contraseña cada vez que lo abres. Si la olvidas, solo podrás borrar lo que Nido sabe de ellas y volver a escanearlas."));
+    const change = el("button", "key", "cambiarla");
+    change.onclick = changeWalletsPassword;
+    const remove = el("button", "key", "quitarla");
+    remove.onclick = removeWalletsPassword;
+    row.append(change, document.createTextNode(" "), remove);
+  } else {
+    box.append(el("p", "label", "Las wallets se guardan sin cifrar. Con una contraseña, quien use este ordenador con Nido cerrado no podrá ver tus wallets: Nido te la pedirá cada vez que lo abras. Cifra también tus wallets en Sparrow, que guarda lo mismo."));
+    const set = el("button", "key", "ponerla");
+    set.onclick = setWalletsPassword;
+    row.append(set);
+  }
+  box.append(row);
+}
+
+// A new password, typed twice; null when cancelled or the two differ.
+async function newPassword(text) {
+  const first = await ask(text, "seguir", true);
+  if (first === null) return null;
+  if (!first) { toast("La contraseña no puede estar vacía", true); return null; }
+  const again = await ask("Escríbela otra vez.", "confirmar", true);
+  if (again === null) return null;
+  if (again !== first) { toast("Las dos contraseñas no coinciden", true); return null; }
+  return first;
+}
+
+async function walletsPassword(params, done) {
+  try {
+    view.app = { ...view.app, ...(await rpc("setwalletspassword", params)) };
+  } catch (e) {
+    toast(e.message === "The current password is not right" ? "La contraseña actual no es esa" : e.message, true);
+    return;
+  }
+  toast(done);
+  renderNode();
+}
+
+async function setWalletsPassword() {
+  const next = await newPassword("Contraseña para cifrar las wallets. Nido te la pedirá cada vez que lo abras; si la olvidas, solo podrás borrar sus wallets y escanearlas de nuevo.");
+  if (next !== null) walletsPassword([next], "Wallets cifradas");
+}
+
+async function changeWalletsPassword() {
+  const current = await ask("Contraseña actual de las wallets.", "seguir", true);
+  if (current === null) return;
+  const next = await newPassword("Contraseña nueva de las wallets.");
+  if (next !== null) walletsPassword([next, current], "Contraseña de las wallets cambiada");
+}
+
+async function removeWalletsPassword() {
+  const current = await ask("Para quitar el cifrado, escribe la contraseña actual. Las wallets volverán a guardarse sin cifrar.", "quitarla", true);
+  if (current !== null) walletsPassword(["", current], "Las wallets ya no están cifradas");
+}
+
+// Encrypted wallets: only the password opens Nido.
+function showLock(on) {
+  view.locked = on;
+  $("lock").classList.toggle("on", on);
+  if (on && !view.asking) $("lock-input").focus();
+}
+
+async function unlock() {
+  try {
+    await rpc("unlockwallets", [$("lock-input").value]);
+  } catch (e) {
+    toast(e.message === "The password is not right" ? "Esa no es la contraseña" : e.message, true);
+    $("lock-input").select();
+    return;
+  }
+  $("lock-input").value = "";
+  showLock(false);
+  loadAuth();
+  refresh();
+}
+
+async function forgetWallets() {
+  if (!(await ask("Se borrará todo lo que Nido sabe de tus wallets y su contraseña. Tus claves y tus fondos no se tocan: están en Sparrow. Cuando Sparrow se conecte, Nido volverá a escanearlas.", "borrar y empezar de cero"))) {
+    $("lock-input").focus();
+    return;
+  }
+  try {
+    await rpc("forgetwallets");
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  showLock(false);
+  toast("Wallets borradas: Nido empieza de cero");
+  loadAuth();
+  refresh();
+}
+
+$("lock-open").onclick = unlock;
+$("lock-forget").onclick = forgetWallets;
+$("lock-stop").onclick = async () => { await stopNido(); if (view.stopped) showLock(false); };
+$("lock-input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); unlock(); } });
 
 // Asks inside the page: the app's window (macOS WKWebView) answers confirm() and prompt()
 // with "no" without showing anything. Enter accepts, Esc or a click outside cancels. With
@@ -820,9 +934,18 @@ async function refresh() {
   clearTimeout(refresh.timer);
   if (view.stopped) return;
   try {
-    const [chain, wallets, uptime, peers, filters, disk, app] = await Promise.all([
+    // Locked, the rest waits for the password.
+    const app = await rpc("getappinfo");
+    showLock(app.locked);
+    if (app.locked) {
+      view.app = app;
+      refresh.failed = false;
+      refresh.timer = setTimeout(refresh, POLL_MS);
+      return;
+    }
+    const [chain, wallets, uptime, peers, filters, disk] = await Promise.all([
       rpc("getblockchaininfo"), rpc("getscanstatus"), rpc("uptime"), rpc("getpeerstatus"), rpc("getfilterstoreinfo"),
-      rpc("getdiskusage"), rpc("getappinfo"),
+      rpc("getdiskusage"),
     ]);
     Object.assign(view, { chain, wallets, uptime, peers, filters, disk, app });
     $("change-pass").hidden = !app?.password_changeable;
@@ -858,7 +981,9 @@ function paintAuth() {
   $("show-pass").innerHTML = `<svg class="eye" viewBox="0 0 16 16">${auth.shown ? EYE_OFF : EYE}</svg>`;
 }
 paintAuth();
-rpc("getrpcauth").then((a) => { Object.assign(auth, a); paintAuth(); }).catch(() => {});
+// Locked, it waits for the password.
+const loadAuth = () => rpc("getrpcauth").then((a) => { Object.assign(auth, a); paintAuth(); }).catch(() => {});
+loadAuth();
 $("show-pass").onclick = () => { auth.shown = !auth.shown; paintAuth(); };
 $("copy-user").onclick = () => copy(auth.user);
 $("copy-pass").onclick = () => copy(auth.password);
@@ -890,7 +1015,7 @@ function moveSelection(step) {
 }
 
 document.addEventListener("keydown", (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || view.editing || view.asking) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || view.editing || view.asking || view.locked) return;
   const w = selectedWallet();
   switch (e.key) {
     case "1": case "2": case "3": setWorkspace(Number(e.key)); break;

@@ -80,15 +80,39 @@ jobs:
           pgrep -lx nido-app
           rpc 38335 setnetwork '["mainnet"]'
           rpc 8335 getblockchaininfo | grep -q '"chain":"mainnet"'
+          # Encrypted wallets: nothing of them stays plain, and switching network does not ask
+          # for the password again.
+          data="$HOME/Library/Application Support/Nido"
+          rpc 8335 createwallet '["cormorant"]'
+          rpc 8335 setwalletspassword '["secreta"]' | grep -q '"encrypted":true'
+          rpc 8335 setnetwork '["signet"]'
+          rpc 38335 getappinfo | grep -q '"locked":false'
+          rpc 38335 setnetwork '["mainnet"]'
+          rpc 8335 listwallets | grep -q cormorant
+          if grep -rq cormorant "$data"; then echo "wallets left plain"; exit 1; fi
+          test ! -e "$data/mainnet/nido.log"
           # Quitting the app shuts Nido down.
           osascript -e 'quit app "Nido"'
           gone
-          # Shutting Nido down (its interface's button) closes the app.
+          # Opened again, it asks for the password; Sparrow is told it is locked.
           open "$app"
-          rpc 8335 getblockchaininfo | grep -q '"chain":"mainnet"'
+          rpc 8335 getappinfo | grep -q '"locked":true'
+          rpc 8335 listwallets | grep -q '"code":-28'
+          rpc 8335 unlockwallets '["secreta"]' | grep -q '"result":true'
+          rpc 8335 listwallets | grep -q cormorant
+          # Closing the window (Cmd+W) shuts Nido down; it needs accessibility for keystrokes.
+          if osascript -e 'tell application "Nido" to activate' -e 'delay 1' \
+              -e 'tell application "System Events" to keystroke "w" using command down'; then
+            gone
+            open "$app"
+          else
+            echo "::warning::Cmd+W not sent (no accessibility on this runner)"
+          fi
+          # Shutting Nido down (its interface's button) closes the app, locked too.
+          rpc 8335 getappinfo | grep -q '"network":"mainnet"'
           rpc 8335 stop
           gone
-          cat "$HOME/Library/Application Support/Nido/mainnet/nido.log"
+          ls -R "$data"
       - uses: actions/upload-artifact@v4
         with:
           name: nido-app-macos-dmg
@@ -136,11 +160,33 @@ jobs:
           running nido-app.exe
           rpc 38335 setnetwork '["mainnet"]'
           rpc 8335 getblockchaininfo | grep -q '"chain":"mainnet"'
+          gone() {
+            for i in $(seq 30); do running nido.exe || running nido-app.exe || return 0; sleep 1; done
+            tasklist; return 1
+          }
+          # Encrypted wallets: nothing of them stays plain, and switching network does not ask
+          # for the password again.
+          rpc 8335 createwallet '["cormorant"]'
+          rpc 8335 setwalletspassword '["secreta"]' | grep -q '"encrypted":true'
+          rpc 8335 setnetwork '["signet"]'
+          rpc 38335 getappinfo | grep -q '"locked":false'
+          rpc 38335 setnetwork '["mainnet"]'
+          rpc 8335 listwallets | grep -q cormorant
+          if grep -rq cormorant "$LOCALAPPDATA/Nido"; then echo "wallets left plain"; exit 1; fi
+          test ! -e "$LOCALAPPDATA/Nido/mainnet/nido.log"
+          # Closing the window shuts Nido down.
+          powershell -NoProfile -Command "(Get-Process nido-app).CloseMainWindow() | Out-Null"
+          gone
+          # Opened again, it asks for the password; Sparrow is told it is locked.
+          app/target/release/nido-app.exe &
+          rpc 8335 getappinfo | grep -q '"locked":true'
+          rpc 8335 listwallets | grep -q '"code":-28'
+          rpc 8335 unlockwallets '["secreta"]' | grep -q '"result":true'
+          rpc 8335 listwallets | grep -q cormorant
           # Shutting Nido down (its interface's button) closes the app.
           rpc 8335 stop
-          for i in $(seq 30); do running nido.exe || running nido-app.exe || break; sleep 1; done
-          if running nido.exe || running nido-app.exe; then tasklist; exit 1; fi
-          cat "$LOCALAPPDATA/Nido/mainnet/nido.log"
+          gone
+          ls -R "$LOCALAPPDATA/Nido"
       - uses: actions/upload-artifact@v4
         with:
           name: nido-app-windows
