@@ -66,7 +66,7 @@ jobs:
           }
           gone() {
             for i in $(seq 30); do pgrep -x nido >/dev/null || pgrep -x nido-app >/dev/null || return 0; sleep 1; done
-            pgrep -lx nido; pgrep -lx nido-app; return 1
+            pgrep -lx nido || true; pgrep -lx nido-app || true; return 1
           }
           # Switching network restarts Nido on the other one, and the app stays.
           open "$app"
