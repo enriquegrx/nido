@@ -7,16 +7,25 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
-    # Also when the packaging changes on a branch: workflow_dispatch only runs from main.
+    # Also when the code or the packaging changes on a branch, so what only breaks on macOS
+    # or Windows shows up: workflow_dispatch only runs from main.
     branches: ["**"]
     paths:
       - ".github/workflows/binaries.yml"
       - "packaging/macos/**"
       - "packaging/windows/**"
       - "build.rs"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
 
 permissions:
   contents: read
+
+# A newer push to the same branch replaces the run in progress (macOS minutes count x10).
+concurrency:
+  group: binaries-${{ github.ref }}
+  cancel-in-progress: true
 
 jobs:
   macos:
