@@ -191,6 +191,32 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn a_locked_nido_answers_only_its_lock_screen_in_batches_and_wallet_paths_too() {
+        let dir = std::env::temp_dir().join(format!("nido-rpc-bloqueado-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        crate::vault::Vault::open(dir.clone(), vec![dir.clone()]).set_password(Some("secreta"), None).unwrap();
+        let mut s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        s.set_vault(crate::vault::Vault::open(dir.clone(), vec![dir.clone()]), None);
+        let s = Arc::new(s);
+        let batch = Bytes::from_static(
+            br#"[{"id":1,"method":"getappinfo","params":[]},{"id":2,"method":"getblockchaininfo","params":[]}]"#,
+        );
+        let r = handle_root(State(s.clone()), headers(&[]), batch).await;
+        let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+        let replies: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(replies[0]["result"]["locked"], json!(true));
+        assert_eq!(replies[1]["error"]["code"], json!(-28), "a batch hides nothing");
+        let body = Bytes::from_static(br#"{"id":1,"method":"getwalletinfo","params":[]}"#);
+        let r = handle_wallet(State(s), Path("cormorant".to_string()), headers(&[]), body).await;
+        let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+        let reply: Value = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(reply["error"]["code"], json!(-28));
+        assert!(reply["error"]["message"].as_str().unwrap().contains("locked"), "Sparrow shows why");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_request_from_another_site_is_refused() {
         let (status, _) = call(headers(&[("host", "100.1.2.3:8332"), ("origin", "https://evil.example")])).await;
         assert_eq!(status, StatusCode::FORBIDDEN);

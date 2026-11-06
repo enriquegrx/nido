@@ -50,6 +50,7 @@ escenarios).
 | `sparrow-next-day`     | Con todo cerrado entra un pago; al reabrir, aparece con 10 confirmaciones |
 | `sparrow-two-wallets`  | Una wallet añadida después, con fondos anteriores; las dos cuadran      |
 | `sparrow-gap-limit`    | Un pago en el índice 30 no se ve con gap 20; con gap 50 sí, sin escaneo nuevo |
+| `sparrow-encrypted`    | Con contraseña no queda en claro ni la xpub ni las salidas; al reabrir, Sparrow recibe -28 hasta la contraseña; olvidarla borra las wallets y, al reabrir Sparrow, las vuelve a importar con el mismo saldo |
 
 Necesitan `tmux` y Sparrow Server. La ruta se toma de `SPARROW_BIN` y, por defecto, es
 `~/.local/opt/sparrowserver-2.5.6/Sparrow/bin/Sparrow`. Si falta cualquiera de los dos, el

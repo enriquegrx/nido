@@ -130,6 +130,14 @@ impl AppState {
         }
     }
 
+    /// Encrypt the wallets' files with `vault`, unlocked at once if a restarting Nido left its
+    /// key for `secret`. The names are read again: before the vault they could not be.
+    pub fn set_vault(&mut self, vault: crate::vault::Vault, secret: Option<&str>) {
+        vault.take_over(secret);
+        self.vault = Some(vault);
+        self.names.reload();
+    }
+
     /// The wallets are encrypted and still waiting for their password.
     pub fn locked(&self) -> bool {
         self.vault.as_ref().is_some_and(|v| v.locked())
@@ -221,8 +229,7 @@ impl AppState {
         let tmp = path.with_extension("json.tmp");
         let saved = serde_json::to_string(wallets)
             .map_err(std::io::Error::other)
-            .and_then(|json| crate::vault::write(&tmp, json))
-            .and_then(|()| std::fs::rename(&tmp, &path));
+            .and_then(|json| crate::vault::write_atomically(&tmp, &path, json));
         if let Err(e) = saved {
             tracing::warn!("no se pudieron guardar las wallets en {path:?}: {e}");
         }
@@ -251,6 +258,31 @@ mod tests {
         assert!(again.restore_wallets().is_empty(), "locked: nothing to restore");
         vault.unlock("secreta").unwrap();
         assert_eq!(again.restore_wallets(), vec![("cormorant".to_string(), vec![desc])]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn after_a_network_switch_the_wallet_names_are_still_there() {
+        let dir = std::env::temp_dir().join(format!("nido-state-nombres-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut before = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        before.set_vault(crate::vault::Vault::open(dir.clone(), vec![dir.clone()]), None);
+        before.names.set("aaaaaaaaaaaaaaaa", "Ahorros").unwrap();
+        before.vault.as_ref().unwrap().set_password(Some("secreta"), None).unwrap();
+        before.vault.as_ref().unwrap().hand_over("token").unwrap();
+
+        // The Nido that replaces it, as main builds it: a new process, where nothing is open yet.
+        let _new_process = crate::vault::Vault::open(dir.clone(), vec![dir.clone()]);
+        let mut after = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        after.set_vault(crate::vault::Vault::open(dir.clone(), vec![dir.clone()]), Some("token"));
+        assert!(!after.locked());
+        assert_eq!(after.names.get("aaaaaaaaaaaaaaaa"), Some("Ahorros".to_string()));
+        after.names.set("bbbbbbbbbbbbbbbb", "Diario").unwrap();
+        after.set_vault(crate::vault::Vault::open(dir.clone(), vec![dir.clone()]), None);
+        after.vault.as_ref().unwrap().unlock("secreta").unwrap();
+        after.names.reload();
+        assert_eq!(after.names.get("aaaaaaaaaaaaaaaa"), Some("Ahorros".to_string()), "a rename keeps the others");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

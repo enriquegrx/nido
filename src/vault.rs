@@ -107,6 +107,18 @@ pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     }
 }
 
+/// Write `tmp` as [`write`] does, then rename it over `path`, both under the lock: a change
+/// of password never finds the file between the two.
+pub fn write_atomically(tmp: &Path, path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
+    let locks = LOCKS.read().unwrap();
+    match path.parent().and_then(|dir| locks.get(dir)) {
+        Some(Lock::Open(key)) => std::fs::write(tmp, seal(key, contents.as_ref()))?,
+        Some(Lock::Shut) => return Err(locked()),
+        None => std::fs::write(tmp, contents)?,
+    }
+    std::fs::rename(tmp, path)
+}
+
 fn seal(key: &Key, plain: &[u8]) -> Vec<u8> {
     let mut nonce = [0u8; NONCE];
     getrandom::fill(&mut nonce).expect("no randomness to encrypt with");
@@ -182,8 +194,18 @@ fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".nuevo");
     let tmp = path.with_file_name(name);
-    std::fs::write(&tmp, contents)?;
-    std::fs::rename(&tmp, path)
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let mut file = options.open(&tmp)?;
+    io::Write::write_all(&mut file, contents)?;
+    // On disk before the rename: a power cut never leaves the key's file empty.
+    file.sync_all()?;
+    std::fs::rename(&tmp, path)?;
+    #[cfg(unix)]
+    std::fs::File::open(path.parent().unwrap_or(Path::new(".")))?.sync_all()?;
+    Ok(())
 }
 
 /// Turn every wallet file of `dirs` encrypted with `to`, or plain without it. Encrypted files
@@ -284,12 +306,15 @@ impl Vault {
     }
 
     /// Open the wallets with `key`, and encrypt the files an interrupted change left plain.
-    fn unlock_with(&self, key: Key) -> Result<()> {
+    /// They stay open even if that fails: the next unlock tries again.
+    fn unlock_with(&self, key: Key) {
         let mut locks = LOCKS.write().unwrap();
         for dir in &self.dirs {
             locks.insert(dir.clone(), Lock::Open(key.clone()));
         }
-        convert(&self.dirs, Some(&key), Some(&key))
+        if let Err(e) = convert(&self.dirs, Some(&key), Some(&key)) {
+            tracing::warn!("no se pudieron cifrar algunos ficheros de las wallets: {e}");
+        }
     }
 
     /// Open the wallets with the user's password. Wrong is an error.
@@ -297,7 +322,10 @@ impl Vault {
         let Some(config) = self.config()? else { return Ok(()) };
         let key = Self::data_key(&config, password)?.filter(|k| Self::checks(&config, k));
         match key {
-            Some(key) => self.unlock_with(key),
+            Some(key) => {
+                self.unlock_with(key);
+                Ok(())
+            }
             None => return Err(WrongPassword.into()),
         }
     }
@@ -310,7 +338,8 @@ impl Vault {
             let key = random_key();
             // The config first: files encrypted without it would be lost.
             self.write_config(new, &key)?;
-            return self.unlock_with(key);
+            self.unlock_with(key);
+            return Ok(());
         };
         if self.locked() {
             bail!("Nido is locked: unlock it first");
@@ -374,7 +403,10 @@ impl Vault {
         let Some(secret) = secret.filter(|s| !s.is_empty()) else { return false };
         let Ok(Some(config)) = self.config() else { return false };
         match open_key(&session_key(secret), &data).filter(|k| Self::checks(&config, k)) {
-            Some(key) => self.unlock_with(key).is_ok(),
+            Some(key) => {
+                self.unlock_with(key);
+                true
+            }
             None => false,
         }
     }
@@ -384,13 +416,29 @@ impl Vault {
 mod tests {
     use super::*;
 
-    fn dir() -> PathBuf {
+    /// A test's folder, removed when the test ends.
+    struct Home(PathBuf);
+
+    impl std::ops::Deref for Home {
+        type Target = Path;
+        fn deref(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Home {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    fn dir() -> Home {
         let mut name = [0u8; 8];
         getrandom::fill(&mut name).unwrap();
         let dir = std::env::temp_dir().join(format!("nido-vault-{}", B64.encode(name).replace(['/', '+', '='], "")));
         std::fs::create_dir_all(dir.join("mainnet")).unwrap();
         std::fs::create_dir_all(dir.join("signet")).unwrap();
-        dir
+        Home(dir)
     }
 
     fn vault(home: &Path) -> Vault {
@@ -419,6 +467,11 @@ mod tests {
         assert!(!v.encrypted());
         v.set_password(Some("secreta"), None).unwrap();
         assert!(v.encrypted() && !v.locked());
+        #[cfg(unix)]
+        for file in [home.join(CONFIG), wallets.clone()] {
+            use std::os::unix::fs::PermissionsExt;
+            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600, "{file:?}");
+        }
         assert!(!has_plain(&home, "xpub-de-prueba") && !has_plain(&home, "840000") && !has_plain(&home, "ahorros"));
         assert_eq!(std::fs::read_to_string(home.join("mainnet/headers-bitcoin.dat")).unwrap(), "cabeceras");
         // Unlocked, Nido still reads them, and what it writes is encrypted.

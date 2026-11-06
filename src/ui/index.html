@@ -813,7 +813,7 @@ async function unlock() {
 }
 
 async function forgetWallets() {
-  if (!(await ask("Se borrará todo lo que Nido sabe de tus wallets y su contraseña. Tus claves y tus fondos no se tocan: están en Sparrow. Cuando Sparrow se conecte, Nido volverá a escanearlas.", "borrar y empezar de cero"))) {
+  if (!(await ask("Se borrará todo lo que Nido sabe de tus wallets y su contraseña. Tus claves y tus fondos no se tocan: están en Sparrow. Después cierra Sparrow y vuelve a abrirlo: importará tus wallets otra vez y Nido las escaneará de nuevo.", "borrar y empezar de cero"))) {
     $("lock-input").focus();
     return;
   }

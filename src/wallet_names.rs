@@ -78,8 +78,7 @@ fn load(path: Option<&Path>) -> BTreeMap<String, String> {
 /// a half-written file.
 fn write_atomically(path: &Path, contents: &str) -> Result<()> {
     let tmp = path.with_extension("json.tmp");
-    crate::vault::write(&tmp, contents)?;
-    std::fs::rename(&tmp, path)?;
+    crate::vault::write_atomically(&tmp, path, contents)?;
     Ok(())
 }
 

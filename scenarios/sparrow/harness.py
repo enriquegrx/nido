@@ -153,14 +153,15 @@ class Nido:
         self.log_path = TDIR / "neutrino.log"
         self.proc = None
 
-    def start(self):
+    def start(self, ready="getnetworkinfo"):
+        """Start Nido and wait until `ready` answers: getappinfo for one that starts locked."""
         self.data_dir.mkdir(parents=True, exist_ok=True)
         out = open(self.log_path, "a")
         self.proc = subprocess.Popen(
             [NEUTRINO, "--listen-port", str(SRV_PORT), "--rpc-user", RPC_USER,
              "--rpc-password", RPC_PASS, "--network", "regtest", "--peers", "127.0.0.1",
              "--data-dir", self.data_dir], stdout=out, stderr=subprocess.STDOUT)
-        wait_until(lambda: self._try_rpc("getnetworkinfo"), 20, "Nido RPC")
+        wait_until(lambda: self._try_rpc(ready), 20, "Nido RPC")
 
     def rpc(self, method, params=(), wallet=None):
         path = f"/wallet/{wallet}" if wallet else "/"

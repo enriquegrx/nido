@@ -4,6 +4,7 @@ what Sparrow shows against bitcoind's own wallet.
 Usage: python3 -I scenarios/sparrow/scenarios.py <scenario>
 """
 
+import re
 import sys
 
 sys.dont_write_bytecode = True  # no __pycache__ in the repo
@@ -230,9 +231,66 @@ def gap_limit(bitcoind, nido, sparrow):
             f" (gap 20: {near['txs']} txs)")
 
 
+def encrypted(bitcoind, nido, sparrow):
+    """SP8: with a password, nothing in Nido's data dir tells the wallet's key or its
+    transactions' outputs; started again it is locked, Sparrow is told so, and the password
+    brings the wallet back with a payment made meanwhile. A forgotten password deletes
+    Nido's wallets: once Sparrow is opened again (Cormorant imports a wallet once per
+    connection, as with Core) it imports them again and the balance comes back the same."""
+    open_wallet_with_history(bitcoind, nido, sparrow)
+    address = bitcoind.address("w", "wpkh")
+    bitcoind.pay(address, 0.1)
+    sparrow.transactions("w", until=same_as_bitcoind(bitcoind, "w"))
+    nido.wait_settled()
+    secrets = [re.search(r"[tx]pub\w+", bitcoind.descriptor("w", "wpkh")).group(0),
+               bitcoind.cli("getaddressinfo", address, wallet="w")["scriptPubKey"]]
+
+    def plain():
+        """The data dir's files that still hold the key or an output, in plain."""
+        return [f.name for f in nido.data_dir.rglob("*") if f.is_file()
+                and any(s.encode() in f.read_bytes() for s in secrets)]
+
+    if not plain():
+        fail("the scenario's secrets are not in Nido's files to begin with")
+    reply = nido.rpc("setwalletspassword", ["secreta"])
+    if reply.get("result") != {"encrypted": True}:
+        fail(f"setwalletspassword: {reply}")
+    if plain():
+        fail(f"kept in plain with a password: {plain()}")
+
+    nido.stop()
+    bitcoind.pay(bitcoind.address("w", "wpkh"), 0.2)
+    nido.start(ready="getappinfo")
+    locked = nido.rpc("listwallets")
+    if locked.get("error", {}).get("code") != -28:
+        fail(f"a locked Nido answered Sparrow: {locked}")
+    if nido.rpc("unlockwallets", ["mala"]).get("error", {}).get("code") != -14:
+        fail("a wrong password opened the wallets")
+    if nido.rpc("unlockwallets", ["secreta"]).get("result") is not True:
+        fail("the password did not open the wallets")
+    view = sparrow.transactions("w", until=same_as_bitcoind(bitcoind, "w"), timeout=120)
+    if plain():
+        fail(f"written in plain after unlocking: {plain()}")
+
+    nido.stop()
+    nido.start(ready="getappinfo")
+    if nido.rpc("forgetwallets").get("result") is not True:
+        fail("forgetwallets did not forget")
+    if nido.rpc("getappinfo")["result"]["encrypted"]:
+        fail("still encrypted after forgetting")
+    bitcoind.pay(bitcoind.address("w", "wpkh"), 0.05)
+    sparrow.to_main_menu()
+    sparrow.stop()
+    sparrow.start()
+    sparrow.open_wallet("w")
+    again = sparrow.transactions("w", until=same_as_bitcoind(bitcoind, "w"), timeout=180)
+    return (f"sparrow-encrypted: txs={view['txs']} balance={view['balance'] / 1e8:.8f}"
+            f" (forgotten and scanned again: {again['txs']} txs)")
+
+
 SCENARIOS = {"types": types, "live": live, "spend": spend, "opreturn": opreturn,
              "nido-restart": nido_restart, "next-day": next_day, "two-wallets": two_wallets,
-             "gap-limit": gap_limit}
+             "gap-limit": gap_limit, "encrypted": encrypted}
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in SCENARIOS:

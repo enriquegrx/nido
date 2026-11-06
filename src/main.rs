@@ -295,8 +295,8 @@ async fn main() {
             turn_log_off(vault.dirs());
         }
         // Back from a network switch: the Nido before left the key, so no password again.
-        vault.take_over(state.ui_token.as_deref());
-        state.vault = Some(vault);
+        let secret = state.ui_token.clone();
+        state.set_vault(vault, secret.as_deref());
     }
     // Sync block headers from startup, before any wallet connects, so birthdays can
     // be turned into start heights from the chain itself.

@@ -379,6 +379,9 @@ fn dir_size(dir: &std::path::Path) -> u64 {
 /// Address lookahead of each keychain while scanning.
 const SCAN_RANGE: u32 = 1000;
 
+/// What the interface's lock screen asks a locked Nido: everything else waits for the password.
+const ALLOWED_WHILE_LOCKED: [&str; 4] = ["getappinfo", "unlockwallets", "forgetwallets", "stop"];
+
 pub async fn dispatch(
     state: &AppState,
     wallet: Option<&str>,
@@ -386,8 +389,8 @@ pub async fn dispatch(
     params: &Value,
 ) -> Result<Value, RpcError> {
     // Encrypted wallets wait for their password: until then only the interface's lock screen
-    // is served. Sparrow is told why, as Core tells it while it loads.
-    if state.locked() && !matches!(method, "getappinfo" | "unlockwallets" | "forgetwallets" | "stop") {
+    // is served. Sparrow shows the message when it cannot connect.
+    if state.locked() && !ALLOWED_WHILE_LOCKED.contains(&method) {
         return Err(RpcError::new(-28, "Nido is locked: open it and enter the password of its wallets"));
     }
     match method {
@@ -630,13 +633,15 @@ pub async fn dispatch(
             };
             let new = params.get(0).and_then(Value::as_str).filter(|p| !p.is_empty());
             let current = params.get(1).and_then(Value::as_str);
-            vault.set_password(new, current).map_err(|e| match e.is::<crate::vault::WrongPassword>() {
-                true => RpcError::new(-14, "The current password is not right"),
-                false => RpcError::new(-1, &e.to_string()),
-            })?;
+            let changed = vault.set_password(new, current);
+            // Encrypted even if something failed after the key was saved: no more logs.
             if vault.encrypted() {
                 crate::turn_log_off(vault.dirs());
             }
+            changed.map_err(|e| match e.is::<crate::vault::WrongPassword>() {
+                true => RpcError::new(-14, "The current password is not right"),
+                false => RpcError::new(-1, &e.to_string()),
+            })?;
             Ok(json!({"encrypted": vault.encrypted()}))
         }
         // Forgotten password: delete the wallets' files and start again without them.
