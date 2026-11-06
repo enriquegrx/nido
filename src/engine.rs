@@ -732,7 +732,7 @@ fn wallet_key(external: &str) -> String {
 /// Load a wallet from a persisted ChangeSet JSON file, returning the wallet and the
 /// aggregate ChangeSet it was built from (so the caller can keep extending it).
 fn load_persisted(path: &Path, ext: &'static str, chg: &'static str) -> Result<(Wallet, ChangeSet)> {
-    let json = std::fs::read_to_string(path)?;
+    let json = crate::vault::read_to_string(path)?;
     let cs: ChangeSet = serde_json::from_str(&json)?;
     let wallet = Wallet::load()
         .descriptor(KeychainKind::External, Some(ext))
@@ -745,7 +745,7 @@ fn load_persisted(path: &Path, ext: &'static str, chg: &'static str) -> Result<(
 
 /// Serialize the aggregate ChangeSet to the persist file (full rewrite).
 fn persist_changeset(path: &Path, cs: &ChangeSet) -> Result<()> {
-    std::fs::write(path, serde_json::to_string(cs)?)?;
+    crate::vault::write(path, serde_json::to_string(cs)?)?;
     Ok(())
 }
 
@@ -798,7 +798,7 @@ fn meta_path(path: &Path) -> PathBuf {
 }
 
 fn read_meta(path: &Path) -> Option<serde_json::Value> {
-    let json = std::fs::read_to_string(meta_path(path)).ok()?;
+    let json = crate::vault::read_to_string(&meta_path(path)).ok()?;
     serde_json::from_str(&json).ok()
 }
 
@@ -813,7 +813,7 @@ fn read_gap_pending(path: &Path) -> bool {
 
 fn write_meta(path: &Path, start_height: u32, gap_pending: bool) -> Result<()> {
     let meta = serde_json::json!({ "start_height": start_height, "gap_pending": gap_pending });
-    std::fs::write(meta_path(path), meta.to_string())?;
+    crate::vault::write(&meta_path(path), meta.to_string())?;
     Ok(())
 }
 
@@ -948,6 +948,26 @@ mod tests {
         write_meta(&p, 240_000, true).unwrap();
         assert_eq!(read_start_height(&p), Some(240_000));
         assert!(read_gap_pending(&p), "a wallet saved mid-fill is recovered again");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn with_a_password_the_wallet_and_its_scan_height_are_saved_encrypted() {
+        let dir = std::env::temp_dir().join(format!("nido-meta-cifrado-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault = crate::vault::Vault::open(dir.clone(), vec![dir.clone()]);
+        vault.set_password(Some("secreta"), None).unwrap();
+        let p = dir.join("abcdef0123456789.json");
+        write_meta(&p, 240_000, false).unwrap();
+        persist_changeset(&p, &ChangeSet::default()).unwrap();
+        for file in [p.clone(), meta_path(&p)] {
+            let raw = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).to_string();
+            assert!(raw.starts_with("NIDO-CIFRADO-1") && !raw.contains("240000"), "{file:?}");
+        }
+        assert_eq!(read_start_height(&p), Some(240_000));
+        let cs: ChangeSet = serde_json::from_str(&crate::vault::read_to_string(&p).unwrap()).unwrap();
+        assert_eq!(cs, ChangeSet::default());
+        vault.forget().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

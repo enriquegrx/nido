@@ -179,7 +179,7 @@ impl AppState {
     /// startup, Sparrow finds them loaded when it reconnects.
     pub fn restore_wallets(&self) -> Vec<(String, Vec<Value>)> {
         let Some(path) = self.wallets_path() else { return Vec::new() };
-        let Ok(json) = std::fs::read_to_string(&path) else { return Vec::new() };
+        let Ok(json) = crate::vault::read_to_string(&path) else { return Vec::new() };
         let saved: HashMap<String, Vec<Value>> = match serde_json::from_str(&json) {
             Ok(saved) => saved,
             Err(e) => {
@@ -203,7 +203,7 @@ impl AppState {
         let tmp = path.with_extension("json.tmp");
         let saved = serde_json::to_string(wallets)
             .map_err(std::io::Error::other)
-            .and_then(|json| std::fs::write(&tmp, json))
+            .and_then(|json| crate::vault::write(&tmp, json))
             .and_then(|()| std::fs::rename(&tmp, &path));
         if let Err(e) = saved {
             tracing::warn!("no se pudieron guardar las wallets en {path:?}: {e}");
@@ -211,3 +211,28 @@ impl AppState {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_a_password_the_imported_descriptors_are_saved_encrypted() {
+        let dir = std::env::temp_dir().join(format!("nido-state-cifrado-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let vault = crate::vault::Vault::open(dir.clone(), vec![dir.clone()]);
+        vault.set_password(Some("secreta"), None).unwrap();
+        let desc = serde_json::json!({"desc": "wpkh(xpub-de-prueba/0/*)", "internal": false});
+        AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None)
+            .import_descriptors("cormorant", vec![desc.clone()]);
+        let raw = String::from_utf8_lossy(&std::fs::read(dir.join("core-wallets.json")).unwrap()).to_string();
+        assert!(!raw.contains("xpub-de-prueba") && !raw.contains("cormorant"));
+
+        let _locked = crate::vault::Vault::open(dir.clone(), vec![dir.clone()]);
+        let again = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        assert!(again.restore_wallets().is_empty(), "locked: nothing to restore");
+        vault.unlock("secreta").unwrap();
+        assert_eq!(again.restore_wallets(), vec![("cormorant".to_string(), vec![desc])]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+}

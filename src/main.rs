@@ -22,6 +22,7 @@ mod rpc;
 mod scanner;
 mod state;
 mod ui;
+mod vault;
 mod wallet_names;
 mod wallet_scan;
 

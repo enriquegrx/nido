@@ -22,18 +22,13 @@ impl WalletNames {
     /// The names saved in `dir`, if there is one. An unreadable file starts empty.
     pub fn open(dir: Option<&Path>) -> WalletNames {
         let path = dir.map(|dir| dir.join("wallet-names.json"));
-        let names = path
-            .as_deref()
-            .and_then(|p| std::fs::read_to_string(p).ok())
-            .and_then(|json| match serde_json::from_str(&json) {
-                Ok(names) => Some(names),
-                Err(e) => {
-                    tracing::warn!("no se pudieron leer los nombres de las wallets: {e}");
-                    None
-                }
-            })
-            .unwrap_or_default();
+        let names = load(path.as_deref());
         WalletNames { path, names: Mutex::new(names) }
+    }
+
+    /// Read the names again: once the wallets are unlocked, or after they were forgotten.
+    pub fn reload(&self) {
+        *self.names.lock().unwrap() = load(self.path.as_deref());
     }
 
     pub fn get(&self, wallet: &str) -> Option<String> {
@@ -67,11 +62,23 @@ impl WalletNames {
     }
 }
 
+fn load(path: Option<&Path>) -> BTreeMap<String, String> {
+    path.and_then(|p| crate::vault::read_to_string(p).ok())
+        .and_then(|json| match serde_json::from_str(&json) {
+            Ok(names) => Some(names),
+            Err(e) => {
+                tracing::warn!("no se pudieron leer los nombres de las wallets: {e}");
+                None
+            }
+        })
+        .unwrap_or_default()
+}
+
 /// Write `contents` to a file beside `path` first, then rename it, so a crash never leaves
 /// a half-written file.
 fn write_atomically(path: &Path, contents: &str) -> Result<()> {
     let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, contents)?;
+    crate::vault::write(&tmp, contents)?;
     std::fs::rename(&tmp, path)?;
     Ok(())
 }
@@ -106,6 +113,27 @@ mod tests {
         assert!(names.set("abc", &long).is_err());
         assert_eq!(names.get("abc"), Some("Diario".to_string()));
         assert!(names.set("abc", &"ñ".repeat(MAX_NAME_CHARS)).is_ok(), "characters, not bytes");
+    }
+
+    #[test]
+    fn with_a_password_names_are_saved_encrypted_and_read_once_unlocked() {
+        let d = dir("cifrado");
+        let vault = crate::vault::Vault::open(d.clone(), vec![d.clone()]);
+        vault.set_password(Some("secreta"), None).unwrap();
+        WalletNames::open(Some(&d)).set("abc", "Ahorros").unwrap();
+        assert!(!String::from_utf8_lossy(&std::fs::read(d.join("wallet-names.json")).unwrap()).contains("Ahorros"));
+
+        let vault = crate::vault::Vault::open(d.clone(), vec![d.clone()]);
+        let names = WalletNames::open(Some(&d));
+        assert_eq!(names.get("abc"), None, "locked: no names yet");
+        assert!(names.set("abc", "Otra").is_err(), "nothing written while locked");
+        vault.unlock("secreta").unwrap();
+        names.reload();
+        assert_eq!(names.get("abc"), Some("Ahorros".to_string()));
+        vault.forget().unwrap();
+        names.reload();
+        assert_eq!(names.get("abc"), None);
+        std::fs::remove_dir_all(&d).unwrap();
     }
 
     #[test]
