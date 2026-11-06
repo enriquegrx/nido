@@ -14,7 +14,6 @@
 //! checked against its stored header, so a corrupted file is noticed instead of used.
 
 use std::fs::{File, OpenOptions};
-use std::os::unix::fs::FileExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -28,6 +27,7 @@ use bdk_wallet::bitcoin::hashes::Hash;
 use bip157::chain::BlockHeaderChanges;
 use bip157::Event;
 
+use crate::header_store::{read_at, write_at};
 use crate::scanner::NodeConfig;
 
 const INDEX_BYTES: u64 = 8;
@@ -279,7 +279,7 @@ impl FilterStore {
             return None;
         }
         let mut buf = [0u8; HEADER_BYTES as usize];
-        self.headers.read_exact_at(&mut buf, (height - self.start) as u64 * HEADER_BYTES).ok()?;
+        read_at(&self.headers, &mut buf, (height - self.start) as u64 * HEADER_BYTES).ok()?;
         Some(FilterHeader::from_byte_array(buf))
     }
 
@@ -289,12 +289,12 @@ impl FilterStore {
             bail!("filtro de la altura {height} cuando el almacén espera la {}", self.next_height());
         }
         let header = BlockFilter::new(content).filter_header(&self.last_header);
-        self.filters.write_all_at(content, self.filters_len)?;
+        write_at(&self.filters, content, self.filters_len)?;
         let end = self.filters_len + content.len() as u64;
         let at = self.count as u64;
-        self.headers.write_all_at(header.as_byte_array(), at * HEADER_BYTES)?;
+        write_at(&self.headers, header.as_byte_array(), at * HEADER_BYTES)?;
         // Last: an index entry means the filter and its header are complete.
-        self.index.write_all_at(&end.to_le_bytes(), at * INDEX_BYTES)?;
+        write_at(&self.index, &end.to_le_bytes(), at * INDEX_BYTES)?;
         self.filters_len = end;
         self.count += 1;
         self.last_header = header;
@@ -330,7 +330,7 @@ impl FilterStore {
             bail!("índice dañado en la altura {height}: almacén dañado en {:?}", self.dir);
         }
         let mut content = vec![0u8; (end - begin) as usize];
-        self.filters.read_exact_at(&mut content, begin)?;
+        read_at(&self.filters, &mut content, begin)?;
         let prev = match height.checked_sub(1) {
             Some(below) => self.header(below).ok_or_else(|| anyhow!("sin cabecera bajo {height}"))?,
             None => self.anchor,
@@ -344,7 +344,7 @@ impl FilterStore {
 
     fn end_of(&self, i: u32) -> Result<u64> {
         let mut buf = [0u8; INDEX_BYTES as usize];
-        self.index.read_exact_at(&mut buf, i as u64 * INDEX_BYTES)?;
+        read_at(&self.index, &mut buf, i as u64 * INDEX_BYTES)?;
         Ok(u64::from_le_bytes(buf))
     }
 
@@ -357,8 +357,7 @@ impl FilterStore {
             0 => self.anchor,
             _ => {
                 let mut buf = [0u8; HEADER_BYTES as usize];
-                self.headers
-                    .read_exact_at(&mut buf, (count - 1) as u64 * HEADER_BYTES)
+                read_at(&self.headers, &mut buf, (count - 1) as u64 * HEADER_BYTES)
                     .map_err(|e| anyhow!("no se pudo leer la cabecera {} del almacén: {e}", self.start + count - 1))?;
                 FilterHeader::from_byte_array(buf)
             }
@@ -688,7 +687,7 @@ mod tests {
         store.append(1, &filter(1)).unwrap();
         store.append(2, &filter(2)).unwrap();
         // The second entry ends before the first one does.
-        store.index.write_all_at(&1u64.to_le_bytes(), INDEX_BYTES).unwrap();
+        write_at(&store.index, &1u64.to_le_bytes(), INDEX_BYTES).unwrap();
         let err = store.read(2).unwrap_err().to_string();
         assert!(err.contains("índice dañado"), "{err}");
         std::fs::remove_dir_all(&d).unwrap();
@@ -731,7 +730,7 @@ mod tests {
         let end0 = store.end_of(0).unwrap();
         store.append(1, &filter(2)).unwrap();
         store.append(2, &filter(3)).unwrap();
-        store.filters.write_all_at(&[0xff], end0 + 2).unwrap();
+        write_at(&store.filters, &[0xff], end0 + 2).unwrap();
         assert!(store.read(1).is_err());
         // What the gap fill does with a damaged filter.
         store.truncate(1).unwrap();
@@ -750,7 +749,7 @@ mod tests {
         let d = dir("damaged");
         let mut store = FilterStore::open(&d, 0, anchor()).unwrap();
         store.append(0, &filter(1)).unwrap();
-        store.filters.write_all_at(&[0xff], 2).unwrap();
+        write_at(&store.filters, &[0xff], 2).unwrap();
         let err = store.read(0).unwrap_err().to_string();
         assert!(err.contains("no coincide con su cabecera"), "{err}");
         std::fs::remove_dir_all(&d).unwrap();

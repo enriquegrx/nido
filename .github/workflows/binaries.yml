@@ -1,0 +1,76 @@
+name: binaries
+
+# Plain nido binaries for macOS (one universal file for Apple Silicon and Intel) and
+# Windows. Each is started and asked for its credentials before it is uploaded.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    # Also when this workflow changes on a branch: workflow_dispatch only runs from main.
+    branches: ["**"]
+    paths: [".github/workflows/binaries.yml"]
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            name: nido-macos-universal
+            exe: nido
+          - os: windows-latest
+            name: nido-windows-x86_64
+            exe: nido.exe
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ runner.os == 'macOS' && 'aarch64-apple-darwin,x86_64-apple-darwin' || '' }}
+      - uses: Swatinem/rust-cache@v2
+      - name: Build (macOS, universal)
+        if: runner.os == 'macOS'
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          mkdir -p dist
+          lipo -create -output dist/nido \
+            target/aarch64-apple-darwin/release/neutrino \
+            target/x86_64-apple-darwin/release/neutrino
+          lipo -info dist/nido
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: |
+          cargo build --release --locked
+          mkdir -p dist
+          cp target/release/neutrino.exe dist/nido.exe
+      - name: Start it and ask for its credentials
+        env:
+          NIDO_RPC_PASSWORD: ci-secret
+        run: |
+          dist/${{ matrix.exe }} --version
+          dist/${{ matrix.exe }} --network signet --listen-port 38332 --rpc-user nido \
+            --data-dir "$RUNNER_TEMP/nido" > "$RUNNER_TEMP/nido.log" 2>&1 &
+          rpc() {
+            curl -fsS --retry 20 --retry-connrefused --retry-delay 1 -u nido:ci-secret \
+              -H 'Content-Type: application/json' \
+              -d "{\"jsonrpc\":\"1.0\",\"id\":\"ci\",\"method\":\"$1\",\"params\":[]}" \
+              http://127.0.0.1:38332/
+          }
+          rpc getrpcauth | tee "$RUNNER_TEMP/auth.json"
+          grep -q '"password":"ci-secret"' "$RUNNER_TEMP/auth.json"
+          rpc getdiskusage
+          echo
+          cat "$RUNNER_TEMP/nido.log"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.name }}
+          path: dist/${{ matrix.exe }}
+          if-no-files-found: error
