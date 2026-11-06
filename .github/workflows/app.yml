@@ -1,0 +1,133 @@
+name: app
+
+# Nido with its own window (Tauri, app/): a .dmg for macOS (universal) and an .msi and a
+# setup .exe for Windows. Each is opened, checked to have started nido, and shut down
+# before it is uploaded.
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+    # Also when the app changes on a branch: workflow_dispatch only runs from main.
+    branches: ["**"]
+    paths:
+      - ".github/workflows/app.yml"
+      - "app/**"
+
+permissions:
+  contents: read
+
+# A newer push to the same branch replaces the run in progress (macOS minutes count x10).
+concurrency:
+  group: app-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  TAURI_CLI: "@tauri-apps/cli@2.12.4"
+
+jobs:
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            app -> target
+      - name: Build nido (universal) as the app's sidecar
+        run: |
+          cargo build --release --locked --target aarch64-apple-darwin
+          cargo build --release --locked --target x86_64-apple-darwin
+          mkdir -p app/binaries
+          # The universal build compiles each architecture apart, and each looks for its own.
+          for arch in aarch64 x86_64; do
+            cp target/$arch-apple-darwin/release/neutrino app/binaries/nido-$arch-apple-darwin
+          done
+          lipo -create -output app/binaries/nido-universal-apple-darwin \
+            target/aarch64-apple-darwin/release/neutrino \
+            target/x86_64-apple-darwin/release/neutrino
+      - name: Build Nido.app and the .dmg
+        working-directory: app
+        run: npx --yes "$TAURI_CLI" build --ci --target universal-apple-darwin --bundles app,dmg
+      - name: Open the app, quit it, open it again and shut Nido down from its RPC
+        run: |
+          app=$(ls -d app/target/universal-apple-darwin/release/bundle/macos/Nido.app)
+          codesign --verify --deep "$app"
+          ls "$app/Contents/MacOS"
+          rpc() {
+            curl -fsS --retry 30 --retry-connrefused --retry-delay 1 -u nido:nido \
+              -H 'Content-Type: application/json' \
+              -d "{\"jsonrpc\":\"1.0\",\"id\":\"ci\",\"method\":\"$1\",\"params\":[]}" \
+              http://127.0.0.1:8332/
+          }
+          gone() {
+            for i in $(seq 30); do pgrep -x nido >/dev/null || pgrep -x nido-app >/dev/null || return 0; sleep 1; done
+            pgrep -lx nido; pgrep -lx nido-app; return 1
+          }
+          # Quitting the app shuts Nido down.
+          open "$app"
+          rpc getblockchaininfo | grep -q '"chain":"mainnet"'
+          pgrep -lx nido-app
+          osascript -e 'quit app "Nido"'
+          gone
+          # Shutting Nido down (its interface's button) closes the app.
+          open "$app"
+          rpc getblockchaininfo | grep -q '"chain":"mainnet"'
+          rpc stop
+          gone
+          cat "$HOME/Library/Application Support/Nido/mainnet/nido.log"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nido-app-macos-dmg
+          path: app/target/universal-apple-darwin/release/bundle/dmg/*.dmg
+          if-no-files-found: error
+
+  windows:
+    runs-on: windows-latest
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            app -> target
+      - name: Build nido.exe as the app's sidecar
+        run: |
+          cargo build --release --locked
+          mkdir -p app/binaries
+          cp target/release/neutrino.exe app/binaries/nido-x86_64-pc-windows-msvc.exe
+      - name: Build the .msi and the setup .exe
+        working-directory: app
+        run: npx --yes "$TAURI_CLI" build --ci --bundles msi,nsis
+      - name: Open the app and shut Nido down from its RPC
+        run: |
+          ls app/target/release
+          app/target/release/nido-app.exe &
+          rpc() {
+            curl -fsS --retry 30 --retry-connrefused --retry-delay 1 -u nido:nido \
+              -H 'Content-Type: application/json' \
+              -d "{\"jsonrpc\":\"1.0\",\"id\":\"ci\",\"method\":\"$1\",\"params\":[]}" \
+              http://127.0.0.1:8332/
+          }
+          running() { tasklist //FI "IMAGENAME eq $1" | grep -qi "$1"; }
+          rpc getblockchaininfo | grep -q '"chain":"mainnet"'
+          running nido-app.exe
+          # Shutting Nido down (its interface's button) closes the app.
+          rpc stop
+          for i in $(seq 30); do running nido.exe || running nido-app.exe || break; sleep 1; done
+          if running nido.exe || running nido-app.exe; then tasklist; exit 1; fi
+          cat "$LOCALAPPDATA/Nido/mainnet/nido.log"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: nido-app-windows
+          path: |
+            app/target/release/bundle/msi/*.msi
+            app/target/release/bundle/nsis/*.exe
+          if-no-files-found: error
