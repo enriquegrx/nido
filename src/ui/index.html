@@ -177,6 +177,7 @@ code { color: var(--cyan); word-break: break-all; }
 ol { margin: 0; padding-left: 2.4ch; }
 ol li { margin: 0 0 6px; }
 .connect { max-width: 78ch; }
+.eye { width: 1.1em; height: 1.1em; vertical-align: -0.2em; fill: none; stroke: currentColor; stroke-width: 1.4; }
 .hint { color: var(--fg-dim); margin-top: 14px; }
 .hints { color: var(--fg-dim); font-size: 12px; margin-top: 14px; }
 
@@ -244,12 +245,14 @@ ol li { margin: 0 0 6px; }
       <div class="section">## pasos</div>
       <ol>
         <li>En Sparrow, abre <b>Preferencias → Servidor</b> y elige <b>Bitcoin Core</b>.</li>
-        <li>Pon esta URL y la usuaria y contraseña con las que has entrado aquí.</li>
+        <li>Pon esta URL, la usuaria y la contraseña de abajo.</li>
         <li>Pulsa <b>Probar conexión</b> y abre o crea tu wallet: Nido empieza a buscar sus transacciones.</li>
       </ol>
       <div class="hr"></div>
       <div class="kv">
         <span>url</span><span><code id="url"></code> <button class="key" id="copy-url">copiar</button></span>
+        <span>usuaria</span><span><code id="rpc-user">…</code> <button class="key" id="copy-user">copiar</button></span>
+        <span>contraseña</span><span><code id="rpc-pass">••••••••••</code> <button class="key" id="show-pass" title="mostrar u ocultar" aria-label="mostrar u ocultar la contraseña"></button> <button class="key" id="copy-pass">copiar</button></span>
       </div>
       <p class="hint">Tus claves nunca salen de Sparrow: Nido solo conoce tus direcciones públicas y descarga los filtros de bloques (BIP 157/158) de nodos de la red.</p>
     </div>
@@ -733,6 +736,22 @@ document.querySelectorAll(".desk .win").forEach((w) => {
 $("help").onclick = (e) => { if (e.target === $("help")) $("help").classList.remove("on"); };
 $("url").textContent = location.origin;
 $("copy-url").onclick = () => copy(location.origin);
+
+// The password stays masked until the eye is clicked; copying works either way.
+const auth = { user: "", password: "", shown: false };
+// Inline SVG: the Nerd Font glyphs are missing on most Mac and Windows machines.
+const EYE = '<path d="M1 8s2.5-5 7-5 7 5 7 5-2.5 5-7 5-7-5-7-5z"/><circle cx="8" cy="8" r="2"/>';
+const EYE_OFF = EYE + '<path d="M2 2l12 12"/>';
+function paintAuth() {
+  $("rpc-user").textContent = auth.user || "…";
+  $("rpc-pass").textContent = auth.shown ? auth.password : "••••••••••";
+  $("show-pass").innerHTML = `<svg class="eye" viewBox="0 0 16 16">${auth.shown ? EYE_OFF : EYE}</svg>`;
+}
+paintAuth();
+rpc("getrpcauth").then((a) => { Object.assign(auth, a); paintAuth(); }).catch(() => {});
+$("show-pass").onclick = () => { auth.shown = !auth.shown; paintAuth(); };
+$("copy-user").onclick = () => copy(auth.user);
+$("copy-pass").onclick = () => copy(auth.password);
 
 function moveSelection(step) {
   if (!view.wallets.length) return;

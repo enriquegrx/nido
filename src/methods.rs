@@ -561,6 +561,8 @@ pub async fn dispatch(
             Ok(json!({"walletname": w, "scanning": scanning}))
         }
         "uptime" => Ok(json!(state.uptime_secs())),
+        // For the connect tab: only an authenticated caller gets here, so it already knows them.
+        "getrpcauth" => Ok(json!({"user": state.rpc_user, "password": state.rpc_password})),
         "getblockhash" => {
             let height = param_u64(params, 0);
             if let Some(headers) = &state.headers {
@@ -1148,6 +1150,12 @@ mod tests {
         assert_eq!(long.code, -8);
         let cleared = dispatch(&s, None, "setwalletname", &json!([id, ""])).await.unwrap();
         assert_eq!(cleared["name"], Value::Null);
+    }
+
+    #[tokio::test]
+    async fn rpc_auth_returns_the_credentials_sparrow_needs() {
+        let auth = dispatch(&state(), None, "getrpcauth", &json!([])).await.unwrap();
+        assert_eq!(auth, json!({"user": "u", "password": "p"}));
     }
 
     #[tokio::test]
