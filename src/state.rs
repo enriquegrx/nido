@@ -64,6 +64,10 @@ pub struct AppState {
     pub desktop: Option<Desktop>,
     /// Set with the shutdown when Nido must come back up, on the network just chosen.
     pub restart: std::sync::atomic::AtomicBool,
+    /// The optional encryption of the wallets' files; there is none without --data-dir.
+    pub vault: Option<crate::vault::Vault>,
+    /// Notified when the wallets are unlocked, or forgotten: they can be restored.
+    pub unlocked: tokio::sync::Notify,
 }
 
 /// The desktop app's side of Nido.
@@ -112,6 +116,8 @@ impl AppState {
             ui_token: None,
             desktop: None,
             restart: std::sync::atomic::AtomicBool::new(false),
+            vault: None,
+            unlocked: tokio::sync::Notify::new(),
             names: crate::wallet_names::WalletNames::open(data_dir.as_deref()),
             peer_book,
             birthday,
@@ -121,6 +127,18 @@ impl AppState {
             start: Instant::now(),
             wallets: Mutex::new(HashMap::new()),
             engines: Arc::new(RwLock::new(Vec::new())),
+        }
+    }
+
+    /// The wallets are encrypted and still waiting for their password.
+    pub fn locked(&self) -> bool {
+        self.vault.as_ref().is_some_and(|v| v.locked())
+    }
+
+    /// Wait until the wallets can be read: right away unless they are locked.
+    pub async fn wait_unlocked(&self) {
+        while self.locked() {
+            self.unlocked.notified().await;
         }
     }
 

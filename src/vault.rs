@@ -64,6 +64,18 @@ struct Config {
     check: String,
 }
 
+/// The password given does not open the wallets.
+#[derive(Debug)]
+pub struct WrongPassword;
+
+impl std::fmt::Display for WrongPassword {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("wrong password")
+    }
+}
+
+impl std::error::Error for WrongPassword {}
+
 fn locked() -> io::Error {
     io::Error::new(io::ErrorKind::PermissionDenied, "Nido is locked: its password is needed")
 }
@@ -209,6 +221,11 @@ impl Vault {
         vault
     }
 
+    /// The data dirs whose wallet files it covers.
+    pub fn dirs(&self) -> &[PathBuf] {
+        &self.dirs
+    }
+
     pub fn encrypted(&self) -> bool {
         self.home.join(CONFIG).exists()
     }
@@ -281,7 +298,7 @@ impl Vault {
         let key = Self::data_key(&config, password)?.filter(|k| Self::checks(&config, k));
         match key {
             Some(key) => self.unlock_with(key),
-            None => bail!("wrong password"),
+            None => return Err(WrongPassword.into()),
         }
     }
 
@@ -300,7 +317,7 @@ impl Vault {
         }
         let Some(key) = Self::data_key(&config, current.unwrap_or_default())?.filter(|k| Self::checks(&config, k))
         else {
-            bail!("wrong password");
+            return Err(WrongPassword.into());
         };
         match new {
             Some(new) => self.write_config(new, &key),
@@ -337,6 +354,9 @@ impl Vault {
 
     /// Leave the data key, encrypted with `secret`, for the Nido that replaces this one.
     pub fn hand_over(&self, secret: &str) -> Result<()> {
+        if secret.is_empty() {
+            bail!("an empty secret would hand the key to anyone");
+        }
         let locks = LOCKS.read().unwrap();
         let Some(Lock::Open(key)) = self.dirs.first().and_then(|dir| locks.get(dir)) else {
             return Ok(());
@@ -345,11 +365,13 @@ impl Vault {
         Ok(())
     }
 
-    /// Unlock with the data key the previous Nido left, if `secret` opens it. It is used once.
-    pub fn take_over(&self, secret: &str) -> bool {
+    /// Unlock with the data key the previous Nido left, if `secret` opens it. It is used
+    /// once: without the secret it is only thrown away.
+    pub fn take_over(&self, secret: Option<&str>) -> bool {
         let path = self.home.join(SESSION);
         let Ok(data) = std::fs::read(&path) else { return false };
         let _ = std::fs::remove_file(&path);
+        let Some(secret) = secret.filter(|s| !s.is_empty()) else { return false };
         let Ok(Some(config)) = self.config() else { return false };
         match open_key(&session_key(secret), &data).filter(|k| Self::checks(&config, k)) {
             Some(key) => self.unlock_with(key).is_ok(),
@@ -496,14 +518,14 @@ mod tests {
         assert!(!String::from_utf8_lossy(&std::fs::read(home.join(SESSION)).unwrap()).is_empty());
 
         let next = vault(&home);
-        assert!(!next.take_over("otro-token"));
+        assert!(!next.take_over(Some("otro-token")));
         assert!(next.locked());
         assert!(!home.join(SESSION).exists(), "a wrong secret uses it up too");
 
         v.unlock("secreta").unwrap();
         v.hand_over("token-de-la-ventana").unwrap();
         let next = vault(&home);
-        assert!(next.take_over("token-de-la-ventana"));
+        assert!(next.take_over(Some("token-de-la-ventana")));
         assert!(!next.locked());
         assert_eq!(read_to_string(&wallets).unwrap(), DESC);
         assert!(!home.join(SESSION).exists());

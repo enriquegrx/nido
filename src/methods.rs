@@ -385,6 +385,11 @@ pub async fn dispatch(
     method: &str,
     params: &Value,
 ) -> Result<Value, RpcError> {
+    // Encrypted wallets wait for their password: until then only the interface's lock screen
+    // is served. Sparrow is told why, as Core tells it while it loads.
+    if state.locked() && !matches!(method, "getappinfo" | "unlockwallets" | "forgetwallets" | "stop") {
+        return Err(RpcError::new(-28, "Nido is locked: open it and enter the password of its wallets"));
+    }
     match method {
         // --- node / handshake ---
         "getnetworkinfo" => Ok(json!({
@@ -599,7 +604,50 @@ pub async fn dispatch(
                 "network": state.network,
                 "networks": crate::desktop::NETWORKS,
                 "ports": ports,
+                "encryptable": state.vault.is_some(),
+                "encrypted": state.vault.as_ref().is_some_and(|v| v.encrypted()),
+                "locked": state.locked(),
             }))
+        }
+        // The password of the wallets' files. Wrong is Core's "incorrect passphrase".
+        "unlockwallets" => {
+            let Some(vault) = state.vault.as_ref().filter(|_| state.locked()) else {
+                return Ok(json!(true));
+            };
+            let password = params.get(0).and_then(Value::as_str).unwrap_or_default();
+            vault.unlock(password).map_err(|e| match e.is::<crate::vault::WrongPassword>() {
+                true => RpcError::new(-14, "The password is not right"),
+                false => RpcError::new(-1, &e.to_string()),
+            })?;
+            state.names.reload();
+            state.unlocked.notify_one();
+            Ok(json!(true))
+        }
+        // Encrypt the wallets with a new password, change it, or decrypt them with an empty one.
+        "setwalletspassword" => {
+            let Some(vault) = &state.vault else {
+                return Err(RpcError::new(-8, "Nido runs without --data-dir: there are no wallet files to encrypt"));
+            };
+            let new = params.get(0).and_then(Value::as_str).filter(|p| !p.is_empty());
+            let current = params.get(1).and_then(Value::as_str);
+            vault.set_password(new, current).map_err(|e| match e.is::<crate::vault::WrongPassword>() {
+                true => RpcError::new(-14, "The current password is not right"),
+                false => RpcError::new(-1, &e.to_string()),
+            })?;
+            if vault.encrypted() {
+                crate::turn_log_off(vault.dirs());
+            }
+            Ok(json!({"encrypted": vault.encrypted()}))
+        }
+        // Forgotten password: delete the wallets' files and start again without them.
+        "forgetwallets" => {
+            let Some(vault) = state.vault.as_ref().filter(|_| state.locked()) else {
+                return Err(RpcError::new(-8, "Only locked wallets are forgotten: unlocked, remove their password instead"));
+            };
+            vault.forget().map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            state.names.reload();
+            state.unlocked.notify_one();
+            Ok(json!(true))
         }
         // Remember the network and restart on it; the app (or Nido itself) starts it again.
         "setnetwork" => {
@@ -1309,6 +1357,118 @@ mod tests {
             .await
             .expect("switching restarts Nido");
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    fn encryptable(dir: &std::path::Path) -> AppState {
+        let mut s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.to_path_buf()), None);
+        s.vault = Some(crate::vault::Vault::open(dir.to_path_buf(), vec![dir.to_path_buf()]));
+        s.names.reload();
+        s
+    }
+
+    fn vault_dir(name: &str) -> std::path::PathBuf {
+        let dir = std::env::temp_dir().join(format!("nido-cifrado-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[tokio::test]
+    async fn without_a_data_dir_there_is_nothing_to_encrypt() {
+        let s = state();
+        let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!((info["encryptable"].clone(), info["encrypted"].clone(), info["locked"].clone()), (json!(false), json!(false), json!(false)));
+        let err = dispatch(&s, None, "setwalletspassword", &json!(["secreta"])).await.unwrap_err();
+        assert_eq!(err.code, -8);
+        assert_eq!(dispatch(&s, None, "listwallets", &json!([])).await.unwrap(), json!([]));
+    }
+
+    #[tokio::test]
+    async fn encrypted_wallets_wait_for_their_password_and_sparrow_is_told_why() {
+        let dir = vault_dir("espera");
+        std::fs::write(dir.join("nido.log"), "rellenando las alturas 840000 a 840100").unwrap();
+        let s = encryptable(&dir);
+        s.create_wallet("cormorant");
+        s.names.set("0123456789abcdef", "Ahorros").unwrap();
+        let reply = dispatch(&s, None, "setwalletspassword", &json!(["secreta"])).await.unwrap();
+        assert_eq!(reply, json!({"encrypted": true}));
+        assert!(!dir.join("nido.log").exists(), "the log told the heights scanned");
+        let raw = String::from_utf8_lossy(&std::fs::read(dir.join("core-wallets.json")).unwrap()).to_string();
+        assert!(!raw.contains("cormorant"));
+
+        // Opened again.
+        let s = encryptable(&dir);
+        let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!((info["encrypted"].clone(), info["locked"].clone()), (json!(true), json!(true)));
+        for method in ["getblockchaininfo", "listwallets", "getnetworkinfo", "setwalletspassword"] {
+            let err = dispatch(&s, None, method, &json!([])).await.unwrap_err();
+            assert_eq!((err.code, err.message.contains("locked")), (-28, true), "{method}");
+        }
+        assert_eq!(s.restore_wallets(), vec![], "nothing read while locked");
+        let wrong = dispatch(&s, None, "unlockwallets", &json!(["mala"])).await.unwrap_err();
+        assert_eq!(wrong.code, -14);
+        assert!(s.locked());
+
+        assert_eq!(dispatch(&s, None, "unlockwallets", &json!(["secreta"])).await.unwrap(), json!(true));
+        assert!(!s.locked());
+        tokio::time::timeout(std::time::Duration::from_secs(1), s.wait_unlocked()).await.expect("restoring starts");
+        assert_eq!(s.restore_wallets(), vec![("cormorant".to_string(), vec![])]);
+        assert_eq!(s.names.get("0123456789abcdef"), Some("Ahorros".to_string()));
+        assert_eq!(dispatch(&s, None, "listwallets", &json!([])).await.unwrap(), json!(["cormorant"]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_wallets_password_changes_and_goes_with_the_current_one() {
+        let dir = vault_dir("cambio");
+        let s = encryptable(&dir);
+        s.create_wallet("cormorant");
+        dispatch(&s, None, "setwalletspassword", &json!(["vieja"])).await.unwrap();
+        let wrong = dispatch(&s, None, "setwalletspassword", &json!(["nueva", "mala"])).await.unwrap_err();
+        assert_eq!(wrong.code, -14);
+        dispatch(&s, None, "setwalletspassword", &json!(["nueva", "vieja"])).await.unwrap();
+
+        let s = encryptable(&dir);
+        assert_eq!(dispatch(&s, None, "unlockwallets", &json!(["vieja"])).await.unwrap_err().code, -14);
+        dispatch(&s, None, "unlockwallets", &json!(["nueva"])).await.unwrap();
+        let reply = dispatch(&s, None, "setwalletspassword", &json!(["", "nueva"])).await.unwrap();
+        assert_eq!(reply, json!({"encrypted": false}));
+        assert!(std::fs::read_to_string(dir.join("core-wallets.json")).unwrap().contains("cormorant"));
+        let s = encryptable(&dir);
+        assert!(!s.locked());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_forgotten_password_deletes_the_wallets_and_starts_again() {
+        let dir = vault_dir("olvido");
+        let s = encryptable(&dir);
+        s.create_wallet("cormorant");
+        s.names.set("0123456789abcdef", "Ahorros").unwrap();
+        dispatch(&s, None, "setwalletspassword", &json!(["secreta"])).await.unwrap();
+        let unlocked = dispatch(&s, None, "forgetwallets", &json!([])).await.unwrap_err();
+        assert_eq!(unlocked.code, -8, "open wallets are not deleted by mistake");
+
+        let s = encryptable(&dir);
+        assert_eq!(dispatch(&s, None, "forgetwallets", &json!([])).await.unwrap(), json!(true));
+        assert!(!s.locked());
+        let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["encrypted"], json!(false));
+        assert!(!dir.join("core-wallets.json").exists() && !dir.join("wallet-names.json").exists());
+        assert_eq!(s.names.get("0123456789abcdef"), None);
+        assert_eq!(dispatch(&s, None, "listwallets", &json!([])).await.unwrap(), json!([]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_locked_nido_still_stops() {
+        let dir = vault_dir("apagar");
+        let s = encryptable(&dir);
+        dispatch(&s, None, "setwalletspassword", &json!(["secreta"])).await.unwrap();
+        let s = encryptable(&dir);
+        assert!(s.locked());
+        assert_eq!(dispatch(&s, None, "stop", &json!([])).await.unwrap(), json!("Nido stopping"));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]

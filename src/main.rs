@@ -169,6 +169,48 @@ fn opens_browser(args: &Args, terminal: bool) -> bool {
     !args.no_browser && (args.app || terminal)
 }
 
+/// The app's log file, when it writes one.
+static LOG_FILE: std::sync::Mutex<Option<std::fs::File>> = std::sync::Mutex::new(None);
+/// Set once the wallets are encrypted: the log tells the heights of the blocks scanned, which
+/// tell when the wallets received, so nothing more is logged.
+static LOG_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+struct Log;
+
+impl std::io::Write for Log {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if LOG_OFF.load(std::sync::atomic::Ordering::Relaxed) {
+            return Ok(buf.len());
+        }
+        match LOG_FILE.lock().unwrap().as_mut() {
+            Some(file) => file.write(buf),
+            None => std::io::stdout().write(buf),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        match LOG_FILE.lock().unwrap().as_mut() {
+            Some(file) => file.flush(),
+            None => std::io::stdout().flush(),
+        }
+    }
+}
+
+/// Stop logging for good, and delete the log files of `dirs`: the wallets are encrypted.
+pub(crate) fn turn_log_off(dirs: &[std::path::PathBuf]) {
+    LOG_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+    *LOG_FILE.lock().unwrap() = None;
+    for dir in dirs {
+        let _ = std::fs::remove_file(dir.join("nido.log"));
+    }
+}
+
+fn new_secret() -> String {
+    let mut bytes = [0u8; 24];
+    getrandom::fill(&mut bytes).expect("no randomness for a secret");
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
 /// The app has no terminal to log to: it writes nido.log in its data dir instead.
 fn init_logging(args: &Args) {
     let file = match (&args.data_dir, args.app) {
@@ -177,14 +219,9 @@ fn init_logging(args: &Args) {
             .ok(),
         _ => None,
     };
-    match file {
-        Some(f) => tracing_subscriber::fmt()
-            .with_target(false)
-            .with_ansi(false)
-            .with_writer(std::sync::Mutex::new(f))
-            .init(),
-        None => tracing_subscriber::fmt().with_target(false).init(),
-    }
+    let ansi = file.is_none();
+    *LOG_FILE.lock().unwrap() = file;
+    tracing_subscriber::fmt().with_target(false).with_ansi(ansi).with_writer(|| Log).init();
 }
 
 #[tokio::main]
@@ -244,6 +281,23 @@ async fn main() {
     if let (true, Some(base)) = (args.switchable, args.base.clone()) {
         state.desktop = Some(state::Desktop { base, supervised });
     }
+    // The app keeps one password for the wallets of every network; Nido alone, for its data dir.
+    if let Some(data_dir) = args.data_dir.clone() {
+        let mut dirs: Vec<_> = match &args.base {
+            Some(base) => desktop::NETWORKS.iter().map(|n| base.join(n)).collect(),
+            None => Vec::new(),
+        };
+        if !dirs.contains(&data_dir) {
+            dirs.push(data_dir.clone());
+        }
+        let vault = vault::Vault::open(args.base.clone().unwrap_or(data_dir), dirs);
+        if vault.encrypted() {
+            turn_log_off(vault.dirs());
+        }
+        // Back from a network switch: the Nido before left the key, so no password again.
+        vault.take_over(state.ui_token.as_deref());
+        state.vault = Some(vault);
+    }
     // Sync block headers from startup, before any wallet connects, so birthdays can
     // be turned into start heights from the chain itself.
     state.headers = Some(headers::HeaderChain::start(
@@ -280,10 +334,14 @@ async fn main() {
         tokio::spawn(cbf_probe::discover(state.peer_book.clone(), state.network_kind));
     }
     let state = Arc::new(state);
-    // Wallets imported before the last stop start scanning again, as Core loads its wallets.
+    // Wallets imported before the last stop start scanning again, as Core loads its wallets:
+    // encrypted ones, once their password is given.
     tokio::spawn({
         let state = state.clone();
-        async move { methods::restore_wallets(&state).await }
+        async move {
+            state.wait_unlocked().await;
+            methods::restore_wallets(&state).await
+        }
     });
 
     let app = Router::new()
@@ -311,6 +369,14 @@ async fn main() {
         std::process::exit(0);
     }
     tracing::info!("Nido se reinicia en la red elegida");
+    // The Nido that replaces this one opens the wallets with the key it leaves, encrypted with
+    // a secret the two of them alone hold: the window's, or a new one passed down.
+    let secret = state.ui_token.clone().filter(|t| !t.is_empty()).unwrap_or_else(new_secret);
+    if let Some(vault) = &state.vault {
+        if let Err(e) = vault.hand_over(&secret) {
+            tracing::warn!("no se pudo pasar la clave de las wallets al nuevo Nido: {e}");
+        }
+    }
     if supervised {
         // The app with its own window starts it again and points its window there.
         std::process::exit(RESTART_CODE);
@@ -318,7 +384,7 @@ async fn main() {
     // On its own (Nido.app, Nido.exe): start again the same way, on the chosen network.
     // The interface moves its tab to the new address itself.
     let exe = std::env::current_exe().expect("nido's own path");
-    if let Err(e) = std::process::Command::new(exe).args(restart_args(&argv)).spawn() {
+    if let Err(e) = std::process::Command::new(exe).args(restart_args(&argv)).env("NIDO_UI_TOKEN", &secret).spawn() {
         tracing::warn!("no se pudo volver a arrancar Nido: {e}");
     }
     std::process::exit(0);
