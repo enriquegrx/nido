@@ -60,7 +60,7 @@ jobs:
             curl -fsS --retry 20 --retry-connrefused --retry-delay 1 -u nido:nido \
               -H 'Content-Type: application/json' \
               -d "{\"jsonrpc\":\"1.0\",\"id\":\"ci\",\"method\":\"$1\",\"params\":[]}" \
-              http://127.0.0.1:8332/
+              http://127.0.0.1:8335/
           }
           rpc getblockchaininfo | grep -q '"chain":"mainnet"'
           log="$HOME/Library/Application Support/Nido/mainnet/nido.log"
@@ -121,7 +121,7 @@ jobs:
             curl -fsS --retry 20 --retry-connrefused --retry-delay 1 -u nido:nido \
               -H 'Content-Type: application/json' \
               -d "{\"jsonrpc\":\"1.0\",\"id\":\"ci\",\"method\":\"$1\",\"params\":[]}" \
-              http://127.0.0.1:8332/
+              http://127.0.0.1:8335/
           }
           rpc getblockchaininfo | grep -q '"chain":"mainnet"'
           log="$LOCALAPPDATA/Nido/mainnet/nido.log"

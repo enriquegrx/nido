@@ -43,9 +43,9 @@ use state::AppState;
 struct Args {
     #[arg(long, default_value = "127.0.0.1")]
     listen_host: String,
-    /// Default: the port Bitcoin Core's RPC uses on the network, which is what Sparrow
-    /// proposes: 8332 mainnet, 48332 testnet4, 38332 signet, 18332 testnet. On regtest it
-    /// is 8332, because bitcoind takes 18443 there.
+    /// Default: Nido's own port for the network, never one of Bitcoin Core's, so both can
+    /// run on one machine: 8335 mainnet, 48335 testnet4, 38335 signet, 18335 testnet,
+    /// 18445 regtest.
     #[arg(long)]
     listen_port: Option<u16>,
     #[arg(long, default_value = "nido")]
@@ -339,11 +339,11 @@ mod tests {
         let base = desktop::base_dir(env).unwrap();
 
         let first = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
-        assert_eq!((first.network(), first.port(), first.switchable), ("mainnet", 8332, true));
+        assert_eq!((first.network(), first.port(), first.switchable), ("mainnet", 8335, true));
 
         desktop::save_network(&base, "signet").unwrap();
         let args = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
-        assert_eq!((args.network(), args.port(), args.switchable), ("signet", 38332, true));
+        assert_eq!((args.network(), args.port(), args.switchable), ("signet", 38335, true));
         assert_eq!(args.data_dir, Some(base.join("signet")));
 
         // Fixed on the command line: the interface may not switch it.
@@ -355,12 +355,12 @@ mod tests {
     }
 
     #[test]
-    fn a_plain_start_listens_on_cores_port_for_its_network() {
+    fn a_plain_start_listens_on_nidos_port_for_its_network() {
         let port = |argv: &[&str]| with_app_defaults(Args::try_parse_from(argv).unwrap(), |_| None).port();
-        assert_eq!(port(&["nido"]), 8332, "regtest, as before");
-        assert_eq!(port(&["nido", "--network", "mainnet"]), 8332);
-        assert_eq!(port(&["nido", "--network", "signet"]), 38332);
-        assert_eq!(port(&["nido", "--network", "testnet4"]), 48332);
+        assert_eq!(port(&["nido"]), 18445, "regtest");
+        assert_eq!(port(&["nido", "--network", "mainnet"]), 8335);
+        assert_eq!(port(&["nido", "--network", "signet"]), 38335);
+        assert_eq!(port(&["nido", "--network", "testnet4"]), 48335);
         assert_eq!(port(&["nido", "--network", "signet", "--listen-port", "8332"]), 8332);
         let plain = with_app_defaults(Args::try_parse_from(["nido"]).unwrap(), |_| None);
         assert_eq!((plain.network(), plain.switchable), ("regtest", false));

@@ -1225,7 +1225,7 @@ mod tests {
         assert_eq!(info["switchable"], json!(true));
         assert_eq!(info["supervised"], json!(true));
         assert_eq!(info["networks"], json!(["mainnet", "testnet4", "signet"]));
-        assert_eq!(info["ports"]["signet"], json!(38332));
+        assert_eq!(info["ports"]["signet"], json!(38335));
 
         let unknown = dispatch(&s, None, "setnetwork", &json!(["regtest"])).await.unwrap_err();
         assert_eq!(unknown.code, -8);
@@ -1234,7 +1234,7 @@ mod tests {
         assert!(!s.restart.load(std::sync::atomic::Ordering::SeqCst));
 
         let reply = dispatch(&s, None, "setnetwork", &json!(["signet"])).await.unwrap();
-        assert_eq!(reply, json!({"network": "signet", "port": 38332, "restarting": true}));
+        assert_eq!(reply, json!({"network": "signet", "port": 38335, "restarting": true}));
         assert_eq!(crate::desktop::saved_network(&base).as_deref(), Some("signet"));
         assert!(s.restart.load(std::sync::atomic::Ordering::SeqCst));
         tokio::time::timeout(std::time::Duration::from_secs(1), s.shutdown.notified())

@@ -13,15 +13,15 @@ pub const DEFAULT_NETWORK: &str = "mainnet";
 /// Where the app keeps the network chosen in its interface, under its user folder.
 const CHOSEN_NETWORK: &str = "red";
 
-/// The port Bitcoin Core's RPC uses on `network`, which is what Sparrow proposes for it.
-/// On regtest it stays 8332: bitcoind takes 18443 there, and Nido runs next to it.
+/// Nido's own port on `network`, next to Bitcoin Core's (8332, 48332, 38332, 18332, 18443)
+/// but never on it: someone trying Nido may have Core running on the same machine.
 pub fn default_port(network: &str) -> u16 {
     match network {
-        "mainnet" | "bitcoin" => 8332,
-        "testnet4" => 48332,
-        "signet" => 38332,
-        "testnet" | "testnet3" => 18332,
-        _ => 8332,
+        "mainnet" | "bitcoin" => 8335,
+        "testnet4" => 48335,
+        "signet" => 38335,
+        "testnet" | "testnet3" => 18335,
+        _ => 18445,
     }
 }
 
@@ -128,13 +128,16 @@ mod tests {
     }
 
     #[test]
-    fn each_network_listens_where_core_does_so_sparrow_finds_it() {
-        assert_eq!(default_port("mainnet"), 8332);
-        assert_eq!(default_port("testnet4"), 48332);
-        assert_eq!(default_port("signet"), 38332);
-        assert_eq!(default_port("testnet"), 18332);
-        // bitcoind takes 18443 on regtest, and Nido runs next to it there.
-        assert_eq!(default_port("regtest"), 8332);
+    fn each_network_has_its_own_port_never_one_of_cores() {
+        assert_eq!(default_port("mainnet"), 8335);
+        assert_eq!(default_port("testnet4"), 48335);
+        assert_eq!(default_port("signet"), 38335);
+        assert_eq!(default_port("testnet"), 18335);
+        assert_eq!(default_port("regtest"), 18445);
+        let core = [8332, 48332, 38332, 18332, 18443, 8333, 48333, 38333, 18333, 18444];
+        for net in ["mainnet", "testnet4", "signet", "testnet", "regtest"] {
+            assert!(!core.contains(&default_port(net)), "{net}");
+        }
     }
 
     #[test]
