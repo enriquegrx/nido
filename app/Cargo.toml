@@ -1,0 +1,20 @@
+[package]
+name = "nido-app"
+version = "0.0.1-alpha"
+edition = "2021"
+description = "Nido in its own window: starts nido behind the scenes and shows its interface"
+publish = false
+
+# Its own workspace and lock: the nido service builds without Tauri.
+[workspace]
+
+[[bin]]
+name = "nido-app"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2.7.4", features = [] }
+
+[dependencies]
+tauri = { version = "2.12.5", features = ["tray-icon"] }
+getrandom = "0.3.4"

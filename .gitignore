@@ -29,3 +29,6 @@ scenarios/results/
 
 # Paquetes generados (packaging/deb/build.sh)
 /dist/
+/app/target/
+/app/binaries/
+/app/gen/
