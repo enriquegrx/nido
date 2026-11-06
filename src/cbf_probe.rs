@@ -188,6 +188,13 @@ mod tests {
                 version.services = services;
                 let raw = RawNetworkMessage::new(Magic::from(Network::Bitcoin), NetworkMessage::Version(version));
                 let _ = stream.write_all(&serialize(&raw)).await;
+                // Keep reading until the prober hangs up, as a real peer: closing with its
+                // version still unread makes Windows reset the connection, and the reset
+                // can discard our reply before the prober reads it.
+                tokio::spawn(async move {
+                    let mut buf = [0u8; 1024];
+                    while stream.read(&mut buf).await.map(|n| n > 0).unwrap_or(false) {}
+                });
             }
         });
         addr
