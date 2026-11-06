@@ -389,7 +389,13 @@ pub async fn dispatch(
         // --- node / handshake ---
         "getnetworkinfo" => Ok(json!({
             "version": 310100,
-            "subversion": "/Satoshi:31.1.0/",
+            // Sparrow prints it under "Server Banner" when testing the connection.
+            "subversion": concat!(
+                "/Nido:", env!("CARGO_PKG_VERSION"), "/\n",
+                "Consulta tu saldo y tus transacciones sin dar tus direcciones a ningún servidor:\n",
+                "Nido baja de la red de Bitcoin los filtros compactos de bloques (BIP 157/158) y\n",
+                "solo los bloques que pueden ser tuyos. Tus claves nunca salen de Sparrow."
+            ),
             "protocolversion": 70016,
             "localrelay": true,
             "networkactive": true,
@@ -1340,6 +1346,11 @@ mod tests {
         let s = state();
         let r = dispatch(&s, None, "getnetworkinfo", &json!([])).await.unwrap();
         assert!(r["version"].as_u64().unwrap() >= 240000); // Cormorant exige v24+
+        // Sparrow shows the subversion under "Server Banner" when testing the connection.
+        let banner = r["subversion"].as_str().unwrap();
+        let (agent, about) = banner.split_once('\n').expect("the agent, then what Nido is");
+        assert_eq!(agent, format!("/Nido:{}/", env!("CARGO_PKG_VERSION")));
+        assert!(about.contains("BIP 157/158") && about.contains("Sparrow"), "{about}");
         let e = dispatch(&s, None, "nosuchmethod", &json!([])).await.unwrap_err();
         assert_eq!(e.code, -32601);
     }
