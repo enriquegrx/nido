@@ -1,12 +1,12 @@
 //! The web interface: one page embedded in the binary, served on `GET /` behind the RPC's
-//! Basic auth (the browser asks for it). The page reads and changes Nido's state through the
-//! same JSON-RPC, so it needs nothing the RPC does not already offer. The logo and favicon are
-//! served apart from the page.
+//! Basic auth (the browser asks for it) or the desktop app's session cookie. The page reads
+//! and changes Nido's state through the same JSON-RPC, so it needs nothing the RPC does not
+//! already offer. The logo and favicon are served apart from the page.
 
 use std::sync::Arc;
 
 use axum::{
-    extract::State,
+    extract::{RawQuery, State},
     http::{header, HeaderMap, StatusCode},
     response::{IntoResponse, Response},
 };
@@ -31,7 +31,23 @@ fn png(bytes: &'static [u8]) -> Response {
     ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], bytes).into_response()
 }
 
-pub async fn index(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+pub async fn index(State(state): State<Arc<AppState>>, RawQuery(query): RawQuery, headers: HeaderMap) -> Response {
+    // The desktop app opens `/?token=<its secret>`: trade it for a session cookie and drop
+    // it from the address, so the page and its RPC calls go in without a login prompt.
+    let offered = query.as_deref().and_then(|q| q.split('&').find_map(|p| p.strip_prefix("token=")));
+    if let (Some(offered), Some(token)) = (offered, rpc::ui_token(&state)) {
+        if offered == token {
+            return (
+                StatusCode::SEE_OTHER,
+                [
+                    (header::LOCATION, "/".to_string()),
+                    (header::SET_COOKIE, format!("{}={token}; HttpOnly; SameSite=Strict; Path=/", rpc::SESSION_COOKIE)),
+                    (header::CACHE_CONTROL, "no-store".to_string()),
+                ],
+            )
+                .into_response();
+        }
+    }
     if !rpc::authorized(&state, &headers) {
         return (
             StatusCode::UNAUTHORIZED,
@@ -77,7 +93,7 @@ mod tests {
     #[tokio::test]
     async fn without_credentials_the_browser_is_asked_for_them() {
         for headers in [HeaderMap::new(), basic("u:wrong")] {
-            let r = index(State(state()), headers).await;
+            let r = index(State(state()), RawQuery(None), headers).await;
             assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
             assert_eq!(r.headers()[header::WWW_AUTHENTICATE], "Basic realm=\"Nido\", charset=\"UTF-8\"");
         }
@@ -85,7 +101,7 @@ mod tests {
 
     #[tokio::test]
     async fn with_credentials_it_serves_the_page_that_no_site_can_frame() {
-        let r = index(State(state()), basic("u:p")).await;
+        let r = index(State(state()), RawQuery(None), basic("u:p")).await;
         assert_eq!(r.status(), StatusCode::OK);
         assert_eq!(r.headers()[header::CONTENT_TYPE], "text/html; charset=utf-8");
         assert_eq!(r.headers()[header::X_FRAME_OPTIONS], "DENY");
@@ -93,6 +109,46 @@ mod tests {
         assert!(csp.contains("frame-ancestors 'none'") && csp.contains("connect-src 'self'"));
         let body = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
         assert!(std::str::from_utf8(&body).unwrap().contains("<title>Nido</title>"));
+    }
+
+    fn with_token(token: &str) -> Arc<AppState> {
+        let mut s = AppState::new("regtest", "u", "p", vec![], None, None, None);
+        s.ui_token = Some(token.to_string());
+        Arc::new(s)
+    }
+
+    fn cookie(value: &str) -> HeaderMap {
+        let mut h = HeaderMap::new();
+        h.insert(header::COOKIE, value.parse().unwrap());
+        h
+    }
+
+    #[tokio::test]
+    async fn the_apps_token_opens_a_session_without_the_login_prompt() {
+        let r = index(State(with_token("t0k3n")), RawQuery(Some("token=t0k3n".into())), HeaderMap::new()).await;
+        assert_eq!(r.status(), StatusCode::SEE_OTHER);
+        assert_eq!(r.headers()[header::LOCATION], "/");
+        assert_eq!(r.headers()[header::SET_COOKIE], "nido_ui=t0k3n; HttpOnly; SameSite=Strict; Path=/");
+
+        let page = index(State(with_token("t0k3n")), RawQuery(None), cookie("theme=x; nido_ui=t0k3n")).await;
+        assert_eq!(page.status(), StatusCode::OK);
+    }
+
+    #[tokio::test]
+    async fn a_wrong_or_missing_token_opens_nothing() {
+        for (state, query) in [
+            (with_token("t0k3n"), "token=wrong"),
+            (state(), "token="),
+            (with_token(""), "token="),
+        ] {
+            let r = index(State(state), RawQuery(Some(query.into())), HeaderMap::new()).await;
+            assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{query}");
+            assert!(r.headers().get(header::SET_COOKIE).is_none());
+        }
+        for (state, value) in [(state(), "nido_ui="), (with_token(""), "nido_ui="), (with_token("t0k3n"), "nido_ui=wrong")] {
+            let r = index(State(state), RawQuery(None), cookie(value)).await;
+            assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{value}");
+        }
     }
 
     #[tokio::test]

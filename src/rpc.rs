@@ -109,8 +109,33 @@ fn same_origin(headers: &HeaderMap) -> bool {
     host.is_some() && origin_host == host
 }
 
+/// The cookie that carries the desktop app's session (see `AppState::ui_token`).
+pub const SESSION_COOKIE: &str = "nido_ui";
+
+/// The configured app token, when there is one: an empty one opens nothing.
+pub fn ui_token(state: &AppState) -> Option<&str> {
+    state.ui_token.as_deref().filter(|t| !t.is_empty())
+}
+
+fn has_session(state: &AppState, headers: &HeaderMap) -> bool {
+    let Some(token) = ui_token(state) else {
+        return false;
+    };
+    headers
+        .get_all("cookie")
+        .iter()
+        .filter_map(|v| v.to_str().ok())
+        .flat_map(|v| v.split(';'))
+        .filter_map(|pair| pair.trim().split_once('='))
+        .any(|(name, value)| name == SESSION_COOKIE && value == token)
+}
+
 pub fn authorized(state: &AppState, headers: &HeaderMap) -> bool {
     use base64::Engine;
+
+    if has_session(state, headers) {
+        return true;
+    }
 
     let Some(header) = headers.get("authorization").and_then(|v| v.to_str().ok()) else {
         return false;
@@ -152,6 +177,17 @@ mod tests {
         let status = r.status();
         let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
         (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+    }
+
+    #[tokio::test]
+    async fn the_apps_session_cookie_also_authorizes_the_rpc() {
+        let mut s = AppState::new("regtest", "u", "p", vec![], None, None, None);
+        s.ui_token = Some("t0k3n".to_string());
+        let mut h = HeaderMap::new();
+        h.insert("cookie", "nido_ui=t0k3n".parse().unwrap());
+        let body = Bytes::from_static(br#"{"id":1,"method":"uptime","params":[]}"#);
+        let r = handle_root(State(Arc::new(s)), h, body).await;
+        assert_eq!(r.status(), StatusCode::OK);
     }
 
     #[tokio::test]

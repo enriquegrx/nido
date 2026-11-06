@@ -59,6 +59,11 @@ struct Args {
     /// --data-dir says otherwise, and if Nido is already running just open its tab.
     #[arg(long)]
     app: bool,
+    /// Secret the desktop app (Nido with its own window) passes so its window opens the
+    /// interface without a login prompt: `GET /?token=<it>` answers with a session cookie.
+    /// Not needed otherwise. Also read from NIDO_UI_TOKEN, which keeps it out of `ps`.
+    #[arg(long, env = "NIDO_UI_TOKEN", hide_env_values = true)]
+    ui_token: Option<String>,
     /// Bitcoin network reported to the client (mainnet | regtest | signet | testnet)
     #[arg(long, default_value = "regtest")]
     network: String,
@@ -169,6 +174,7 @@ async fn main() {
         args.data_dir.clone(),
         args.socks5,
     );
+    state.ui_token = args.ui_token.clone();
     // Sync block headers from startup, before any wallet connects, so birthdays can
     // be turned into start heights from the chain itself.
     state.headers = Some(headers::HeaderChain::start(

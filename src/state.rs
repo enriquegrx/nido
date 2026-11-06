@@ -52,6 +52,9 @@ pub struct AppState {
     pub names: crate::wallet_names::WalletNames,
     /// Notified by the `stop` RPC; the server finishes its replies and exits.
     pub shutdown: tokio::sync::Notify,
+    /// The desktop app's secret (`--ui-token`): `GET /?token=` trades it for a session
+    /// cookie, because its window cannot show the browser's login prompt. Empty is none.
+    pub ui_token: Option<String>,
 }
 
 /// The network named by `--network`; anything unknown is regtest.
@@ -88,6 +91,7 @@ impl AppState {
             scanner: Scanner::new(network_kind, peer_book.clone(), socks5),
             filter_store: None,
             shutdown: tokio::sync::Notify::new(),
+            ui_token: None,
             names: crate::wallet_names::WalletNames::open(data_dir.as_deref()),
             peer_book,
             birthday,
