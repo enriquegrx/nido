@@ -66,16 +66,24 @@ pub fn saved_password(base: &Path) -> Option<String> {
     std::fs::read_to_string(base.join(PASSWORD)).ok().filter(|p| !p.is_empty())
 }
 
-/// Keep the password readable by the user alone, replacing the old one in one step.
+/// Keep the password readable by the user alone, replacing the old one in one step. The
+/// temporary file is always new (a leftover could have looser permissions) and never stays.
 pub fn save_password(base: &Path, password: &str) -> std::io::Result<()> {
     std::fs::create_dir_all(base)?;
     let tmp = base.join(format!("{PASSWORD}.nueva"));
+    let _ = std::fs::remove_file(&tmp);
     let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
+    options.write(true).create_new(true);
     #[cfg(unix)]
     std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    std::io::Write::write_all(&mut options.open(&tmp)?, password.as_bytes())?;
-    std::fs::rename(&tmp, base.join(PASSWORD))
+    let written = options
+        .open(&tmp)
+        .and_then(|mut f| std::io::Write::write_all(&mut f, password.as_bytes()))
+        .and_then(|_| std::fs::rename(&tmp, base.join(PASSWORD)));
+    if written.is_err() {
+        let _ = std::fs::remove_file(&tmp);
+    }
+    written
 }
 
 /// The address a browser on this machine reaches Nido at: a wildcard listen host is
@@ -177,14 +185,28 @@ mod tests {
         let base = std::env::temp_dir().join(format!("nido-clave-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         assert_eq!(saved_password(&base), None);
+        // A leftover temporary file with looser permissions is not reused.
+        std::fs::create_dir_all(&base).unwrap();
+        std::fs::write(base.join("clave.nueva"), "vieja").unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(base.join("clave.nueva"), std::fs::Permissions::from_mode(0o644)).unwrap();
+        }
         save_password(&base, "otra clave").unwrap();
         assert_eq!(saved_password(&base).as_deref(), Some("otra clave"));
+        assert!(!base.join("clave.nueva").exists());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
             let mode = std::fs::metadata(base.join("clave")).unwrap().permissions().mode();
             assert_eq!(mode & 0o777, 0o600);
         }
+        // A failed save leaves nothing behind and keeps the old one.
+        std::fs::remove_file(base.join("clave")).unwrap();
+        std::fs::create_dir(base.join("clave")).unwrap();
+        assert!(save_password(&base, "tercera").is_err());
+        assert!(!base.join("clave.nueva").exists());
         std::fs::remove_dir_all(&base).unwrap();
     }
 

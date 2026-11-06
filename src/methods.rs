@@ -581,8 +581,10 @@ pub async fn dispatch(
             if password.is_empty() || password.trim() != password {
                 return Err(RpcError::new(-8, "The password cannot be empty or start or end with spaces"));
             }
+            // Held across the save: two changes at once cannot leave file and memory apart.
+            let mut live = state.rpc_password.write().unwrap();
             crate::desktop::save_password(dir, password).map_err(|e| RpcError::new(-1, &e.to_string()))?;
-            *state.rpc_password.write().unwrap() = password.to_string();
+            *live = password.to_string();
             Ok(json!(true))
         }
         "getappinfo" => {
