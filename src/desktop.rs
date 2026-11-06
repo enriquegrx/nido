@@ -58,6 +58,26 @@ pub fn save_network(base: &Path, network: &str) -> std::io::Result<()> {
     std::fs::write(base.join(CHOSEN_NETWORK), format!("{network}\n"))
 }
 
+/// Where the app keeps the RPC password set in its interface.
+const PASSWORD: &str = "clave";
+
+/// The RPC password set in the app's interface, if any.
+pub fn saved_password(base: &Path) -> Option<String> {
+    std::fs::read_to_string(base.join(PASSWORD)).ok().filter(|p| !p.is_empty())
+}
+
+/// Keep the password readable by the user alone, replacing the old one in one step.
+pub fn save_password(base: &Path, password: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(base)?;
+    let tmp = base.join(format!("{PASSWORD}.nueva"));
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    std::io::Write::write_all(&mut options.open(&tmp)?, password.as_bytes())?;
+    std::fs::rename(&tmp, base.join(PASSWORD))
+}
+
 /// The address a browser on this machine reaches Nido at: a wildcard listen host is
 /// reached through loopback, and an IPv6 host needs brackets.
 pub fn url(listen_host: &str, port: u16) -> String {
@@ -149,6 +169,22 @@ mod tests {
         assert_eq!(saved_network(&base).as_deref(), Some("signet"));
         std::fs::write(base.join("red"), "regtest\n").unwrap();
         assert_eq!(saved_network(&base), None, "only the app's networks are taken");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn the_password_is_kept_for_the_user_alone() {
+        let base = std::env::temp_dir().join(format!("nido-clave-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(saved_password(&base), None);
+        save_password(&base, "otra clave").unwrap();
+        assert_eq!(saved_password(&base).as_deref(), Some("otra clave"));
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(base.join("clave")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o600);
+        }
         std::fs::remove_dir_all(&base).unwrap();
     }
 

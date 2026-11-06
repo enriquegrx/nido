@@ -165,6 +165,10 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
   font-size: 18px; background: var(--bg-dark); border: 1px solid var(--accent);
   padding: 2px 6px; outline: none; color: var(--fg-bright); width: min(32ch, 100%);
 }
+#ask-input {
+  background: var(--bg-dark); border: 1px solid var(--accent); padding: 2px 6px;
+  outline: none; color: var(--fg-bright); width: 100%;
+}
 .key {
   display: inline-block; padding: 0 5px; border: 1px solid var(--muted); color: var(--fg-dim);
   font-size: 11px; line-height: 16px; cursor: pointer; background: transparent;
@@ -252,7 +256,7 @@ ol li { margin: 0 0 6px; }
       <div class="kv">
         <span>url</span><span><code id="url"></code> <button class="key" id="copy-url">copiar</button></span>
         <span>usuaria</span><span><code id="rpc-user">…</code> <button class="key" id="copy-user">copiar</button></span>
-        <span>contraseña</span><span><code id="rpc-pass">••••••••••</code> <button class="key" id="show-pass" title="mostrar u ocultar" aria-label="mostrar u ocultar la contraseña"></button> <button class="key" id="copy-pass">copiar</button></span>
+        <span>contraseña</span><span><code id="rpc-pass">••••••••••</code> <button class="key" id="show-pass" title="mostrar u ocultar" aria-label="mostrar u ocultar la contraseña"></button> <button class="key" id="copy-pass">copiar</button> <button class="key" id="change-pass" hidden>cambiar</button></span>
       </div>
       <p class="hint">Tus claves nunca salen de Sparrow: Nido solo conoce tus direcciones públicas y descarga los filtros de bloques (BIP 157/158) de nodos de la red.</p>
     </div>
@@ -275,6 +279,7 @@ ol li { margin: 0 0 6px; }
   <section class="win focus"><div class="title">confirmar</div>
     <div>
       <p id="ask-text"></p>
+      <p><input id="ask-input" type="password" autocomplete="new-password" hidden></p>
       <div class="choices"><button class="key" id="ask-yes"></button> <button class="key" id="ask-no">cancelar</button></div>
     </div>
   </section>
@@ -715,13 +720,17 @@ function renderNido() {
   $("system").replaceChildren(box);
 }
 
-// Asks inside the page: the app's window (macOS WKWebView) answers confirm() with "no"
-// without showing anything. Enter accepts, Esc or a click outside cancels.
-function ask(text, yes) {
+// Asks inside the page: the app's window (macOS WKWebView) answers confirm() and prompt()
+// with "no" without showing anything. Enter accepts, Esc or a click outside cancels. With
+// `input`, it asks for a text too and answers it (null when cancelled).
+function ask(text, yes, input = false) {
   return new Promise((resolve) => {
     const box = $("ask");
+    const field = $("ask-input");
     $("ask-text").textContent = text;
     $("ask-yes").textContent = yes;
+    field.hidden = !input;
+    field.value = "";
     const onKey = (e) => {
       if (e.key === "Escape" || e.key === "Enter") {
         e.preventDefault();
@@ -733,7 +742,8 @@ function ask(text, yes) {
       box.classList.remove("on");
       view.asking = false;
       document.removeEventListener("keydown", onKey, true);
-      resolve(answer);
+      resolve(input ? (answer ? field.value : null) : answer);
+      field.value = "";
     };
     $("ask-yes").onclick = () => done(true);
     $("ask-no").onclick = () => done(false);
@@ -741,7 +751,7 @@ function ask(text, yes) {
     document.addEventListener("keydown", onKey, true);
     view.asking = true;
     box.classList.add("on");
-    $("ask-yes").focus();
+    (input ? field : $("ask-yes")).focus();
   });
 }
 
@@ -815,6 +825,7 @@ async function refresh() {
       rpc("getdiskusage"), rpc("getappinfo"),
     ]);
     Object.assign(view, { chain, wallets, uptime, peers, filters, disk, app });
+    $("change-pass").hidden = !app?.password_changeable;
     refresh.failed = false;
   } catch (e) {
     view.chain = null;
@@ -851,6 +862,25 @@ rpc("getrpcauth").then((a) => { Object.assign(auth, a); paintAuth(); }).catch(()
 $("show-pass").onclick = () => { auth.shown = !auth.shown; paintAuth(); };
 $("copy-user").onclick = () => copy(auth.user);
 $("copy-pass").onclick = () => copy(auth.password);
+$("change-pass").onclick = async () => {
+  const next = await ask("Nueva contraseña de Nido. Vale al momento: ponla también en Sparrow.", "cambiarla", true);
+  if (next === null) return;
+  try {
+    await rpc("setrpcpassword", [next]);
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  auth.password = next;
+  paintAuth();
+  toast("Contraseña cambiada: ponla también en Sparrow");
+  // A browser tab logged in with the old one: reload so the browser asks for the new one.
+  try {
+    await rpc("uptime");
+  } catch {
+    setTimeout(() => location.reload(), 1500);
+  }
+};
 
 function moveSelection(step) {
   if (!view.wallets.length) return;

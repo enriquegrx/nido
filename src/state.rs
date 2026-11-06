@@ -25,7 +25,11 @@ pub struct AppState {
     pub network: String,
     pub network_kind: Network,
     pub rpc_user: String,
-    pub rpc_password: String,
+    /// Changed at run time from the app's interface (setrpcpassword).
+    pub rpc_password: std::sync::RwLock<String>,
+    /// The app's folder that keeps the password when its interface may change it: the app
+    /// with no password given on the command line or in NIDO_RPC_PASSWORD.
+    pub password_dir: Option<PathBuf>,
     /// Peers to give each Kyoto node: the `--peers` ones first, then a sample of
     /// those that served filters before.
     pub peer_book: Arc<PeerBook>,
@@ -100,7 +104,8 @@ impl AppState {
             network: network.to_string(),
             network_kind,
             rpc_user: user.to_string(),
-            rpc_password: pass.to_string(),
+            rpc_password: std::sync::RwLock::new(pass.to_string()),
+            password_dir: None,
             scanner: Scanner::new(network_kind, peer_book.clone(), socks5),
             filter_store: None,
             shutdown: tokio::sync::Notify::new(),

@@ -568,7 +568,23 @@ pub async fn dispatch(
         }
         "uptime" => Ok(json!(state.uptime_secs())),
         // For the connect tab: only an authenticated caller gets here, so it already knows them.
-        "getrpcauth" => Ok(json!({"user": state.rpc_user, "password": state.rpc_password})),
+        "getrpcauth" => Ok(json!({"user": state.rpc_user, "password": *state.rpc_password.read().unwrap()})),
+        // The app's interface sets a new password; it holds from the next request on.
+        "setrpcpassword" => {
+            let Some(dir) = &state.password_dir else {
+                return Err(RpcError::new(
+                    -8,
+                    "Only the desktop app changes the password; here --rpc-password or NIDO_RPC_PASSWORD fixes it",
+                ));
+            };
+            let password = params.get(0).and_then(Value::as_str).unwrap_or_default();
+            if password.is_empty() || password.trim() != password {
+                return Err(RpcError::new(-8, "The password cannot be empty or start or end with spaces"));
+            }
+            crate::desktop::save_password(dir, password).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            *state.rpc_password.write().unwrap() = password.to_string();
+            Ok(json!(true))
+        }
         "getappinfo" => {
             let ports: serde_json::Map<String, Value> = crate::desktop::NETWORKS
                 .iter()
@@ -576,6 +592,7 @@ pub async fn dispatch(
                 .collect();
             Ok(json!({
                 "switchable": state.desktop.is_some(),
+                "password_changeable": state.password_dir.is_some(),
                 "supervised": state.desktop.as_ref().is_some_and(|d| d.supervised),
                 "network": state.network,
                 "networks": crate::desktop::NETWORKS,
@@ -1208,6 +1225,49 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(1), s.shutdown.notified())
             .await
             .expect("stop must signal the shutdown");
+    }
+
+    fn basic(creds: &str) -> axum::http::HeaderMap {
+        use base64::Engine;
+        let mut h = axum::http::HeaderMap::new();
+        let b64 = base64::engine::general_purpose::STANDARD.encode(creds);
+        h.insert("authorization", format!("Basic {b64}").parse().unwrap());
+        h
+    }
+
+    #[tokio::test]
+    async fn outside_the_app_the_password_is_fixed() {
+        let err = dispatch(&state(), None, "setrpcpassword", &json!(["nueva"])).await.unwrap_err();
+        assert_eq!(err.code, -8);
+        let info = dispatch(&state(), None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["password_changeable"], json!(false));
+        assert!(crate::rpc::authorized(&state(), &basic("u:p")));
+    }
+
+    #[tokio::test]
+    async fn the_app_changes_the_password_at_once_and_keeps_it() {
+        let base = std::env::temp_dir().join(format!("nido-setpass-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let mut s = AppState::new("mainnet", "u", "p", vec![], None, None, None);
+        s.password_dir = Some(base.clone());
+        let s = Arc::new(s);
+        let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["password_changeable"], json!(true));
+
+        for bad in [json!([""]), json!(["  "]), json!([" lead"]), json!(["trail "]), json!([]), json!([7])] {
+            let err = dispatch(&s, None, "setrpcpassword", &bad).await.unwrap_err();
+            assert_eq!(err.code, -8, "{bad}");
+        }
+        assert!(crate::rpc::authorized(&s, &basic("u:p")), "a refused change keeps the old one");
+        assert_eq!(crate::desktop::saved_password(&base), None);
+
+        dispatch(&s, None, "setrpcpassword", &json!(["nueva clave"])).await.unwrap();
+        assert!(crate::rpc::authorized(&s, &basic("u:nueva clave")));
+        assert!(!crate::rpc::authorized(&s, &basic("u:p")));
+        assert_eq!(crate::desktop::saved_password(&base).as_deref(), Some("nueva clave"));
+        let auth = dispatch(&s, None, "getrpcauth", &json!([])).await.unwrap();
+        assert_eq!(auth["password"], json!("nueva clave"));
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[tokio::test]

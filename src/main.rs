@@ -50,9 +50,10 @@ struct Args {
     listen_port: Option<u16>,
     #[arg(long, default_value = "nido")]
     rpc_user: String,
-    /// Also read from NIDO_RPC_PASSWORD, which keeps it out of the process list.
-    #[arg(long, env = "NIDO_RPC_PASSWORD", hide_env_values = true, default_value = "nido")]
-    rpc_password: String,
+    /// Also read from NIDO_RPC_PASSWORD, which keeps it out of the process list. Default:
+    /// nido; with --app, the one set in its interface, which can then change it.
+    #[arg(long, env = "NIDO_RPC_PASSWORD", hide_env_values = true)]
+    rpc_password: Option<String>,
     /// Do not open the interface in the browser. It only opens when Nido is started from
     /// a terminal or with --app, never as a service.
     #[arg(long)]
@@ -106,11 +107,18 @@ struct Args {
     /// The interface may switch the network: the app, with neither fixed on the command line.
     #[arg(skip)]
     switchable: bool,
+    /// The app's folder keeping the password its interface may change (none given here).
+    #[arg(skip)]
+    password_dir: Option<PathBuf>,
 }
 
 impl Args {
     fn network(&self) -> &str {
         self.network.as_deref().unwrap_or("regtest")
+    }
+
+    fn password(&self) -> &str {
+        self.rpc_password.as_deref().unwrap_or("nido")
     }
 
     fn port(&self) -> u16 {
@@ -145,6 +153,10 @@ fn with_app_defaults(mut args: Args, env: impl Fn(&str) -> Option<String>) -> Ar
     }
     if args.data_dir.is_none() {
         args.data_dir = base.as_ref().map(|b| b.join(args.network()));
+    }
+    if args.rpc_password.is_none() {
+        args.rpc_password = base.as_deref().and_then(desktop::saved_password);
+        args.password_dir = base.clone();
     }
     args.base = base;
     args
@@ -219,13 +231,14 @@ async fn main() {
     let mut state = AppState::new(
         args.network(),
         &args.rpc_user,
-        &args.rpc_password,
+        args.password(),
         configured,
         birthday,
         args.data_dir.clone(),
         args.socks5,
     );
     state.ui_token = args.ui_token.clone();
+    state.password_dir = args.password_dir.clone();
     let supervised = std::env::var_os("NIDO_SUPERVISED").is_some();
     if let (true, Some(base)) = (args.switchable, args.base.clone()) {
         state.desktop = Some(state::Desktop { base, supervised });
@@ -351,6 +364,29 @@ mod tests {
         assert_eq!((fixed.network(), fixed.switchable), ("mainnet", false));
         let port = with_app_defaults(Args::try_parse_from(["nido", "--app", "--listen-port", "9000"]).unwrap(), env);
         assert_eq!((port.network(), port.port(), port.switchable), ("signet", 9000, false));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_app_uses_the_password_set_in_its_interface_unless_given() {
+        let root = std::env::temp_dir().join(format!("nido-main-clave-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let env = |k: &str| match k {
+            "HOME" | "LOCALAPPDATA" | "XDG_DATA_HOME" => Some(root.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let base = desktop::base_dir(env).unwrap();
+        let first = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
+        assert_eq!((first.password(), first.password_dir.clone()), ("nido", Some(base.clone())));
+
+        desktop::save_password(&base, "otra").unwrap();
+        let saved = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
+        assert_eq!(saved.password(), "otra");
+
+        let given = with_app_defaults(Args::try_parse_from(["nido", "--app", "--rpc-password", "dada"]).unwrap(), env);
+        assert_eq!((given.password(), given.password_dir.clone()), ("dada", None));
+        let plain = with_app_defaults(Args::try_parse_from(["nido"]).unwrap(), env);
+        assert_eq!((plain.password(), plain.password_dir.clone()), ("nido", None));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

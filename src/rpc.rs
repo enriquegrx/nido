@@ -149,7 +149,7 @@ pub fn authorized(state: &AppState, headers: &HeaderMap) -> bool {
     let Ok(creds) = String::from_utf8(decoded) else {
         return false;
     };
-    creds == format!("{}:{}", state.rpc_user, state.rpc_password)
+    creds == format!("{}:{}", state.rpc_user, state.rpc_password.read().unwrap())
 }
 
 #[cfg(test)]
