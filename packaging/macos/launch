@@ -3,4 +3,4 @@
 # is never left "running": every double click comes back here, and Nido either starts and
 # opens its tab or, when it is already running, just opens the tab again.
 here=$(cd "$(dirname "$0")" && pwd)
-nohup "$here/nido" --app --network mainnet >/dev/null 2>&1 &
+nohup "$here/nido" --app >/dev/null 2>&1 &

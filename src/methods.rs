@@ -563,6 +563,37 @@ pub async fn dispatch(
         "uptime" => Ok(json!(state.uptime_secs())),
         // For the connect tab: only an authenticated caller gets here, so it already knows them.
         "getrpcauth" => Ok(json!({"user": state.rpc_user, "password": state.rpc_password})),
+        "getappinfo" => {
+            let ports: serde_json::Map<String, Value> = crate::desktop::NETWORKS
+                .iter()
+                .map(|n| (n.to_string(), json!(crate::desktop::default_port(n))))
+                .collect();
+            Ok(json!({
+                "switchable": state.desktop.is_some(),
+                "supervised": state.desktop.as_ref().is_some_and(|d| d.supervised),
+                "network": state.network,
+                "networks": crate::desktop::NETWORKS,
+                "ports": ports,
+            }))
+        }
+        // Remember the network and restart on it; the app (or Nido itself) starts it again.
+        "setnetwork" => {
+            let Some(desktop) = &state.desktop else {
+                return Err(RpcError::new(-8, "Only the desktop app switches networks; here --network fixes it"));
+            };
+            let network = params.get(0).and_then(Value::as_str).unwrap_or_default();
+            if !crate::desktop::NETWORKS.contains(&network) {
+                return Err(RpcError::new(-8, &format!("Unknown network for the app: {network}")));
+            }
+            let port = crate::desktop::default_port(network);
+            if network == state.network {
+                return Ok(json!({"network": network, "port": port, "restarting": false}));
+            }
+            crate::desktop::save_network(&desktop.base, network).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            state.restart.store(true, std::sync::atomic::Ordering::SeqCst);
+            state.shutdown.notify_one();
+            Ok(json!({"network": network, "port": port, "restarting": true}))
+        }
         // As Core: reply first, then stop. A clean exit, so systemd does not restart it.
         "stop" => {
             state.shutdown.notify_one();
@@ -1171,6 +1202,45 @@ mod tests {
         tokio::time::timeout(std::time::Duration::from_secs(1), s.shutdown.notified())
             .await
             .expect("stop must signal the shutdown");
+    }
+
+    #[tokio::test]
+    async fn outside_the_app_the_network_is_fixed() {
+        let info = dispatch(&state(), None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["switchable"], json!(false));
+        assert_eq!(info["network"], json!("regtest"));
+        let err = dispatch(&state(), None, "setnetwork", &json!(["signet"])).await.unwrap_err();
+        assert_eq!(err.code, -8);
+    }
+
+    #[tokio::test]
+    async fn the_app_switches_network_by_remembering_it_and_restarting() {
+        let base = std::env::temp_dir().join(format!("nido-switch-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let mut s = AppState::new("mainnet", "u", "p", vec![], None, None, None);
+        s.desktop = Some(crate::state::Desktop { base: base.clone(), supervised: true });
+        let s = Arc::new(s);
+
+        let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["switchable"], json!(true));
+        assert_eq!(info["supervised"], json!(true));
+        assert_eq!(info["networks"], json!(["mainnet", "testnet4", "signet"]));
+        assert_eq!(info["ports"]["signet"], json!(38332));
+
+        let unknown = dispatch(&s, None, "setnetwork", &json!(["regtest"])).await.unwrap_err();
+        assert_eq!(unknown.code, -8);
+        let same = dispatch(&s, None, "setnetwork", &json!(["mainnet"])).await.unwrap();
+        assert_eq!(same["restarting"], json!(false));
+        assert!(!s.restart.load(std::sync::atomic::Ordering::SeqCst));
+
+        let reply = dispatch(&s, None, "setnetwork", &json!(["signet"])).await.unwrap();
+        assert_eq!(reply, json!({"network": "signet", "port": 38332, "restarting": true}));
+        assert_eq!(crate::desktop::saved_network(&base).as_deref(), Some("signet"));
+        assert!(s.restart.load(std::sync::atomic::Ordering::SeqCst));
+        tokio::time::timeout(std::time::Duration::from_secs(1), s.shutdown.notified())
+            .await
+            .expect("switching restarts Nido");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[tokio::test]

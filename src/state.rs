@@ -55,6 +55,19 @@ pub struct AppState {
     /// The desktop app's secret (`--ui-token`): `GET /?token=` trades it for a session
     /// cookie, because its window cannot show the browser's login prompt. Empty is none.
     pub ui_token: Option<String>,
+    /// Set when Nido runs as the desktop app and its network was not fixed on the command
+    /// line: then the interface may switch it.
+    pub desktop: Option<Desktop>,
+    /// Set with the shutdown when Nido must come back up, on the network just chosen.
+    pub restart: std::sync::atomic::AtomicBool,
+}
+
+/// The desktop app's side of Nido.
+pub struct Desktop {
+    /// The user folder that holds every network's data and the chosen network.
+    pub base: PathBuf,
+    /// Started by the app with its own window, which starts Nido again itself.
+    pub supervised: bool,
 }
 
 /// The network named by `--network`; anything unknown is regtest.
@@ -92,6 +105,8 @@ impl AppState {
             filter_store: None,
             shutdown: tokio::sync::Notify::new(),
             ui_token: None,
+            desktop: None,
+            restart: std::sync::atomic::AtomicBool::new(false),
             names: crate::wallet_names::WalletNames::open(data_dir.as_deref()),
             peer_book,
             birthday,

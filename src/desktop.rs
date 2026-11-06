@@ -1,14 +1,35 @@
 //! Nido as a desktop app: opening its interface in the default browser, and where it
 //! keeps its data when started from Nido.app or Nido.exe.
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The per-user folder for `network`'s data, as each system expects: Application Support
-/// on macOS, the local (not roaming: the filters are large) AppData on Windows, the XDG
-/// data dir elsewhere. `env` reads an environment variable.
-pub fn data_dir(network: &str, env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let base = if cfg!(target_os = "macos") {
+/// The networks the app switches between, in the order its interface offers them.
+pub const NETWORKS: [&str; 3] = ["mainnet", "testnet4", "signet"];
+
+/// The app's network until the user picks another.
+pub const DEFAULT_NETWORK: &str = "mainnet";
+
+/// Where the app keeps the network chosen in its interface, under its user folder.
+const CHOSEN_NETWORK: &str = "red";
+
+/// The port Bitcoin Core's RPC uses on `network`, which is what Sparrow proposes for it.
+/// On regtest it stays 8332: bitcoind takes 18443 there, and Nido runs next to it.
+pub fn default_port(network: &str) -> u16 {
+    match network {
+        "mainnet" | "bitcoin" => 8332,
+        "testnet4" => 48332,
+        "signet" => 38332,
+        "testnet" | "testnet3" => 18332,
+        _ => 8332,
+    }
+}
+
+/// The app's per-user folder, as each system expects: Application Support on macOS, the
+/// local (not roaming: the filters are large) AppData on Windows, the XDG data dir
+/// elsewhere. `env` reads an environment variable.
+pub fn base_dir(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    Some(if cfg!(target_os = "macos") {
         PathBuf::from(env("HOME")?).join("Library/Application Support/Nido")
     } else if cfg!(windows) {
         PathBuf::from(env("LOCALAPPDATA")?).join("Nido")
@@ -17,8 +38,24 @@ pub fn data_dir(network: &str, env: impl Fn(&str) -> Option<String>) -> Option<P
             Some(d) => PathBuf::from(d).join("nido"),
             None => PathBuf::from(env("HOME")?).join(".local/share/nido"),
         }
-    };
-    Some(base.join(network))
+    })
+}
+
+/// The per-user folder for `network`'s data: each network keeps its own.
+pub fn data_dir(network: &str, env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    Some(base_dir(env)?.join(network))
+}
+
+/// The network chosen in the app's interface, if it is one the app offers.
+pub fn saved_network(base: &Path) -> Option<String> {
+    let saved = std::fs::read_to_string(base.join(CHOSEN_NETWORK)).ok()?;
+    let saved = saved.trim();
+    NETWORKS.contains(&saved).then(|| saved.to_string())
+}
+
+pub fn save_network(base: &Path, network: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(base)?;
+    std::fs::write(base.join(CHOSEN_NETWORK), format!("{network}\n"))
 }
 
 /// The address a browser on this machine reaches Nido at: a wildcard listen host is
@@ -88,6 +125,28 @@ mod tests {
             assert_eq!(data_dir("signet", xdg).unwrap(), PathBuf::from("/data/nido/signet"));
         }
         assert_eq!(data_dir("mainnet", |_| None), None);
+    }
+
+    #[test]
+    fn each_network_listens_where_core_does_so_sparrow_finds_it() {
+        assert_eq!(default_port("mainnet"), 8332);
+        assert_eq!(default_port("testnet4"), 48332);
+        assert_eq!(default_port("signet"), 38332);
+        assert_eq!(default_port("testnet"), 18332);
+        // bitcoind takes 18443 on regtest, and Nido runs next to it there.
+        assert_eq!(default_port("regtest"), 8332);
+    }
+
+    #[test]
+    fn the_chosen_network_is_remembered_and_only_a_known_one() {
+        let base = std::env::temp_dir().join(format!("nido-red-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(saved_network(&base), None);
+        save_network(&base, "signet").unwrap();
+        assert_eq!(saved_network(&base).as_deref(), Some("signet"));
+        std::fs::write(base.join("red"), "regtest\n").unwrap();
+        assert_eq!(saved_network(&base), None, "only the app's networks are taken");
+        std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]

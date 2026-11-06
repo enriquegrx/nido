@@ -4,14 +4,16 @@
 //!
 //! Closing the window only hides it: Sparrow keeps using Nido. The tray icon opens it again
 //! or shuts Nido down; quitting the app shuts Nido down too, and if Nido is shut down from
-//! its interface the app quits with it.
+//! its interface the app quits with it. When the interface switches network, Nido exits
+//! asking to be started again, and the window follows it to the new network's address.
 
 // No console window next to the app on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
-use std::io::{Read, Write};
+use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
-use std::process::{Child, Command};
+use std::process::{Child, Command, Stdio};
+use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -19,17 +21,16 @@ use tauri::menu::{Menu, MenuItem};
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
-const PORT: u16 = 8332;
 const WINDOW: &str = "main";
 
-/// The running nido, and the secret its window opens it with.
+/// Nido's exit code for "start me again": the interface switched network.
+const RESTART_CODE: i32 = 3;
+
+/// The running nido, the address it announced, and the secret its window opens it with.
 struct Nido {
     child: Mutex<Option<Child>>,
+    url: Mutex<Option<Url>>,
     token: String,
-}
-
-fn addr() -> SocketAddr {
-    SocketAddr::from(([127, 0, 0, 1], PORT))
 }
 
 fn new_token() -> String {
@@ -38,50 +39,83 @@ fn new_token() -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
-/// Start the bundled nido as the mainnet app, without its own browser tab.
-fn spawn_nido(token: &str) -> std::io::Result<Child> {
-    let exe = std::env::current_exe()?;
-    let dir = exe.parent().expect("the app lives in a folder");
-    let mut cmd = Command::new(dir.join(format!("nido{}", std::env::consts::EXE_SUFFIX)));
-    cmd.args(["--app", "--no-browser", "--network", "mainnet"]).env("NIDO_UI_TOKEN", token);
+/// Start the bundled nido as the app, on the network chosen in its interface, and wait for
+/// the address it announces once it listens. None when it exits first (its port is taken).
+fn start(nido: &Nido) -> Option<Url> {
+    let exe = std::env::current_exe().ok()?;
+    let mut cmd = Command::new(exe.parent()?.join(format!("nido{}", std::env::consts::EXE_SUFFIX)));
+    cmd.args(["--app", "--no-browser"])
+        .env("NIDO_UI_TOKEN", &nido.token)
+        .env("NIDO_SUPERVISED", "1")
+        .stdout(Stdio::piped());
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
-    cmd.spawn()
-}
+    let mut child = cmd.spawn().ok()?;
+    let stdout = child.stdout.take()?;
+    *nido.child.lock().unwrap() = Some(child);
 
-/// Wait until our nido listens. False when it exits first: the port belongs to someone else.
-fn wait_until_listening(nido: &Nido) -> bool {
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || {
+        for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            if let Some(url) = line.strip_prefix("NIDO_URL ") {
+                let _ = tx.send(url.trim().to_string());
+            }
+        }
+    });
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(30) {
-        std::thread::sleep(Duration::from_millis(250));
-        let exited = match nido.child.lock().unwrap().as_mut() {
-            Some(child) => !matches!(child.try_wait(), Ok(None)),
-            None => true,
-        };
-        if exited {
-            return false;
+        if let Ok(url) = rx.recv_timeout(Duration::from_millis(250)) {
+            let url = Url::parse(&url).ok()?;
+            *nido.url.lock().unwrap() = Some(url.clone());
+            return Some(url);
         }
-        if TcpStream::connect_timeout(&addr(), Duration::from_millis(500)).is_ok() {
-            return true;
+        if exit_code(nido).is_some() {
+            return None;
         }
     }
-    false
+    None
+}
+
+/// Nido's exit code once it has exited (-1 without one), None while it runs.
+fn exit_code(nido: &Nido) -> Option<i32> {
+    match nido.child.lock().unwrap().as_mut() {
+        Some(child) => match child.try_wait() {
+            Ok(None) => None,
+            Ok(Some(status)) => Some(status.code().unwrap_or(-1)),
+            Err(_) => Some(-1),
+        },
+        None => Some(-1),
+    }
+}
+
+/// The address the window opens: Nido's own, with the secret that logs it in.
+fn window_url(nido: &Nido, url: &Url) -> Url {
+    let mut url = url.clone();
+    url.set_query(Some(&format!("token={}", nido.token)));
+    url
 }
 
 /// Ask nido to stop as its own interface does, through the RPC with the window's session.
-fn ask_to_stop(token: &str) {
-    let Ok(mut stream) = TcpStream::connect_timeout(&addr(), Duration::from_secs(2)) else {
+fn ask_to_stop(nido: &Nido) {
+    let Some(url) = nido.url.lock().unwrap().clone() else {
+        return;
+    };
+    let Some(addr) = url.socket_addrs(|| None).ok().and_then(|a| a.into_iter().next()) else {
+        return;
+    };
+    let Ok(mut stream) = TcpStream::connect_timeout(&SocketAddr::from(addr), Duration::from_secs(2)) else {
         return;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let body = r#"{"jsonrpc":"1.0","id":"app","method":"stop","params":[]}"#;
     let request = format!(
-        "POST / HTTP/1.1\r\nHost: 127.0.0.1:{PORT}\r\nCookie: nido_ui={token}\r\n\
+        "POST / HTTP/1.1\r\nHost: {addr}\r\nCookie: nido_ui={}\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        nido.token,
         body.len()
     );
     if stream.write_all(request.as_bytes()).is_ok() {
@@ -91,18 +125,17 @@ fn ask_to_stop(token: &str) {
 
 /// Stop nido and wait for it; a nido that does not stop in time is killed.
 fn shut_down(nido: &Nido) {
-    let Some(mut child) = nido.child.lock().unwrap().take() else {
-        return;
-    };
-    if matches!(child.try_wait(), Ok(None)) {
-        ask_to_stop(&nido.token);
+    if exit_code(nido).is_none() {
+        ask_to_stop(nido);
         let start = Instant::now();
-        while matches!(child.try_wait(), Ok(None)) && start.elapsed() < Duration::from_secs(10) {
+        while exit_code(nido).is_none() && start.elapsed() < Duration::from_secs(10) {
             std::thread::sleep(Duration::from_millis(100));
         }
-        let _ = child.kill();
     }
-    let _ = child.wait();
+    if let Some(mut child) = nido.child.lock().unwrap().take() {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
 }
 
 fn show_window(app: &AppHandle) {
@@ -113,23 +146,52 @@ fn show_window(app: &AppHandle) {
     }
 }
 
-fn open_window(app: &AppHandle, url: WebviewUrl) -> tauri::Result<()> {
-    WebviewWindowBuilder::new(app, WINDOW, url)
-        .title("Nido")
-        .inner_size(1280.0, 820.0)
-        .min_inner_size(720.0, 480.0)
-        .build()?;
-    Ok(())
+/// Point the window at `url`, opening it the first time.
+fn point_window(app: &AppHandle, url: WebviewUrl) {
+    let handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        if let Some(window) = handle.get_webview_window(WINDOW) {
+            if let WebviewUrl::External(url) = url {
+                let _ = window.navigate(url);
+            }
+            return;
+        }
+        let _ = WebviewWindowBuilder::new(&handle, WINDOW, url)
+            .title("Nido")
+            .inner_size(1280.0, 820.0)
+            .min_inner_size(720.0, 480.0)
+            .build();
+    });
+}
+
+/// Start nido, show it, and follow it: start it again when it switches network, and quit
+/// with it when it is shut down from its interface.
+fn run_nido(app: AppHandle, nido: Arc<Nido>) {
+    loop {
+        let Some(url) = start(&nido) else {
+            point_window(&app, WebviewUrl::App("index.html".into()));
+            return;
+        };
+        point_window(&app, WebviewUrl::External(window_url(&nido, &url)));
+        let code = loop {
+            std::thread::sleep(Duration::from_millis(500));
+            if let Some(code) = exit_code(&nido) {
+                break code;
+            }
+        };
+        if code != RESTART_CODE {
+            app.exit(0);
+            return;
+        }
+    }
 }
 
 fn main() {
-    let token = new_token();
-    let nido = Arc::new(Nido { child: Mutex::new(spawn_nido(&token).ok()), token });
+    let nido = Arc::new(Nido { child: Mutex::new(None), url: Mutex::new(None), token: new_token() });
 
     let app = tauri::Builder::default()
         .manage(nido.clone())
         .setup(move |app| {
-            let handle = app.handle().clone();
             let open = MenuItem::with_id(app, "open", "Abrir Nido", true, None::<&str>)?;
             let quit = MenuItem::with_id(app, "quit", "Apagar Nido", true, None::<&str>)?;
             let menu = Menu::with_items(app, &[&open, &quit])?;
@@ -145,39 +207,9 @@ fn main() {
             }
             tray.build(app)?;
 
-            // Wait for nido off the main thread, then open its interface with the secret.
+            let handle = app.handle().clone();
             let nido = nido.clone();
-            std::thread::spawn(move || {
-                if !wait_until_listening(&nido) {
-                    let _ = handle.run_on_main_thread({
-                        let handle = handle.clone();
-                        move || {
-                            let _ = open_window(&handle, WebviewUrl::App("index.html".into()));
-                        }
-                    });
-                    return;
-                }
-                let url = Url::parse(&format!("http://127.0.0.1:{PORT}/?token={}", nido.token))
-                    .expect("a valid address");
-                let _ = handle.run_on_main_thread({
-                    let handle = handle.clone();
-                    move || {
-                        let _ = open_window(&handle, WebviewUrl::External(url));
-                    }
-                });
-                // Shut down from its interface: the app goes with it.
-                loop {
-                    std::thread::sleep(Duration::from_millis(500));
-                    let exited = match nido.child.lock().unwrap().as_mut() {
-                        Some(child) => !matches!(child.try_wait(), Ok(None)),
-                        None => return,
-                    };
-                    if exited {
-                        handle.exit(0);
-                        return;
-                    }
-                }
-            });
+            std::thread::spawn(move || run_nido(handle, nido));
             Ok(())
         })
         .on_window_event(|window, event| {

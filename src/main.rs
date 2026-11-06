@@ -43,8 +43,11 @@ use state::AppState;
 struct Args {
     #[arg(long, default_value = "127.0.0.1")]
     listen_host: String,
-    #[arg(long, default_value_t = 8332)]
-    listen_port: u16,
+    /// Default: the port Bitcoin Core's RPC uses on the network, which is what Sparrow
+    /// proposes: 8332 mainnet, 48332 testnet4, 38332 signet, 18332 testnet. On regtest it
+    /// is 8332, because bitcoind takes 18443 there.
+    #[arg(long)]
+    listen_port: Option<u16>,
     #[arg(long, default_value = "nido")]
     rpc_user: String,
     /// Also read from NIDO_RPC_PASSWORD, which keeps it out of the process list.
@@ -56,7 +59,9 @@ struct Args {
     no_browser: bool,
     /// Run as the desktop app (what Nido.app and Nido.exe do): open the interface in the
     /// browser, keep the data and the log (nido.log) in the user's folder unless
-    /// --data-dir says otherwise, and if Nido is already running just open its tab.
+    /// --data-dir says otherwise, and if Nido is already running just open its tab. Without
+    /// --network and --listen-port it runs on the network chosen in its interface (mainnet
+    /// at first), which can switch between mainnet, testnet4 and signet.
     #[arg(long)]
     app: bool,
     /// Secret the desktop app (Nido with its own window) passes so its window opens the
@@ -64,9 +69,10 @@ struct Args {
     /// Not needed otherwise. Also read from NIDO_UI_TOKEN, which keeps it out of `ps`.
     #[arg(long, env = "NIDO_UI_TOKEN", hide_env_values = true)]
     ui_token: Option<String>,
-    /// Bitcoin network reported to the client (mainnet | regtest | signet | testnet)
-    #[arg(long, default_value = "regtest")]
-    network: String,
+    /// Bitcoin network reported to the client (mainnet | testnet4 | signet | testnet |
+    /// regtest). Default: regtest; with --app, the one chosen in the interface.
+    #[arg(long)]
+    network: Option<String>,
     /// Comma-separated trusted filter-serving peer IPs, tried first by every Kyoto node
     /// (in this order) before the peers remembered in the data dir.
     #[arg(long, default_value = "")]
@@ -94,13 +100,53 @@ struct Args {
     /// Height the filter store starts at (default: genesis).
     #[arg(long, default_value_t = 0, requires = "filter_store")]
     filter_store_from: u32,
+    /// The app's user folder, when running as the app.
+    #[arg(skip)]
+    base: Option<PathBuf>,
+    /// The interface may switch the network: the app, with neither fixed on the command line.
+    #[arg(skip)]
+    switchable: bool,
 }
 
-/// The app keeps its data in the user's folder for the system unless told where.
-fn with_app_defaults(mut args: Args, env: impl Fn(&str) -> Option<String>) -> Args {
-    if args.app && args.data_dir.is_none() {
-        args.data_dir = desktop::data_dir(&args.network, env);
+impl Args {
+    fn network(&self) -> &str {
+        self.network.as_deref().unwrap_or("regtest")
     }
+
+    fn port(&self) -> u16 {
+        self.listen_port.unwrap_or_else(|| desktop::default_port(self.network()))
+    }
+}
+
+/// Exit code that asks the app with its own window to start Nido again (a network switch).
+const RESTART_CODE: i32 = 3;
+
+/// The arguments Nido starts again with after a switch: the same ones, and no new tab (the
+/// interface moves the one it has). Each restart must parse: clap refuses a repeated flag.
+fn restart_args(argv: &[std::ffi::OsString]) -> Vec<std::ffi::OsString> {
+    let mut args = argv[1..].to_vec();
+    if !args.iter().any(|a| a == "--no-browser") {
+        args.push("--no-browser".into());
+    }
+    args
+}
+
+/// What the app decides when the command line does not: the network chosen in its
+/// interface, and the user's folder for the data, one per network.
+fn with_app_defaults(mut args: Args, env: impl Fn(&str) -> Option<String>) -> Args {
+    if !args.app {
+        return args;
+    }
+    let base = desktop::base_dir(env);
+    if args.network.is_none() {
+        let saved = base.as_deref().and_then(desktop::saved_network);
+        args.network = Some(saved.unwrap_or_else(|| desktop::DEFAULT_NETWORK.to_string()));
+        args.switchable = args.listen_port.is_none() && base.is_some();
+    }
+    if args.data_dir.is_none() {
+        args.data_dir = base.as_ref().map(|b| b.join(args.network()));
+    }
+    args.base = base;
     args
 }
 
@@ -130,13 +176,13 @@ fn init_logging(args: &Args) {
 
 #[tokio::main]
 async fn main() {
-    // Nido.exe is opened by double click, with no arguments: it is the mainnet app.
-    let args = if cfg!(feature = "app") && std::env::args_os().len() == 1 {
-        Args::parse_from(["nido", "--app", "--network", "mainnet"])
+    // Nido.exe is opened by double click, with no arguments: it is the app.
+    let argv: Vec<std::ffi::OsString> = if cfg!(feature = "app") && std::env::args_os().len() == 1 {
+        vec!["nido".into(), "--app".into()]
     } else {
-        Args::parse()
+        std::env::args_os().collect()
     };
-    let args = with_app_defaults(args, |k| std::env::var(k).ok());
+    let args = with_app_defaults(Args::parse_from(&argv), |k| std::env::var(k).ok());
     init_logging(&args);
 
     let configured: Vec<IpAddr> = args
@@ -150,8 +196,8 @@ async fn main() {
     };
     // Bind first: loading the stored headers takes a few seconds, and clients that
     // connect meanwhile wait in the accept backlog instead of being refused.
-    let addr = format!("{}:{}", args.listen_host, args.listen_port);
-    let url = desktop::url(&args.listen_host, args.listen_port);
+    let addr = format!("{}:{}", args.listen_host, args.port());
+    let url = desktop::url(&args.listen_host, args.port());
     let listener = match tokio::net::TcpListener::bind(&addr).await {
         Ok(listener) => listener,
         // Opened again while running: show the running one instead of failing.
@@ -165,8 +211,13 @@ async fn main() {
         Err(e) => panic!("cannot bind {addr}: {e}"),
     };
 
+    // The app with its own window waits for this line to know where to point its window.
+    if args.app {
+        println!("NIDO_URL {url}");
+    }
+
     let mut state = AppState::new(
-        &args.network,
+        args.network(),
         &args.rpc_user,
         &args.rpc_password,
         configured,
@@ -175,6 +226,10 @@ async fn main() {
         args.socks5,
     );
     state.ui_token = args.ui_token.clone();
+    let supervised = std::env::var_os("NIDO_SUPERVISED").is_some();
+    if let (true, Some(base)) = (args.switchable, args.base.clone()) {
+        state.desktop = Some(state::Desktop { base, supervised });
+    }
     // Sync block headers from startup, before any wallet connects, so birthdays can
     // be turned into start heights from the chain itself.
     state.headers = Some(headers::HeaderChain::start(
@@ -224,15 +279,35 @@ async fn main() {
         .route("/wallet/{wallet}", post(rpc::handle_wallet))
         .with_state(state.clone());
 
-    tracing::info!("neutrino RPC emulator listening on http://{addr} (network={})", args.network);
+    tracing::info!("neutrino RPC emulator listening on http://{addr} (network={})", args.network());
     if opens_browser(&args, std::io::stdout().is_terminal()) {
         desktop::open(&url);
     }
+    let stopping = state.clone();
     axum::serve(listener, app)
-        .with_graceful_shutdown(async move { state.shutdown.notified().await })
+        .with_graceful_shutdown(async move { stopping.shutdown.notified().await })
         .await
         .expect("server error");
-    tracing::info!("Nido apagado desde su interfaz o con el RPC stop");
+    let restart = state.restart.load(std::sync::atomic::Ordering::SeqCst);
+    // Leave now: background work (header sync, peer probes) would otherwise keep the
+    // process, and its writes, alive for a while, next to the Nido that replaces it. The
+    // stores already survive a stop in the middle of a write.
+    if !restart {
+        tracing::info!("Nido apagado desde su interfaz o con el RPC stop");
+        std::process::exit(0);
+    }
+    tracing::info!("Nido se reinicia en la red elegida");
+    if supervised {
+        // The app with its own window starts it again and points its window there.
+        std::process::exit(RESTART_CODE);
+    }
+    // On its own (Nido.app, Nido.exe): start again the same way, on the chosen network.
+    // The interface moves its tab to the new address itself.
+    let exe = std::env::current_exe().expect("nido's own path");
+    if let Err(e) = std::process::Command::new(exe).args(restart_args(&argv)).spawn() {
+        tracing::warn!("no se pudo volver a arrancar Nido: {e}");
+    }
+    std::process::exit(0);
 }
 
 #[cfg(test)]
@@ -250,6 +325,57 @@ mod tests {
         let explicit = Args::try_parse_from(["nido", "--app", "--data-dir", "/srv/nido"]).unwrap();
         let explicit = with_app_defaults(explicit, |_| Some("/home/ana".to_string()));
         assert_eq!(explicit.data_dir, Some(PathBuf::from("/srv/nido")));
+    }
+
+    #[test]
+    fn the_app_starts_on_the_network_chosen_in_its_interface() {
+        let root = std::env::temp_dir().join(format!("nido-main-red-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let env = |k: &str| match k {
+            "HOME" | "LOCALAPPDATA" => Some(root.to_string_lossy().into_owned()),
+            "XDG_DATA_HOME" => Some(root.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let base = desktop::base_dir(env).unwrap();
+
+        let first = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
+        assert_eq!((first.network(), first.port(), first.switchable), ("mainnet", 8332, true));
+
+        desktop::save_network(&base, "signet").unwrap();
+        let args = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
+        assert_eq!((args.network(), args.port(), args.switchable), ("signet", 38332, true));
+        assert_eq!(args.data_dir, Some(base.join("signet")));
+
+        // Fixed on the command line: the interface may not switch it.
+        let fixed = with_app_defaults(Args::try_parse_from(["nido", "--app", "--network", "mainnet"]).unwrap(), env);
+        assert_eq!((fixed.network(), fixed.switchable), ("mainnet", false));
+        let port = with_app_defaults(Args::try_parse_from(["nido", "--app", "--listen-port", "9000"]).unwrap(), env);
+        assert_eq!((port.network(), port.port(), port.switchable), ("signet", 9000, false));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_plain_start_listens_on_cores_port_for_its_network() {
+        let port = |argv: &[&str]| with_app_defaults(Args::try_parse_from(argv).unwrap(), |_| None).port();
+        assert_eq!(port(&["nido"]), 8332, "regtest, as before");
+        assert_eq!(port(&["nido", "--network", "mainnet"]), 8332);
+        assert_eq!(port(&["nido", "--network", "signet"]), 38332);
+        assert_eq!(port(&["nido", "--network", "testnet4"]), 48332);
+        assert_eq!(port(&["nido", "--network", "signet", "--listen-port", "8332"]), 8332);
+        let plain = with_app_defaults(Args::try_parse_from(["nido"]).unwrap(), |_| None);
+        assert_eq!((plain.network(), plain.switchable), ("regtest", false));
+    }
+
+    #[test]
+    fn nido_starts_again_with_its_arguments_and_without_a_new_tab_each_time() {
+        let mut argv: Vec<std::ffi::OsString> = vec!["nido".into(), "--app".into()];
+        for _ in 0..3 {
+            let next = restart_args(&argv);
+            assert_eq!(next, ["--app", "--no-browser"]);
+            let parsed = Args::try_parse_from(std::iter::once("nido".into()).chain(next.clone())).unwrap();
+            assert!(parsed.app && parsed.no_browser);
+            argv = std::iter::once("nido".into()).chain(next).collect();
+        }
     }
 
     #[test]

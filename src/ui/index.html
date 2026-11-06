@@ -682,12 +682,50 @@ function renderNido() {
     box.lastChild.append(off);
   }
 
+  const app = view.app;
+  if (app?.switchable) {
+    box.append(el("div", "hr"), el("div", "section", "## red"));
+    const row = el("div", "choices");
+    for (const net of app.networks) {
+      const label = `${net} · ${app.ports[net]}`;
+      if (net === app.network) {
+        row.append(el("b", "", `● ${label}`));
+      } else {
+        const b = el("button", "key", label);
+        b.onclick = () => switchNetwork(net);
+        row.append(b);
+      }
+    }
+    box.append(row, el("p", "label", "Cada red guarda sus datos aparte y escucha en el puerto que Sparrow propone para ella."));
+  }
+
   box.append(el("div", "hr"), el("div", "section", "## apagar"));
   const stop = el("button", "key", "apagar nido");
   stop.onclick = stopNido;
   box.append(el("div", "choices"));
   box.lastChild.append(stop);
   $("system").replaceChildren(box);
+}
+
+async function switchNetwork(net) {
+  const port = view.app.ports[net];
+  if (!confirm(`Nido se reiniciará en ${net}, en el puerto ${port}. En Sparrow cambia también a ${net}. ¿Cambiar?`)) return;
+  let r;
+  try {
+    r = await rpc("setnetwork", [net]);
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  if (!r.restarting) return;
+  view.stopped = true;
+  clearTimeout(refresh.timer);
+  $("tray-status").textContent = "reiniciando";
+  $("system").replaceChildren(el("p", "label", `Reiniciando Nido en ${net}…`));
+  // The app with its own window moves its window there; a browser tab moves itself.
+  if (!view.app.supervised) {
+    setTimeout(() => { location.href = `${location.protocol}//${location.hostname}:${r.port}/`; }, 2500);
+  }
 }
 
 async function stopNido() {
@@ -734,11 +772,11 @@ async function refresh() {
   clearTimeout(refresh.timer);
   if (view.stopped) return;
   try {
-    const [chain, wallets, uptime, peers, filters, disk] = await Promise.all([
+    const [chain, wallets, uptime, peers, filters, disk, app] = await Promise.all([
       rpc("getblockchaininfo"), rpc("getscanstatus"), rpc("uptime"), rpc("getpeerstatus"), rpc("getfilterstoreinfo"),
-      rpc("getdiskusage"),
+      rpc("getdiskusage"), rpc("getappinfo"),
     ]);
-    Object.assign(view, { chain, wallets, uptime, peers, filters, disk });
+    Object.assign(view, { chain, wallets, uptime, peers, filters, disk, app });
     refresh.failed = false;
   } catch (e) {
     view.chain = null;

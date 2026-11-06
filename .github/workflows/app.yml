@@ -57,26 +57,32 @@ jobs:
           app=$(ls -d app/target/universal-apple-darwin/release/bundle/macos/Nido.app)
           codesign --verify --deep "$app"
           ls "$app/Contents/MacOS"
+          # rpc <port> <method> [params]
           rpc() {
             curl -fsS --retry 30 --retry-connrefused --retry-delay 1 -u nido:nido \
               -H 'Content-Type: application/json' \
-              -d "{\"jsonrpc\":\"1.0\",\"id\":\"ci\",\"method\":\"$1\",\"params\":[]}" \
-              http://127.0.0.1:8332/
+              -d "{\"jsonrpc\":\"1.0\",\"id\":\"ci\",\"method\":\"$2\",\"params\":${3:-[]}}" \
+              http://127.0.0.1:$1/
           }
           gone() {
             for i in $(seq 30); do pgrep -x nido >/dev/null || pgrep -x nido-app >/dev/null || return 0; sleep 1; done
             pgrep -lx nido; pgrep -lx nido-app; return 1
           }
-          # Quitting the app shuts Nido down.
+          # Switching network restarts Nido on the other one, and the app stays.
           open "$app"
-          rpc getblockchaininfo | grep -q '"chain":"mainnet"'
+          rpc 8332 getblockchaininfo | grep -q '"chain":"mainnet"'
+          rpc 8332 setnetwork '["signet"]'
+          rpc 38332 getblockchaininfo | grep -q '"chain":"signet"'
           pgrep -lx nido-app
+          rpc 38332 setnetwork '["mainnet"]'
+          rpc 8332 getblockchaininfo | grep -q '"chain":"mainnet"'
+          # Quitting the app shuts Nido down.
           osascript -e 'quit app "Nido"'
           gone
           # Shutting Nido down (its interface's button) closes the app.
           open "$app"
-          rpc getblockchaininfo | grep -q '"chain":"mainnet"'
-          rpc stop
+          rpc 8332 getblockchaininfo | grep -q '"chain":"mainnet"'
+          rpc 8332 stop
           gone
           cat "$HOME/Library/Application Support/Nido/mainnet/nido.log"
       - uses: actions/upload-artifact@v4
@@ -110,17 +116,24 @@ jobs:
         run: |
           ls app/target/release
           app/target/release/nido-app.exe &
+          # rpc <port> <method> [params]
           rpc() {
             curl -fsS --retry 30 --retry-connrefused --retry-delay 1 -u nido:nido \
               -H 'Content-Type: application/json' \
-              -d "{\"jsonrpc\":\"1.0\",\"id\":\"ci\",\"method\":\"$1\",\"params\":[]}" \
-              http://127.0.0.1:8332/
+              -d "{\"jsonrpc\":\"1.0\",\"id\":\"ci\",\"method\":\"$2\",\"params\":${3:-[]}}" \
+              http://127.0.0.1:$1/
           }
           running() { tasklist //FI "IMAGENAME eq $1" | grep -qi "$1"; }
-          rpc getblockchaininfo | grep -q '"chain":"mainnet"'
+          rpc 8332 getblockchaininfo | grep -q '"chain":"mainnet"'
           running nido-app.exe
+          # Switching network restarts Nido on the other one, and the app stays.
+          rpc 8332 setnetwork '["signet"]'
+          rpc 38332 getblockchaininfo | grep -q '"chain":"signet"'
+          running nido-app.exe
+          rpc 38332 setnetwork '["mainnet"]'
+          rpc 8332 getblockchaininfo | grep -q '"chain":"mainnet"'
           # Shutting Nido down (its interface's button) closes the app.
-          rpc stop
+          rpc 8332 stop
           for i in $(seq 30); do running nido.exe || running nido-app.exe || break; sleep 1; done
           if running nido.exe || running nido-app.exe; then tasklist; exit 1; fi
           cat "$LOCALAPPDATA/Nido/mainnet/nido.log"
