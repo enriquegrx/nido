@@ -7,11 +7,15 @@ on:
   workflow_dispatch:
   push:
     tags: ["v*"]
-    # Also when the app changes on a branch: workflow_dispatch only runs from main.
+    # Also when the app or nido (its sidecar, with the interface) changes on a branch:
+    # workflow_dispatch only runs from main.
     branches: ["**"]
     paths:
       - ".github/workflows/app.yml"
       - "app/**"
+      - "src/**"
+      - "Cargo.toml"
+      - "Cargo.lock"
 
 permissions:
   contents: read

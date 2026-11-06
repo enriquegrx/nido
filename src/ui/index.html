@@ -271,6 +271,14 @@ ol li { margin: 0 0 6px; }
     </div>
   </section>
 </div>
+<div class="float" id="ask">
+  <section class="win focus"><div class="title">confirmar</div>
+    <div>
+      <p id="ask-text"></p>
+      <div class="choices"><button class="key" id="ask-yes"></button> <button class="key" id="ask-no">cancelar</button></div>
+    </div>
+  </section>
+</div>
 <div class="toasts" id="toasts"></div>
 
 <script>
@@ -676,7 +684,7 @@ function renderNido() {
     const pct = f.tip != null && c && c.blocks > base ? Math.min(100, (100 * (f.tip - base)) / (c.blocks - base)) : 0;
     const off = el("button", "key", "dejar de guardarlos y borrarlos");
     off.onclick = () => {
-      if (confirm(`Se borrarán ${bytes(f.filter_bytes || 0)} de filtros. ¿Seguro?`)) switchStore(false);
+      ask(`Se borrarán ${bytes(f.filter_bytes || 0)} de filtros.`, "borrarlos").then((yes) => { if (yes) switchStore(false); });
     };
     box.append(kv2, meter(pct, pct >= 100 ? "done" : ""), el("div", "label", pct >= 100 ? "al día: siguen la punta de la cadena" : `${Math.floor(pct)} % descargado`), el("div", "choices", undefined));
     box.lastChild.append(off);
@@ -707,9 +715,39 @@ function renderNido() {
   $("system").replaceChildren(box);
 }
 
+// Asks inside the page: the app's window (macOS WKWebView) answers confirm() with "no"
+// without showing anything. Enter accepts, Esc or a click outside cancels.
+function ask(text, yes) {
+  return new Promise((resolve) => {
+    const box = $("ask");
+    $("ask-text").textContent = text;
+    $("ask-yes").textContent = yes;
+    const onKey = (e) => {
+      if (e.key === "Escape" || e.key === "Enter") {
+        e.preventDefault();
+        e.stopPropagation();
+        done(e.key === "Enter");
+      }
+    };
+    const done = (answer) => {
+      box.classList.remove("on");
+      view.asking = false;
+      document.removeEventListener("keydown", onKey, true);
+      resolve(answer);
+    };
+    $("ask-yes").onclick = () => done(true);
+    $("ask-no").onclick = () => done(false);
+    box.onclick = (e) => { if (e.target === box) done(false); };
+    document.addEventListener("keydown", onKey, true);
+    view.asking = true;
+    box.classList.add("on");
+    $("ask-yes").focus();
+  });
+}
+
 async function switchNetwork(net) {
   const port = view.app.ports[net];
-  if (!confirm(`Nido se reiniciará en ${net}, en el puerto ${port}. En Sparrow cambia también a ${net}. ¿Cambiar?`)) return;
+  if (!(await ask(`Nido se reiniciará en ${net}, en el puerto ${port}. En Sparrow cambia también a ${net} y pon ese puerto.`, `cambiar a ${net}`))) return;
   let r;
   try {
     r = await rpc("setnetwork", [net]);
@@ -729,7 +767,7 @@ async function switchNetwork(net) {
 }
 
 async function stopNido() {
-  if (!confirm("Nido se apagará y Sparrow no podrá conectarse hasta que lo vuelvas a abrir. ¿Apagar?")) return;
+  if (!(await ask("Nido se apagará y Sparrow no podrá conectarse hasta que lo vuelvas a abrir.", "apagar nido"))) return;
   try {
     await rpc("stop");
   } catch (e) {
@@ -822,7 +860,7 @@ function moveSelection(step) {
 }
 
 document.addEventListener("keydown", (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || view.editing) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || view.editing || view.asking) return;
   const w = selectedWallet();
   switch (e.key) {
     case "1": case "2": case "3": setWorkspace(Number(e.key)); break;
