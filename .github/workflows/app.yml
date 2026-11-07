@@ -237,9 +237,10 @@ jobs:
           dpkg-deb -f "$deb" Conflicts | grep -qw nido
           sudo apt-get install -y "./$deb"
           ls -l /usr/bin/nido /usr/bin/nido-app
-          grep -q '^Name=Nido$' /usr/share/applications/*.desktop
+          entry=$(dpkg -L nido-desktop | grep '^/usr/share/applications/.*\.desktop$')
+          grep -q '^Name=Nido$' "$entry"
           # The menu entry has its icon.
-          icon=$(sed -n 's/^Icon=//p' /usr/share/applications/*.desktop)
+          icon=$(sed -n 's/^Icon=//p' "$entry")
           ls /usr/share/icons/hicolor/*/apps/"$icon".png
           Xvfb :99 -screen 0 1280x900x24 &
           export DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1
