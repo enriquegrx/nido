@@ -6,6 +6,9 @@
 //! "Apagar Nido" shut it down, so with encrypted wallets it asks for their password again when
 //! opened. If Nido is shut down from its interface the app quits with it. When the interface switches network, Nido exits
 //! asking to be started again, and the window follows it to the new network's address.
+//!
+//! On Linux there is no tray icon: GNOME shows none without an extension, and with the window
+//! closing Nido there is nothing for it to open.
 
 // No console window next to the app on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
@@ -17,7 +20,9 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+#[cfg(not(target_os = "linux"))]
 use tauri::menu::{Menu, MenuItem};
+#[cfg(not(target_os = "linux"))]
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
@@ -138,6 +143,7 @@ fn shut_down(nido: &Nido) {
     }
 }
 
+#[cfg_attr(target_os = "linux", allow(dead_code))]
 fn show_window(app: &AppHandle) {
     if let Some(window) = app.get_webview_window(WINDOW) {
         let _ = window.show();
@@ -187,26 +193,18 @@ fn run_nido(app: AppHandle, nido: Arc<Nido>) {
 }
 
 fn main() {
+    // WebKitGTK paints a blank window with some Wayland and NVIDIA drivers; set before GTK starts.
+    #[cfg(target_os = "linux")]
+    if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
+        std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
     let nido = Arc::new(Nido { child: Mutex::new(None), url: Mutex::new(None), token: new_token() });
 
     let app = tauri::Builder::default()
         .manage(nido.clone())
         .setup(move |app| {
-            let open = MenuItem::with_id(app, "open", "Abrir Nido", true, None::<&str>)?;
-            let quit = MenuItem::with_id(app, "quit", "Apagar Nido", true, None::<&str>)?;
-            let menu = Menu::with_items(app, &[&open, &quit])?;
-            let mut tray = TrayIconBuilder::new().tooltip("Nido").menu(&menu).on_menu_event(
-                |app, event| match event.id.as_ref() {
-                    "open" => show_window(app),
-                    "quit" => app.exit(0),
-                    _ => {}
-                },
-            );
-            if let Some(icon) = app.default_window_icon() {
-                tray = tray.icon(icon.clone());
-            }
-            tray.build(app)?;
-
+            #[cfg(not(target_os = "linux"))]
+            tray(app)?;
             let handle = app.handle().clone();
             let nido = nido.clone();
             std::thread::spawn(move || run_nido(handle, nido));
@@ -227,4 +225,24 @@ fn main() {
         RunEvent::Exit => shut_down(&app.state::<Arc<Nido>>()),
         _ => {}
     });
+}
+
+/// The tray icon's menu: open the window, or shut Nido down.
+#[cfg(not(target_os = "linux"))]
+fn tray(app: &tauri::App) -> tauri::Result<()> {
+    let open = MenuItem::with_id(app, "open", "Abrir Nido", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Apagar Nido", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&open, &quit])?;
+    let mut tray = TrayIconBuilder::new().tooltip("Nido").menu(&menu).on_menu_event(
+        |app, event| match event.id.as_ref() {
+            "open" => show_window(app),
+            "quit" => app.exit(0),
+            _ => {}
+        },
+    );
+    if let Some(icon) = app.default_window_icon() {
+        tray = tray.icon(icon.clone());
+    }
+    tray.build(app)?;
+    Ok(())
 }

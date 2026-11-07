@@ -1,0 +1,16 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "Nido Desktop",
+  "mainBinaryName": "nido-app",
+  "bundle": {
+    "linux": {
+      "deb": {
+        "conflicts": ["nido"],
+        "desktopTemplate": "linux/nido.desktop"
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    }
+  }
+}
