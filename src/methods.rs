@@ -305,6 +305,11 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
     // One write lock for check + replace + add, so concurrent imports of the same
     // descriptor cannot add two wallets.
     let mut guard = state.engines.write().await;
+    // Removed (removewallet) while this import waited for the lock: it stays removed.
+    let kept = state.all_descriptors().iter().any(|e| e.get("desc").and_then(Value::as_str) == Some(external.as_str()));
+    if !kept {
+        return;
+    }
     if let Some(pos) = guard.iter().position(|e| e.external() == external) {
         let current = guard[pos].start_height();
         if !crate::engine::needs_rescan(current, cp.height) {
@@ -572,6 +577,10 @@ pub async fn dispatch(
             let old = guard.remove(pos);
             old.shutdown().await;
             state.scanner.leave(old.clone());
+            // Its descriptors first: if a file cannot be deleted, it still does not come back.
+            let external = old.external().split('#').next().unwrap_or("");
+            state.forget_descriptors(&[external, &external.replace("/0/*", "/1/*")]);
+            state.names.set(id, "").map_err(|e| RpcError::new(-1, &e.to_string()))?;
             if let Some(dir) = &state.data_dir {
                 for file in old.files(dir) {
                     match std::fs::remove_file(&file) {
@@ -582,9 +591,6 @@ pub async fn dispatch(
                     }
                 }
             }
-            state.names.set(id, "").map_err(|e| RpcError::new(-1, &e.to_string()))?;
-            let external = old.external().split('#').next().unwrap_or("");
-            state.forget_descriptors(&[external, &external.replace("/0/*", "/1/*")]);
             tracing::info!(target: crate::logs::SAFE, "wallet olvidada; quedan {}", guard.len());
             Ok(json!(true))
         }
@@ -1301,6 +1307,35 @@ mod tests {
         restore_wallets(&again).await;
         assert_eq!(engines(&again).await.iter().map(|e| e.id()).collect::<Vec<_>>(), vec![ids.into_iter().find(|i| *i != id).unwrap()]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn an_import_waiting_behind_a_removal_does_not_start_the_wallet_again() {
+        let s = Arc::new(state());
+        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+        let pair = account(7, 0, json!(0));
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair.clone()])).await.unwrap();
+        let id = engines(&s).await[0].id();
+
+        let held = s.engines.write().await;
+        let remove = tokio::spawn({
+            let s = s.clone();
+            let id = id.clone();
+            async move { dispatch(&s, None, "removewallet", &json!([id])).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        let import = tokio::spawn({
+            let s = s.clone();
+            async move { dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair])).await }
+        });
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        drop(held);
+        remove.await.unwrap().unwrap();
+        import.await.unwrap().unwrap();
+
+        let descs = s.descriptors("cormorant");
+        let scanning = engines(&s).await.len();
+        assert_eq!((scanning, descs.len()), (0, 0), "removed: neither scanned nor kept half");
     }
 
     #[test]
