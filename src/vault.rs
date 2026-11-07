@@ -26,6 +26,8 @@ use zeroize::Zeroizing;
 pub const CONFIG: &str = "cifrado.json";
 /// The data key a restarting Nido leaves for the one that replaces it.
 const SESSION: &str = "sesion";
+/// Left without a password on purpose: the app stops offering one.
+const SKIPPED: &str = "sin-contrasena";
 const MAGIC: &[u8] = b"NIDO-CIFRADO-1\n";
 const NONCE: usize = 24;
 /// What the data key encrypts in the config, to tell the right key from a wrong one.
@@ -250,6 +252,21 @@ impl Vault {
 
     pub fn encrypted(&self) -> bool {
         self.home.join(CONFIG).exists()
+    }
+
+    /// Left without a password on purpose, when it was offered or by removing it.
+    pub fn skipped(&self) -> bool {
+        self.home.join(SKIPPED).exists()
+    }
+
+    pub fn skip(&self) -> io::Result<()> {
+        std::fs::create_dir_all(&self.home)?;
+        std::fs::write(self.home.join(SKIPPED), "")
+    }
+
+    /// Not encrypted, with wallet files already written in plain text.
+    pub fn plain_wallets(&self) -> bool {
+        !self.encrypted() && self.dirs.iter().any(|dir| !wallet_files(dir).is_empty())
     }
 
     /// Encrypted and still waiting for the password.

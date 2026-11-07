@@ -610,6 +610,10 @@ pub async fn dispatch(
                 "encryptable": state.vault.is_some(),
                 "encrypted": state.vault.as_ref().is_some_and(|v| v.encrypted()),
                 "locked": state.locked(),
+                // The app's window offers a password while the wallets have none, until skipped.
+                "offerpassword": state.desktop.as_ref().is_some_and(|d| d.supervised)
+                    && state.vault.as_ref().is_some_and(|v| !v.encrypted() && !v.skipped()),
+                "plainwallets": state.vault.as_ref().is_some_and(|v| v.plain_wallets()),
             }))
         }
         // The password of the wallets' files. Wrong is Core's "incorrect passphrase".
@@ -645,7 +649,19 @@ pub async fn dispatch(
                 true => RpcError::new(-14, "The current password is not right"),
                 false => RpcError::new(-1, &e.to_string()),
             })?;
+            if was_encrypted && !vault.encrypted() {
+                // Removed on purpose: the app does not offer it again.
+                vault.skip().map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            }
             Ok(json!({"encrypted": vault.encrypted()}))
+        }
+        // "Ahora no" in the app's window: no password, and it is not offered again.
+        "skipwalletspassword" => {
+            let Some(vault) = &state.vault else {
+                return Err(RpcError::new(-8, "Nido runs without --data-dir: there are no wallet files to encrypt"));
+            };
+            vault.skip().map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            Ok(json!(true))
         }
         // Forgotten password: delete the wallets' files and start again without them.
         "forgetwallets" => {
@@ -1465,6 +1481,59 @@ mod tests {
         assert!(!dir.join("core-wallets.json").exists() && !dir.join("wallet-names.json").exists());
         assert_eq!(s.names.get("0123456789abcdef"), None);
         assert_eq!(dispatch(&s, None, "listwallets", &json!([])).await.unwrap(), json!([]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    fn offer(info: &Value) -> (Value, Value) {
+        (info["offerpassword"].clone(), info["plainwallets"].clone())
+    }
+
+    #[tokio::test]
+    async fn the_desktop_app_offers_a_password_until_it_is_skipped() {
+        let dir = vault_dir("oferta");
+        let app = || {
+            let mut s = encryptable(&dir);
+            s.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: true });
+            s
+        };
+        let s = app();
+        let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(offer(&info), (json!(true), json!(false)), "first opened: nothing in plain text yet");
+        s.create_wallet("cormorant");
+        let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(offer(&info), (json!(true), json!(true)), "wallets kept in plain text");
+
+        assert_eq!(dispatch(&s, None, "skipwalletspassword", &json!([])).await.unwrap(), json!(true));
+        let info = dispatch(&app(), None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["offerpassword"], json!(false), "not offered again once skipped");
+        assert_eq!(info["encrypted"], json!(false), "skipping sets no password");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_password_is_not_offered_again_once_set_or_removed() {
+        let dir = vault_dir("oferta-puesta");
+        let mut s = encryptable(&dir);
+        s.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: true });
+        dispatch(&s, None, "setwalletspassword", &json!(["secreta"])).await.unwrap();
+        let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(offer(&info), (json!(false), json!(false)));
+        dispatch(&s, None, "setwalletspassword", &json!(["", "secreta"])).await.unwrap();
+        let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!((info["encrypted"].clone(), info["offerpassword"].clone()), (json!(false), json!(false)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn without_the_desktop_app_no_password_is_offered() {
+        let dir = vault_dir("oferta-servicio");
+        let s = encryptable(&dir);
+        let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!((info["encryptable"].clone(), info["offerpassword"].clone()), (json!(true), json!(false)));
+        let mut s = encryptable(&dir);
+        s.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: false });
+        let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["offerpassword"], json!(false), "Nido in a browser tab, not the app's window");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

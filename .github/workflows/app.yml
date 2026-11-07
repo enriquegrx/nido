@@ -83,6 +83,8 @@ jobs:
           # Encrypted wallets: nothing of them stays plain, and switching network does not ask
           # for the password again.
           data="$HOME/Library/Application Support/Nido"
+          # Without a password, the app's window offers one.
+          rpc 8335 getappinfo | grep -q '"offerpassword":true'
           rpc 8335 createwallet '["cormorant"]'
           rpc 8335 setwalletspassword '["secreta"]' | grep -q '"encrypted":true'
           rpc 8335 setnetwork '["signet"]'
@@ -90,7 +92,8 @@ jobs:
           rpc 38335 setnetwork '["mainnet"]'
           rpc 8335 listwallets | grep -q cormorant
           if grep -rq cormorant "$data"; then echo "wallets left plain"; exit 1; fi
-          test ! -e "$data/mainnet/nido.log"
+          # The log goes on, with nothing of the wallets (the grep above covers it too).
+          grep -q "listwallets -> ok" "$data/mainnet/nido.log"
           # Quitting the app shuts Nido down.
           osascript -e 'quit app "Nido"'
           gone
@@ -166,6 +169,8 @@ jobs:
           }
           # Encrypted wallets: nothing of them stays plain, and switching network does not ask
           # for the password again.
+          # Without a password, the app's window offers one.
+          rpc 8335 getappinfo | grep -q '"offerpassword":true'
           rpc 8335 createwallet '["cormorant"]'
           rpc 8335 setwalletspassword '["secreta"]' | grep -q '"encrypted":true'
           rpc 8335 setnetwork '["signet"]'
@@ -173,7 +178,8 @@ jobs:
           rpc 38335 setnetwork '["mainnet"]'
           rpc 8335 listwallets | grep -q cormorant
           if grep -rq cormorant "$LOCALAPPDATA/Nido"; then echo "wallets left plain"; exit 1; fi
-          test ! -e "$LOCALAPPDATA/Nido/mainnet/nido.log"
+          # The log goes on, with nothing of the wallets (the grep above covers it too).
+          grep -q "listwallets -> ok" "$LOCALAPPDATA/Nido/mainnet/nido.log"
           # Closing the window shuts Nido down.
           powershell -NoProfile -Command "(Get-Process nido-app).CloseMainWindow() | Out-Null"
           gone

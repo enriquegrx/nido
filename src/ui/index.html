@@ -165,7 +165,7 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
   font-size: 18px; background: var(--bg-dark); border: 1px solid var(--accent);
   padding: 2px 6px; outline: none; color: var(--fg-bright); width: min(32ch, 100%);
 }
-#ask-input, #lock-input {
+#ask-input, #lock-input, #protect .pass {
   background: var(--bg-dark); border: 1px solid var(--accent); padding: 2px 6px;
   outline: none; color: var(--fg-bright); width: 100%;
 }
@@ -202,7 +202,7 @@ ol li { margin: 0 0 6px; }
 }
 .float.on { display: grid; }
 /* nothing of the wallets shows behind the lock */
-#lock { background: var(--bg-darker); }
+#lock, #protect { background: var(--bg-darker); }
 .float .win { width: min(520px, calc(100% - 32px)); overflow: visible; border-color: var(--accent); }
 
 @media (max-width: 760px) {
@@ -283,6 +283,17 @@ ol li { margin: 0 0 6px; }
       <p>Las wallets de Nido están cifradas. Escribe su contraseña para abrirlas.</p>
       <p><input id="lock-input" type="password" autocomplete="current-password" aria-label="contraseña de las wallets"></p>
       <div class="choices"><button class="key" id="lock-open">abrir</button> <button class="key" id="lock-forget">la he olvidado</button> <button class="key" id="lock-stop">apagar nido</button></div>
+    </div>
+  </section>
+</div>
+<div class="float" id="protect">
+  <section class="win focus"><div class="title">protege tus wallets</div>
+    <div>
+      <p>Con una contraseña, quien use este ordenador con Nido cerrado no podrá ver tus wallets: Nido te la pedirá cada vez que lo abras. Si la olvidas, solo podrás borrar lo que Nido sabe de ellas y volver a escanearlas; tus claves y tus fondos siguen en Sparrow.</p>
+      <p class="notice" id="protect-plain" hidden></p>
+      <p><input class="pass" id="protect-input" type="password" autocomplete="new-password" placeholder="contraseña" aria-label="contraseña de las wallets"></p>
+      <p><input class="pass" id="protect-again" type="password" autocomplete="new-password" placeholder="otra vez" aria-label="la contraseña otra vez"></p>
+      <div class="choices"><button class="key" id="protect-set">cifrar</button> <button class="key" id="protect-skip">ahora no</button></div>
     </div>
   </section>
 </div>
@@ -745,6 +756,7 @@ function renderEncryption(box, app) {
     row.append(change, document.createTextNode(" "), remove);
   } else {
     box.append(el("p", "label", "Las wallets se guardan sin cifrar. Con una contraseña, quien use este ordenador con Nido cerrado no podrá ver tus wallets: Nido te la pedirá cada vez que lo abras. Cifra también tus wallets en Sparrow, que guarda lo mismo."));
+    if (app.plainwallets) box.append(el("p", "notice", PLAIN_WALLETS));
     const set = el("button", "key", "ponerla");
     set.onclick = setWalletsPassword;
     row.append(set);
@@ -790,6 +802,52 @@ async function removeWalletsPassword() {
   const current = await ask("Para quitar el cifrado, escribe la contraseña actual. Las wallets volverán a guardarse sin cifrar.", "quitarla", true);
   if (current !== null) walletsPassword(["", current], "Las wallets ya no están cifradas");
 }
+
+const PLAIN_WALLETS = "Nido ya tenía wallets guardadas sin cifrar. Se cifrarán ahora, pero pueden quedar restos en claro en el espacio libre del disco y en copias de seguridad antiguas (Time Machine, copias de Windows). Para cubrirlo, activa el cifrado del disco: FileVault en Mac, BitLocker en Windows.";
+
+// The app's window offers a password while the wallets have none, until «ahora no».
+function showProtect(app) {
+  const on = !!app.offerpassword;
+  const was = view.protecting;
+  view.protecting = on;
+  $("protect").classList.toggle("on", on);
+  $("protect-plain").hidden = !app.plainwallets;
+  $("protect-plain").textContent = PLAIN_WALLETS;
+  if (on && !was) $("protect-input").focus();
+}
+
+async function protect() {
+  const first = $("protect-input").value;
+  if (!first) { toast("La contraseña no puede estar vacía", true); $("protect-input").focus(); return; }
+  if ($("protect-again").value !== first) { toast("Las dos contraseñas no coinciden", true); $("protect-again").select(); return; }
+  try {
+    await rpc("setwalletspassword", [first]);
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  $("protect-input").value = $("protect-again").value = "";
+  toast("Wallets cifradas");
+  showProtect({});
+  refresh();
+}
+
+async function skipProtect() {
+  try {
+    await rpc("skipwalletspassword");
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  $("protect-input").value = $("protect-again").value = "";
+  showProtect({});
+  refresh();
+}
+
+$("protect-set").onclick = protect;
+$("protect-skip").onclick = skipProtect;
+$("protect-input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); $("protect-again").focus(); } });
+$("protect-again").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); protect(); } });
 
 // Encrypted wallets: only the password opens Nido.
 function showLock(on) {
@@ -948,6 +1006,7 @@ async function refresh() {
       rpc("getdiskusage"),
     ]);
     Object.assign(view, { chain, wallets, uptime, peers, filters, disk, app });
+    showProtect(app);
     $("change-pass").hidden = !app?.password_changeable;
     refresh.failed = false;
   } catch (e) {
@@ -1015,7 +1074,7 @@ function moveSelection(step) {
 }
 
 document.addEventListener("keydown", (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || view.editing || view.asking || view.locked) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || view.editing || view.asking || view.locked || view.protecting) return;
   const w = selectedWallet();
   switch (e.key) {
     case "1": case "2": case "3": setWorkspace(Number(e.key)); break;
