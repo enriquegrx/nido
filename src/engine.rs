@@ -106,6 +106,8 @@ pub struct Engine {
     network: Network,
     external: String,
     synced: AtomicBool,
+    /// When the wallet was last checked up to the tip (UNIX seconds, 0 never): every block.
+    synced_at: AtomicU64,
     started: Instant,
     /// Height the recovery scan of this wallet started at (its birthday checkpoint).
     start_height: u32,
@@ -260,6 +262,7 @@ impl Engine {
             network,
             external: external.to_string(),
             synced: AtomicBool::new(false),
+            synced_at: AtomicU64::new(0),
             started: Instant::now(),
             start_height,
             scan_from: std::sync::Mutex::new(scan_from),
@@ -344,6 +347,12 @@ impl Engine {
     pub async fn apply_update(&self, update: bdk_wallet::Update) {
         self.apply(update).await;
         self.synced.store(true, Ordering::Relaxed);
+        self.synced_at.store(now_unix(), Ordering::Relaxed);
+    }
+
+    /// Seconds since the wallet was last checked up to the tip, while it is synced.
+    pub fn synced_ago(&self) -> Option<u64> {
+        synced_ago(self.is_synced(), self.synced_at.load(Ordering::Relaxed), now_unix())
     }
 
     async fn apply(&self, update: bdk_wallet::Update) {
@@ -822,6 +831,11 @@ fn idle_secs(moved_at: u64, now: u64) -> Option<u64> {
     (moved_at > 0).then(|| now.saturating_sub(moved_at))
 }
 
+/// Seconds from the last check up to the tip to `now`, for a synced wallet.
+fn synced_ago(synced: bool, synced_at: u64, now: u64) -> Option<u64> {
+    synced.then(|| idle_secs(synced_at, now)).flatten()
+}
+
 /// Current UNIX time in seconds, used as `last_seen` when inserting mempool txs.
 fn now_unix() -> u64 {
     SystemTime::now()
@@ -927,6 +941,14 @@ mod tests {
         assert!(engine.idle_secs().unwrap() < 500);
         engine.gap.lock().unwrap().as_mut().unwrap().moved_at = old - 100;
         assert!(engine.idle_secs().unwrap() >= 600);
+    }
+
+    #[test]
+    fn a_synced_wallet_tells_how_long_ago_it_was_checked() {
+        assert_eq!(synced_ago(true, 1_000, 1_420), Some(420));
+        assert_eq!(synced_ago(false, 1_000, 1_420), None, "not while it is being scanned");
+        assert_eq!(synced_ago(true, 0, 1_420), None, "never checked");
+        assert_eq!(synced_ago(true, 1_500, 1_420), Some(0), "a clock moved back");
     }
 
     #[test]

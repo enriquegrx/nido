@@ -399,10 +399,15 @@ function eta(w) {
   return (w.tip - w.height) / rate;
 }
 
+const ago = (secs) => (secs < 60 ? "hace un momento" : `hace ${duration(secs)}`);
+
 function describe(w) {
   switch (w.state) {
     case "synced":
-      return { short: "al día", what: "Al día", cls: "ok", when: `hasta el bloque ${num(w.tip)}`, pct: 100, kind: "done" };
+      return {
+        short: "al día", what: "Al día", cls: "ok", pct: 100, kind: "done",
+        when: `hasta el bloque ${num(w.tip)}` + (w.synced_ago === undefined ? "" : ` · sincronizada ${ago(w.synced_ago)}`),
+      };
     case "scanning": {
       const left = eta(w);
       const pct = Math.round(w.progress * 100);

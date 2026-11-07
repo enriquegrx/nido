@@ -542,6 +542,9 @@ pub async fn dispatch(
                 if let Some(idle) = e.idle_secs() {
                     v["idle_secs"] = json!(idle);
                 }
+                if let Some(ago) = e.synced_ago() {
+                    v["synced_ago"] = json!(ago);
+                }
                 v["progress"] = json!((e.progress() * 10.0).round() / 1000.0);
                 out.push(v);
             }
