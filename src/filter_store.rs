@@ -112,7 +112,7 @@ impl Control {
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let task = tokio::spawn(follow(self.config.clone(), self.store.clone(), self.dir.clone(), from, stopped));
         *running = Some(Running { from, stop, task });
-        tracing::info!(target: crate::logs::SAFE, "almacén de filtros encendido desde la altura {from}");
+        tracing::info!("almacén de filtros encendido desde la altura {from}");
         Ok(())
     }
 
@@ -221,7 +221,7 @@ impl FilterStore {
         let from = from.max(1);
         match Self::open_existing(dir)? {
             Some(store) if store.start > from => {
-                tracing::info!(target: crate::logs::SAFE, 
+                tracing::info!(
                     "el almacén de filtros empieza en la altura {}, por encima de {from}: lo vacío y empiezo de nuevo",
                     store.start
                 );

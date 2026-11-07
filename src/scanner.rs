@@ -756,10 +756,10 @@ async fn fill_gap_from_store(config: &NodeConfig, engine: &Arc<Engine>, gap: Gap
             Some(Err(e)) => {
                 // Drop the damaged filters, so the follower stores them again and the next
                 // try of this gap, no longer covered, downloads them meanwhile.
-                tracing::warn!(target: crate::logs::SAFE, "{e}; recorto el almacén desde ahí");
+                tracing::warn!("{e}; recorto el almacén desde ahí");
                 if let Some(s) = store.lock().unwrap().as_mut() {
                     if let Err(e) = s.truncate(height) {
-                        tracing::warn!(target: crate::logs::SAFE, "no se pudo recortar el almacén en {height}: {e}");
+                        tracing::warn!("no se pudo recortar el almacén en {height}: {e}");
                     }
                 }
                 complete = false;

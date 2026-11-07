@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
 
-use tracing_subscriber::filter::{filter_fn, LevelFilter};
+use tracing_subscriber::filter::{dynamic_filter_fn, LevelFilter};
 use tracing_subscriber::prelude::*;
 
 /// Target of the lines kept with the wallets encrypted.
@@ -58,7 +58,8 @@ where
         .with_ansi(ansi)
         .with_writer(writer)
         .with_filter(LevelFilter::INFO)
-        .with_filter(filter_fn(move |meta| !safe_only.load(Ordering::Relaxed) || meta.target() == SAFE))
+        // Dynamic: a plain filter_fn keeps each line's first answer, and `safe_only` changes.
+        .with_filter(dynamic_filter_fn(move |meta, _| !safe_only.load(Ordering::Relaxed) || meta.target() == SAFE))
 }
 
 /// The app has no terminal to log to: it writes nido.log in its data dir instead.
@@ -75,6 +76,10 @@ pub fn init(data_dir: Option<&Path>, app: bool) {
     tracing_subscriber::registry().with(layer(|| Writer, ansi, &SAFE_ONLY)).init();
 }
 
+fn set(flag: &AtomicBool, safe_only: bool) {
+    flag.store(safe_only, Ordering::Relaxed);
+}
+
 /// Whether the log keeps lines about the wallets: not while they are encrypted.
 pub fn tells_wallets() -> bool {
     !SAFE_ONLY.load(Ordering::Relaxed)
@@ -82,14 +87,14 @@ pub fn tells_wallets() -> bool {
 
 /// Opened with the wallets already encrypted: the log already says nothing about them.
 pub fn keep_safe() {
-    SAFE_ONLY.store(true, Ordering::Relaxed);
+    set(&SAFE_ONLY, true);
 }
 
 /// The wallets were just encrypted: from now on log only the `SAFE` lines, and delete the logs
 /// of `dirs`, which told about the wallets, starting the open one again empty.
 pub fn keep_safe_and_forget(dirs: &[PathBuf]) {
     let mut file = FILE.lock().unwrap();
-    SAFE_ONLY.store(true, Ordering::Relaxed);
+    set(&SAFE_ONLY, true);
     // Closed before it is deleted: Windows deletes no open file.
     let path = file.take().map(|(path, _)| path);
     for dir in dirs {
@@ -100,7 +105,7 @@ pub fn keep_safe_and_forget(dirs: &[PathBuf]) {
 
 /// The wallets' password was removed: the log tells about them again.
 pub fn tell_wallets() {
-    SAFE_ONLY.store(false, Ordering::Relaxed);
+    set(&SAFE_ONLY, false);
 }
 
 #[cfg(test)]
@@ -141,6 +146,29 @@ mod tests {
         assert!(out.contains("cabeceras sincronizadas hasta 900000"), "{out}");
         assert!(!out.contains("840000"), "{out}");
         assert!(!out.contains("nido::safe"), "no targets in the log: {out}");
+    }
+
+    fn wallet_line() {
+        tracing::info!("rellenando las alturas 840000 a 840100");
+    }
+
+    #[test]
+    fn a_line_logged_before_the_password_is_dropped_after_it_and_back_once_removed() {
+        static SAFE_ONLY: AtomicBool = AtomicBool::new(false);
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::registry().with(layer(move || writer.clone(), false, &SAFE_ONLY));
+        let count = || String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap().matches("840000").count();
+        tracing::subscriber::with_default(subscriber, || {
+            wallet_line();
+            assert_eq!(count(), 1);
+            set(&SAFE_ONLY, true);
+            wallet_line();
+            assert_eq!(count(), 1, "the same line, once the wallets are encrypted");
+            set(&SAFE_ONLY, false);
+            wallet_line();
+            assert_eq!(count(), 2, "and again once the password is removed");
+        });
     }
 
     #[test]
