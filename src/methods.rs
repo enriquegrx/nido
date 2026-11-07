@@ -262,7 +262,7 @@ fn descriptor_pairs(entries: &[Value]) -> Vec<Vec<Value>> {
 async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
     let (Some(external), Some(change)) = (extract_desc(entries, false), extract_desc(entries, true))
     else {
-        tracing::warn!("importdescriptors sin par externo+cambio rangeado; motor no arrancado");
+        tracing::warn!(target: crate::logs::SAFE, "importdescriptors sin par externo+cambio rangeado; motor no arrancado");
         return;
     };
 
@@ -633,10 +633,13 @@ pub async fn dispatch(
             };
             let new = params.get(0).and_then(Value::as_str).filter(|p| !p.is_empty());
             let current = params.get(1).and_then(Value::as_str);
+            let was_encrypted = vault.encrypted();
             let changed = vault.set_password(new, current);
-            // Encrypted even if something failed after the key was saved: no more logs.
-            if vault.encrypted() {
-                crate::turn_log_off(vault.dirs());
+            // Encrypted even if something failed after the key was saved: a safe log from now on.
+            match (was_encrypted, vault.encrypted()) {
+                (false, true) => crate::logs::keep_safe_and_forget(vault.dirs()),
+                (true, false) => crate::logs::tell_wallets(),
+                _ => {}
             }
             changed.map_err(|e| match e.is::<crate::vault::WrongPassword>() {
                 true => RpcError::new(-14, "The current password is not right"),

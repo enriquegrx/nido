@@ -50,9 +50,9 @@ pub async fn discover(book: Arc<PeerBook>, network: Network) {
     }
     let candidates = seed_candidates(MAINNET_SEEDS).await;
     let total = candidates.len();
-    tracing::info!("sondeo de peers con filtros: {total} candidatas de las semillas DNS");
+    tracing::info!(target: crate::logs::SAFE, "sondeo de peers con filtros: {total} candidatas de las semillas DNS");
     let found = probe_into(&book, candidates, network, TARGET).await;
-    tracing::info!(
+    tracing::info!(target: crate::logs::SAFE, 
         "sondeo de peers con filtros: {found} de {total} candidatas verificadas ({} en la libreta)",
         book.filter_peers()
     );

@@ -187,7 +187,7 @@ impl NodeConfig {
         // exposed to the filter-serving peers.
         if let Some(proxy) = self.socks5 {
             builder = builder.socks5_proxy(Socks5Proxy::new(proxy));
-            tracing::info!("sync vía SOCKS5 en {proxy}");
+            tracing::info!(target: crate::logs::SAFE, "sync vía SOCKS5 en {proxy}");
         }
         let headers = match (&self.headers, snapshot) {
             (Some(chain), true) => chain.snapshot_from(start.height).await,
@@ -196,7 +196,7 @@ impl NodeConfig {
         let holds_start =
             headers.iter().any(|h| h.height == start.height && h.header.block_hash() == start.hash);
         builder = if holds_start {
-            tracing::info!("el nodo arranca con {} cabeceras de Nido", headers.len());
+            tracing::info!(target: crate::logs::SAFE, "el nodo arranca con {} cabeceras de Nido", headers.len());
             builder.chain_state(ChainState::Snapshot(headers))
         } else {
             builder.chain_state(ChainState::Checkpoint(start))
@@ -439,13 +439,13 @@ impl Task {
         let Some(node) = &self.node else { return };
         let idle = self.link.idle_secs();
         if stalled(node.at_tip.is_some(), idle) {
-            tracing::warn!("el nodo Kyoto compartido lleva {} s sin avanzar; lo arranco de nuevo", idle.unwrap_or(0));
+            tracing::warn!(target: crate::logs::SAFE, "el nodo Kyoto compartido lleva {} s sin avanzar; lo arranco de nuevo", idle.unwrap_or(0));
             self.restart().await;
         }
     }
 
     fn node_stopped(&mut self) {
-        tracing::warn!("el nodo Kyoto se detuvo; lo vuelvo a arrancar en {} s", RETRY_AFTER.as_secs());
+        tracing::warn!(target: crate::logs::SAFE, "el nodo Kyoto se detuvo; lo vuelvo a arrancar en {} s", RETRY_AFTER.as_secs());
         self.stop_node();
         self.start_at = Some(Instant::now() + RETRY_AFTER);
     }
@@ -549,7 +549,7 @@ impl Task {
                 slot.from = slot.start.height;
                 slot.scan = slot.engine.scan().await;
             }
-            tracing::info!("nodo reiniciado desde el último checkpoint de las wallets para liberar memoria");
+            tracing::info!(target: crate::logs::SAFE, "nodo reiniciado desde el último checkpoint de las wallets para liberar memoria");
             self.restart().await;
             return;
         }
@@ -574,7 +574,7 @@ impl Task {
             return;
         };
         let Some(update) = update else {
-            tracing::warn!("no se pudo rellenar; lo intento de nuevo en {} s", RETRY_AFTER.as_secs());
+            tracing::warn!(target: crate::logs::SAFE, "no se pudo rellenar; lo intento de nuevo en {} s", RETRY_AFTER.as_secs());
             self.gaps.push_front(engine);
             retry(&self.tx, Command::NextGap);
             return;
@@ -679,7 +679,7 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSe
             Ok(event) => event,
             // Stuck like the shared node can be: fill the gap again with another node.
             Err(_) => {
-                tracing::warn!("el relleno lleva {} s sin filtros nuevos; lo empiezo de nuevo", STALL_AFTER.as_secs());
+                tracing::warn!(target: crate::logs::SAFE, "el relleno lleva {} s sin filtros nuevos; lo empiezo de nuevo", STALL_AFTER.as_secs());
                 break false;
             }
         };
@@ -756,10 +756,10 @@ async fn fill_gap_from_store(config: &NodeConfig, engine: &Arc<Engine>, gap: Gap
             Some(Err(e)) => {
                 // Drop the damaged filters, so the follower stores them again and the next
                 // try of this gap, no longer covered, downloads them meanwhile.
-                tracing::warn!("{e}; recorto el almacén desde ahí");
+                tracing::warn!(target: crate::logs::SAFE, "{e}; recorto el almacén desde ahí");
                 if let Some(s) = store.lock().unwrap().as_mut() {
                     if let Err(e) = s.truncate(height) {
-                        tracing::warn!("no se pudo recortar el almacén en {height}: {e}");
+                        tracing::warn!(target: crate::logs::SAFE, "no se pudo recortar el almacén en {height}: {e}");
                     }
                 }
                 complete = false;
@@ -867,18 +867,18 @@ fn record_info(peer_book: &PeerBook, link: &ScanLink, info: Info) {
             peer_book.record_speed(peer, filters_per_second);
         }
         Info::RaceSettled { principal, filters_per_second, backups } => {
-            tracing::info!("peer de filtros elegido: {principal:?} a {filters_per_second} filtros/s");
+            tracing::info!(target: crate::logs::SAFE, "peer de filtros elegido: {principal:?} a {filters_per_second} filtros/s");
             peer_book.record_speed(principal, filters_per_second);
             for (peer, filters_per_second) in backups {
                 peer_book.record_speed(peer, filters_per_second);
             }
         }
         Info::RaceReopened { principal, filters_per_second } => {
-            tracing::info!("el peer de filtros {principal:?} bajó a {filters_per_second} filtros/s; pruebo otros");
+            tracing::info!(target: crate::logs::SAFE, "el peer de filtros {principal:?} bajó a {filters_per_second} filtros/s; pruebo otros");
             peer_book.record_speed(principal, filters_per_second);
         }
         Info::PrincipalChanged { peer, filters_per_second } => {
-            tracing::info!("nuevo peer de filtros: {peer:?} a {filters_per_second} filtros/s");
+            tracing::info!(target: crate::logs::SAFE, "nuevo peer de filtros: {peer:?} a {filters_per_second} filtros/s");
         }
         _ => {}
     }

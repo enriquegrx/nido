@@ -194,7 +194,7 @@ impl PeerBook {
                 }
                 None => {
                     inner.entries.insert(*ip, Entry { last_seen: now, failures: 0, speed: None, filters: false });
-                    tracing::info!("peer nuevo en la libreta: {ip} ({} en total)", inner.entries.len());
+                    tracing::info!(target: crate::logs::SAFE, "peer nuevo en la libreta: {ip} ({} en total)", inner.entries.len());
                 }
             }
         }
@@ -310,7 +310,7 @@ impl PeerBook {
             })
             .collect();
         if let Err(e) = write_atomically(path, &text) {
-            tracing::warn!("no se pudieron guardar los peers en {path:?}: {e}");
+            tracing::warn!(target: crate::logs::SAFE, "no se pudieron guardar los peers en {path:?}: {e}");
         }
     }
 }
@@ -380,7 +380,7 @@ pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer) {
         if starved(&mut starved_since, !filters.is_empty(), now) {
             let more = book.more_filter_peers(offer.node, &offered, MORE_PEERS);
             if !more.is_empty() {
-                tracing::info!("un nodo sin peers de filtros desde hace {} s; le doy {} de la libreta", STARVED_AFTER.as_secs(), more.len());
+                tracing::info!(target: crate::logs::SAFE, "un nodo sin peers de filtros desde hace {} s; le doy {} de la libreta", STARVED_AFTER.as_secs(), more.len());
             }
             for ip in &more {
                 let _ = requester.add_peer(TrustedPeer::from_ip(*ip));

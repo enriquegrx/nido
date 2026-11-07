@@ -14,6 +14,7 @@ mod engine;
 mod filter_store;
 mod header_store;
 mod headers;
+mod logs;
 mod mem;
 mod methods;
 mod peer_book;
@@ -169,59 +170,10 @@ fn opens_browser(args: &Args, terminal: bool) -> bool {
     !args.no_browser && (args.app || terminal)
 }
 
-/// The app's log file, when it writes one.
-static LOG_FILE: std::sync::Mutex<Option<std::fs::File>> = std::sync::Mutex::new(None);
-/// Set once the wallets are encrypted: the log tells the heights of the blocks scanned, which
-/// tell when the wallets received, so nothing more is logged.
-static LOG_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-
-struct Log;
-
-impl std::io::Write for Log {
-    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
-        if LOG_OFF.load(std::sync::atomic::Ordering::Relaxed) {
-            return Ok(buf.len());
-        }
-        match LOG_FILE.lock().unwrap().as_mut() {
-            Some(file) => file.write(buf),
-            None => std::io::stdout().write(buf),
-        }
-    }
-
-    fn flush(&mut self) -> std::io::Result<()> {
-        match LOG_FILE.lock().unwrap().as_mut() {
-            Some(file) => file.flush(),
-            None => std::io::stdout().flush(),
-        }
-    }
-}
-
-/// Stop logging for good, and delete the log files of `dirs`: the wallets are encrypted.
-pub(crate) fn turn_log_off(dirs: &[std::path::PathBuf]) {
-    LOG_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
-    *LOG_FILE.lock().unwrap() = None;
-    for dir in dirs {
-        let _ = std::fs::remove_file(dir.join("nido.log"));
-    }
-}
-
 fn new_secret() -> String {
     let mut bytes = [0u8; 24];
     getrandom::fill(&mut bytes).expect("no randomness for a secret");
     bytes.iter().map(|b| format!("{b:02x}")).collect()
-}
-
-/// The app has no terminal to log to: it writes nido.log in its data dir instead.
-fn init_logging(args: &Args) {
-    let file = match (&args.data_dir, args.app) {
-        (Some(dir), true) => std::fs::create_dir_all(dir)
-            .and_then(|_| std::fs::OpenOptions::new().create(true).append(true).open(dir.join("nido.log")))
-            .ok(),
-        _ => None,
-    };
-    let ansi = file.is_none();
-    *LOG_FILE.lock().unwrap() = file;
-    tracing_subscriber::fmt().with_target(false).with_ansi(ansi).with_writer(|| Log).init();
 }
 
 #[tokio::main]
@@ -233,7 +185,7 @@ async fn main() {
         std::env::args_os().collect()
     };
     let args = with_app_defaults(Args::parse_from(&argv), |k| std::env::var(k).ok());
-    init_logging(&args);
+    logs::init(args.data_dir.as_deref(), args.app);
 
     let configured: Vec<IpAddr> = args
         .peers
@@ -252,7 +204,7 @@ async fn main() {
         Ok(listener) => listener,
         // Opened again while running: show the running one instead of failing.
         Err(e) if args.app && e.kind() == std::io::ErrorKind::AddrInUse => {
-            tracing::info!("Nido ya está en marcha en {addr}: abro su pestaña");
+            tracing::info!(target: crate::logs::SAFE, "Nido ya está en marcha en {addr}: abro su pestaña");
             if !args.no_browser {
                 desktop::open(&url);
             }
@@ -292,7 +244,7 @@ async fn main() {
         }
         let vault = vault::Vault::open(args.base.clone().unwrap_or(data_dir), dirs);
         if vault.encrypted() {
-            turn_log_off(vault.dirs());
+            logs::keep_safe();
         }
         // Back from a network switch: the Nido before left the key, so no password again.
         let secret = state.ui_token.clone();
@@ -323,7 +275,7 @@ async fn main() {
         };
         if let Some(from) = from {
             if let Err(e) = control.enable(from).await {
-                tracing::warn!("no se pudo encender el almacén de filtros: {e}");
+                tracing::warn!(target: crate::logs::SAFE, "no se pudo encender el almacén de filtros: {e}");
             }
         }
         state.filter_store = Some(control);
@@ -351,7 +303,7 @@ async fn main() {
         .route("/wallet/{wallet}", post(rpc::handle_wallet))
         .with_state(state.clone());
 
-    tracing::info!("neutrino RPC emulator listening on http://{addr} (network={})", args.network());
+    tracing::info!(target: crate::logs::SAFE, "neutrino RPC emulator listening on http://{addr} (network={})", args.network());
     if opens_browser(&args, std::io::stdout().is_terminal()) {
         desktop::open(&url);
     }
@@ -365,16 +317,16 @@ async fn main() {
     // process, and its writes, alive for a while, next to the Nido that replaces it. The
     // stores already survive a stop in the middle of a write.
     if !restart {
-        tracing::info!("Nido apagado desde su interfaz o con el RPC stop");
+        tracing::info!(target: crate::logs::SAFE, "Nido apagado desde su interfaz o con el RPC stop");
         std::process::exit(0);
     }
-    tracing::info!("Nido se reinicia en la red elegida");
+    tracing::info!(target: crate::logs::SAFE, "Nido se reinicia en la red elegida");
     // The Nido that replaces this one opens the wallets with the key it leaves, encrypted with
     // a secret the two of them alone hold: the window's, or a new one passed down.
     let secret = state.ui_token.clone().filter(|t| !t.is_empty()).unwrap_or_else(new_secret);
     if let Some(vault) = &state.vault {
         if let Err(e) = vault.hand_over(&secret) {
-            tracing::warn!("no se pudo pasar la clave de las wallets al nuevo Nido: {e}");
+            tracing::warn!(target: crate::logs::SAFE, "no se pudo pasar la clave de las wallets al nuevo Nido: {e}");
         }
     }
     if supervised {
@@ -385,7 +337,7 @@ async fn main() {
     // The interface moves its tab to the new address itself.
     let exe = std::env::current_exe().expect("nido's own path");
     if let Err(e) = std::process::Command::new(exe).args(restart_args(&argv)).env("NIDO_UI_TOKEN", &secret).spawn() {
-        tracing::warn!("no se pudo volver a arrancar Nido: {e}");
+        tracing::warn!(target: crate::logs::SAFE, "no se pudo volver a arrancar Nido: {e}");
     }
     std::process::exit(0);
 }

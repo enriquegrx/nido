@@ -121,7 +121,7 @@ pub fn open(url: &str) {
     match cmd.spawn() {
         // Reap it so it does not linger as a zombie.
         Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
-        Err(e) => tracing::warn!("no se pudo abrir el navegador en {url}: {e}"),
+        Err(e) => tracing::warn!(target: crate::logs::SAFE, "no se pudo abrir el navegador en {url}: {e}"),
     }
 }
 

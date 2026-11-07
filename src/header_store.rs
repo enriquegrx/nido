@@ -68,7 +68,7 @@ impl HeaderStore {
         }
         let valid_len = store.tip as u64 * RECORD;
         if valid_len != file_len {
-            tracing::warn!("cabeceras en disco: descarto lo que sigue a la altura {}", store.tip);
+            tracing::warn!(target: crate::logs::SAFE, "cabeceras en disco: descarto lo que sigue a la altura {}", store.tip);
             store.file()?.set_len(valid_len)?;
         }
         Ok(store)
@@ -126,7 +126,7 @@ impl HeaderStore {
             self.truncate(ih.height - 1)?;
         }
         if ih.height != self.tip + 1 {
-            tracing::warn!("cabecera {} no sigue a la guardada {}; no se guarda", ih.height, self.tip);
+            tracing::warn!(target: crate::logs::SAFE, "cabecera {} no sigue a la guardada {}; no se guarda", ih.height, self.tip);
             return Ok(());
         }
         match &mut self.records {

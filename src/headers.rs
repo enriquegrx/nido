@@ -153,7 +153,7 @@ impl HeaderChain {
                 match HeaderStore::open(&path, network) {
                     Ok(s) => {
                         if s.tip() > 0 {
-                            tracing::info!(
+                            tracing::info!(target: crate::logs::SAFE, 
                                 "cabeceras cargadas de disco hasta {} en {:.1} s",
                                 s.tip(),
                                 t0.elapsed().as_secs_f64()
@@ -162,7 +162,7 @@ impl HeaderChain {
                         s
                     }
                     Err(e) => {
-                        tracing::warn!("no se guardarán las cabeceras en {path:?}: {e}");
+                        tracing::warn!(target: crate::logs::SAFE, "no se guardarán las cabeceras en {path:?}: {e}");
                         HeaderStore::in_memory(network)
                     }
                 }
@@ -299,7 +299,7 @@ async fn follow(
         tokio::spawn(async move { while info_rx.recv().await.is_some() {} });
         tokio::spawn(async move {
             while let Some(w) = warn_rx.recv().await {
-                tracing::debug!("cabeceras: {w}");
+                tracing::debug!(target: crate::logs::SAFE, "cabeceras: {w}");
             }
         });
 
@@ -321,14 +321,14 @@ async fn follow(
                     let minutes = STALE_GRACE.as_secs() / 60;
                     if saving && stale_restarts < STALE_RESTARTS {
                         stale_restarts += 1;
-                        tracing::warn!(
+                        tracing::warn!(target: crate::logs::SAFE, 
                             "sin cabeceras nuevas en {minutes} min y la punta sigue atrasada; reinicio el nodo con otros peers ({stale_restarts}/{STALE_RESTARTS})"
                         );
                         replace = true;
                         let _ = requester.shutdown();
                         break;
                     }
-                    tracing::warn!("ningún peer trae cabeceras más recientes; acepto la punta {}", read(&store).tip());
+                    tracing::warn!(target: crate::logs::SAFE, "ningún peer trae cabeceras más recientes; acepto la punta {}", read(&store).tip());
                     if mark_synced(&store, &tx, saving, tip) {
                         replace = true;
                         let _ = requester.shutdown();
@@ -343,7 +343,7 @@ async fn follow(
                     if saving {
                         let mut s = store.write().unwrap_or_else(|e| e.into_inner());
                         if let Err(e) = save_changes(&mut s, changes) {
-                            tracing::warn!("no se pudo guardar una cabecera: {e}; dejo de guardarlas");
+                            tracing::warn!(target: crate::logs::SAFE, "no se pudo guardar una cabecera: {e}; dejo de guardarlas");
                             saving = false;
                         }
                     }
@@ -370,7 +370,7 @@ async fn follow(
                     } else {
                         let s = read(&store);
                         let age = now_secs().saturating_sub(s.header_at(s.tip()).map_or(0, |h| h.time as u64));
-                        tracing::warn!(
+                        tracing::warn!(target: crate::logs::SAFE, 
                             "la punta {} tiene {} h; espero a que otros peers traigan cabeceras más recientes",
                             s.tip(),
                             age / 3600
@@ -386,12 +386,12 @@ async fn follow(
                 crate::mem::release_freed();
                 continue;
             }
-            Ok(Err(e)) => tracing::warn!("nodo de cabeceras detenido: {e:?}"),
+            Ok(Err(e)) => tracing::warn!(target: crate::logs::SAFE, "nodo de cabeceras detenido: {e:?}"),
             _ => {}
         }
         // The stored chain stays valid: once synced, keep following it with a new node.
         if *tx.borrow() == SyncState::Synced {
-            tracing::info!("reinicio el nodo de cabeceras en {} s", RESTART_DELAY.as_secs());
+            tracing::info!(target: crate::logs::SAFE, "reinicio el nodo de cabeceras en {} s", RESTART_DELAY.as_secs());
             tokio::time::sleep(RESTART_DELAY).await;
             continue;
         }
@@ -424,11 +424,11 @@ fn store_tip_is_fresh(store: &Store, network: Network) -> bool {
 /// the new node starts from the store's tip).
 fn mark_synced(store: &Store, tx: &watch::Sender<SyncState>, saving: bool, started_at: u32) -> bool {
     let tip = read(store).tip();
-    tracing::info!("cabeceras sincronizadas hasta {tip}");
+    tracing::info!(target: crate::logs::SAFE, "cabeceras sincronizadas hasta {tip}");
     let _ = tx.send(SyncState::Synced);
     let compact = saving && tip > started_at + COMPACT_AFTER;
     if compact {
-        tracing::info!("reinicio el nodo de cabeceras desde un checkpoint reciente para liberar memoria");
+        tracing::info!(target: crate::logs::SAFE, "reinicio el nodo de cabeceras desde un checkpoint reciente para liberar memoria");
     }
     compact
 }

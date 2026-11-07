@@ -103,7 +103,7 @@ impl Control {
         let store = match FilterStore::open_from(&self.dir, from) {
             Ok(store) => store,
             Err(e) => {
-                tracing::warn!("almacén de filtros en {:?} ilegible: {e}; empiezo uno nuevo", self.dir);
+                tracing::warn!(target: crate::logs::SAFE, "almacén de filtros en {:?} ilegible: {e}; empiezo uno nuevo", self.dir);
                 FilterStore::remove(&self.dir);
                 None
             }
@@ -112,7 +112,7 @@ impl Control {
         let (stop, stopped) = tokio::sync::watch::channel(false);
         let task = tokio::spawn(follow(self.config.clone(), self.store.clone(), self.dir.clone(), from, stopped));
         *running = Some(Running { from, stop, task });
-        tracing::info!("almacén de filtros encendido desde la altura {from}");
+        tracing::info!(target: crate::logs::SAFE, "almacén de filtros encendido desde la altura {from}");
         Ok(())
     }
 
@@ -125,7 +125,7 @@ impl Control {
         *self.store.lock().unwrap() = None;
         FilterStore::remove(&self.dir);
         let _ = std::fs::remove_file(self.dir.join(SWITCH_FILE));
-        tracing::info!("almacén de filtros apagado y borrado");
+        tracing::info!(target: crate::logs::SAFE, "almacén de filtros apagado y borrado");
     }
 }
 
@@ -221,7 +221,7 @@ impl FilterStore {
         let from = from.max(1);
         match Self::open_existing(dir)? {
             Some(store) if store.start > from => {
-                tracing::info!(
+                tracing::info!(target: crate::logs::SAFE, 
                     "el almacén de filtros empieza en la altura {}, por encima de {from}: lo vacío y empiezo de nuevo",
                     store.start
                 );
@@ -388,7 +388,7 @@ async fn follow(
     while !*stop.borrow() {
         let next = store.lock().unwrap().as_ref().map_or(from, |s| s.next_height());
         if let Err(e) = follow_once(&config, &store, &dir, next, &mut stop).await {
-            tracing::warn!("almacén de filtros: {e}; vuelvo a arrancar su nodo en {} s", RETRY_AFTER.as_secs());
+            tracing::warn!(target: crate::logs::SAFE, "almacén de filtros: {e}; vuelvo a arrancar su nodo en {} s", RETRY_AFTER.as_secs());
         }
         tokio::select! {
             _ = tokio::time::sleep(RETRY_AFTER) => {}
@@ -418,7 +418,7 @@ async fn follow_once(
     let started = config.start(HashCheckpoint::new(start_at, hash), false, false).await;
     let requester = started.requester.clone();
     config.drain_info(started.info);
-    tracing::info!("almacén de filtros: nodo desde la altura {next}");
+    tracing::info!(target: crate::logs::SAFE, "almacén de filtros: nodo desde la altura {next}");
     // Whatever ends the run, its node stops with it.
     let result = tokio::select! {
         result = fill(store, dir, next, anchor, &started.requester, started.events) => result,
@@ -466,7 +466,7 @@ async fn fill(
                 s.append(height, &filter.into_contents())?;
                 if height % SYNC_EVERY == 0 {
                     s.sync()?;
-                    tracing::info!("almacén de filtros en la altura {height}, {} MB", s.filter_bytes() / 1_000_000);
+                    tracing::info!(target: crate::logs::SAFE, "almacén de filtros en la altura {height}, {} MB", s.filter_bytes() / 1_000_000);
                 }
             }
             Event::ChainUpdate(BlockHeaderChanges::Reorganized { reorganized, .. }) => {
@@ -488,7 +488,7 @@ async fn fill(
                     s.truncate(back)?;
                     break Err(anyhow!("la cabecera de filtro del tip {tip} no coincide con la del nodo; recorto a {back}"));
                 }
-                tracing::info!("almacén de filtros al día en la altura {tip}, {} MB", s.filter_bytes() / 1_000_000);
+                tracing::info!(target: crate::logs::SAFE, "almacén de filtros al día en la altura {tip}, {} MB", s.filter_bytes() / 1_000_000);
             }
         }
     }
@@ -501,7 +501,7 @@ fn continue_chain(slot: &mut Option<FilterStore>, dir: &Path, next: u32, theirs:
     match slot.as_mut() {
         None => {
             *slot = Some(FilterStore::open(dir, next, theirs)?);
-            tracing::info!("almacén de filtros empezado en la altura {next}");
+            tracing::info!(target: crate::logs::SAFE, "almacén de filtros empezado en la altura {next}");
         }
         Some(s) if s.header(next - 1) != Some(theirs) => {
             let back = (next - 1).saturating_sub(MISMATCH_BACKOFF);
