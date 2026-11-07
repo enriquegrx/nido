@@ -212,6 +212,38 @@ fn birthday(entries: &[Value]) -> Option<Birthday> {
     }
 }
 
+/// The seed and account of a single-key descriptor's account xpub (depth 3, m/purpose'/coin'/N'):
+/// its parent fingerprint is the same for every account of one seed and script type.
+fn account_of(desc: &str) -> Option<(bdk_wallet::bitcoin::bip32::Fingerprint, u32)> {
+    let key = desc.rsplit('(').next()?.split('/').next()?;
+    let key = key.rsplit(']').next()?;
+    let xpub = bdk_wallet::bitcoin::bip32::Xpub::from_str(key).ok()?;
+    match xpub.child_number {
+        bdk_wallet::bitcoin::bip32::ChildNumber::Hardened { index } if xpub.depth == 3 => Some((xpub.parent_fingerprint, index)),
+        _ => None,
+    }
+}
+
+/// The birthday of an imported pair. Sparrow imports an account it adds (N > 0) with "now",
+/// since it gives added accounts no birth date: it takes the earliest date of another account
+/// of the same seed already imported, so its past is scanned without a manual rescan.
+fn pair_birthday(state: &AppState, entries: &[Value]) -> Option<Birthday> {
+    let own = birthday(entries);
+    if own != Some(Birthday::Now) {
+        return own;
+    }
+    let Some((seed, n)) = extract_desc(entries, false).as_deref().and_then(account_of) else { return own };
+    if n == 0 {
+        return own;
+    }
+    let stored = state.all_descriptors();
+    let siblings = stored.iter().filter(|e| {
+        let desc = e.get("desc").and_then(Value::as_str).unwrap_or("");
+        account_of(desc).is_some_and(|(s, m)| s == seed && m != n)
+    });
+    siblings.filter_map(|e| e.get("timestamp").and_then(Value::as_i64)).min().map(Birthday::At).or(own)
+}
+
 /// Checkpoint to start the recovery scan: CLI override wins (demo/testing), else
 /// derived from the birthday with the header chain, else genesis.
 async fn compute_checkpoint(state: &AppState, entries: &[Value], external: &str) -> HashCheckpoint {
@@ -220,7 +252,7 @@ async fn compute_checkpoint(state: &AppState, entries: &[Value], external: &str)
             return cp;
         }
     }
-    match (birthday(entries), &state.headers) {
+    match (pair_birthday(state, entries), &state.headers) {
         (Some(b), Some(headers)) => headers.checkpoint_for(b, external).await,
         _ => HashCheckpoint::from_genesis(state.network_kind),
     }
@@ -808,7 +840,14 @@ pub async fn dispatch(
             let entries = params.get(0).and_then(Value::as_array).cloned().unwrap_or_default();
             let count = entries.len();
             state.import_descriptors(w, entries.clone());
-            maybe_start_engine(state, &entries).await;
+            // Sparrow imports every account of the wallets it opens in one call.
+            let pairs = descriptor_pairs(&entries);
+            if pairs.is_empty() {
+                maybe_start_engine(state, &entries).await;
+            }
+            for pair in pairs {
+                maybe_start_engine(state, &pair).await;
+            }
             Ok(Value::Array((0..count).map(|_| json!({"success": true})).collect()))
         }
 
@@ -1154,6 +1193,47 @@ mod tests {
         let memory = AppState::new("regtest", "u", "p", vec![], None, None, None);
         memory.create_wallet("cormorant");
         assert!(memory.restore_wallets().is_empty());
+    }
+
+    /// External and change descriptors of account `n` of `seed`, as Sparrow imports them.
+    fn account(seed: u8, n: u32, ts: Value) -> Vec<Value> {
+        use bdk_wallet::bitcoin::bip32::{DerivationPath, Xpriv, Xpub};
+        let secp = bdk_wallet::bitcoin::secp256k1::Secp256k1::new();
+        let master = Xpriv::new_master(Network::Testnet, &[seed; 32]).unwrap();
+        let path = DerivationPath::from_str(&format!("m/84'/1'/{n}'")).unwrap();
+        let xpub = Xpub::from_priv(&secp, &master.derive_priv(&secp, &path).unwrap());
+        vec![
+            json!({"desc": format!("wpkh({xpub}/0/*)"), "active": true, "internal": false, "timestamp": ts, "range": 1000}),
+            json!({"desc": format!("wpkh({xpub}/1/*)"), "active": true, "internal": true, "timestamp": ts, "range": 1000}),
+        ]
+    }
+
+    #[tokio::test]
+    async fn one_import_of_several_accounts_scans_each_of_them() {
+        let s = state();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+        let both: Vec<Value> = [account(7, 0, json!(0)), account(7, 1, json!("now"))].concat();
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([both])).await.unwrap();
+        let status = dispatch(&s, None, "getscanstatus", &json!([])).await.unwrap();
+        assert_eq!(status.as_array().unwrap().len(), 2, "account 1 is not left out: {status}");
+    }
+
+    #[test]
+    fn an_account_added_later_takes_the_birthday_of_its_seed() {
+        let s = state();
+        s.create_wallet("cormorant");
+        s.import_descriptors("cormorant", [account(7, 0, json!(1739948014)), account(9, 0, json!(1600000000))].concat());
+
+        let one = account(7, 1, json!("now"));
+        s.import_descriptors("cormorant", one.clone());
+        assert_eq!(pair_birthday(&s, &one), Some(Birthday::At(1739948014)), "account 0 of the same seed");
+
+        let other = account(8, 1, json!("now"));
+        assert_eq!(pair_birthday(&s, &other), Some(Birthday::Now), "no account of its seed");
+        let zero = account(7, 0, json!("now"));
+        assert_eq!(pair_birthday(&s, &zero), Some(Birthday::Now), "account 0 asked for now");
+        let dated = account(7, 1, json!(1800000000));
+        assert_eq!(pair_birthday(&s, &dated), Some(Birthday::At(1800000000)), "a date Sparrow gives wins");
     }
 
     #[test]

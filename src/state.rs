@@ -185,6 +185,11 @@ impl AppState {
         self.wallets.lock().unwrap().get(name).cloned().unwrap_or_default()
     }
 
+    /// The descriptors imported into every Core wallet.
+    pub fn all_descriptors(&self) -> Vec<Value> {
+        self.wallets.lock().unwrap().values().flatten().cloned().collect()
+    }
+
     /// Record imported descriptors. Re-importing a descriptor already present (Sparrow
     /// does this to request a rescan from an earlier birthday) replaces its entry, so
     /// listdescriptors reports the latest timestamp instead of a duplicate.
