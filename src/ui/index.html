@@ -174,6 +174,13 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
   font-size: 11px; line-height: 16px; cursor: pointer; background: transparent;
 }
 .key:hover { border-color: var(--accent); color: var(--accent); }
+.tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
+.tab {
+  padding: 1px 8px; border: 1px solid var(--muted); color: var(--fg-dim); background: transparent;
+  font: inherit; cursor: pointer;
+}
+.tab:hover { border-color: var(--accent); color: var(--accent); }
+.tab.on { border-color: var(--accent); color: var(--fg-bright); background: var(--selection); }
 code { color: var(--cyan); word-break: break-all; }
 .notice { margin-top: 12px; padding: 8px 10px; border-left: 2px solid var(--yellow); background: var(--bg-dark); }
 .empty { color: var(--fg-dim); }
@@ -270,6 +277,7 @@ ol li { margin: 0 0 6px; }
     <div class="kv">
       <span>1 · 2 · 3</span><span>cambiar de escritorio</span>
       <span>j · k · ↑ · ↓</span><span>elegir wallet</span>
+      <span>h · l · ← · →</span><span>elegir cuenta de la wallet</span>
       <span>e</span><span>cambiar el nombre de la wallet</span>
       <span>c</span><span>copiar su primera dirección</span>
       <span>x</span><span>borrar la wallet de Nido</span>
@@ -468,28 +476,49 @@ function select(id) {
   renderWallets();
 }
 
+// The accounts of one seed (Sparrow's «cuenta 0», «cuenta 1»…) are one wallet: one row in the
+// list, one tab each in the detail. A wallet that is not an account stands alone.
+function groups() {
+  const byKey = new Map();
+  for (const w of view.wallets) {
+    const key = w.seed ?? w.wallet;
+    if (!byKey.has(key)) byKey.set(key, []);
+    byKey.get(key).push(w);
+  }
+  return [...byKey.values()].map((g) => g.sort((a, b) => (a.account ?? 0) - (b.account ?? 0)));
+}
+
+function groupOf(w) {
+  return groups().find((g) => g.includes(w)) || [];
+}
+
 // --- renderers ---
 function renderList() {
   const box = $("list");
-  $("wallet-count").textContent = view.wallets.length ? `(${view.wallets.length})` : "";
-  if (!view.wallets.length) {
+  const all = groups();
+  $("wallet-count").textContent = all.length ? `(${all.length})` : "";
+  if (!all.length) {
     box.replaceChildren(el("div", "empty", "—"));
     return;
   }
   const sel = selectedWallet();
   const table = el("table", "list");
-  for (const w of view.wallets) {
-    const d = describe(w);
-    const tr = el("tr", w === sel ? "sel" : "");
-    const name = el("td", "ellip", w.name || "sin nombre");
-    if (!w.name) name.classList.add("label");
+  for (const g of all) {
+    const on = g.includes(sel);
+    // The state of the account furthest behind; the name of the first account that has one.
+    const d = describe(g.find((w) => w.state !== "synced") || g[0]);
+    const named = g.find((w) => w.name);
+    const tr = el("tr", on ? "sel" : "");
+    const name = el("td", "ellip", named?.name || "sin nombre");
+    if (!named) name.classList.add("label");
+    if (g.length > 1) name.append(el("span", "label", ` · ${g.length} cuentas`));
     tr.append(
-      el("td", "", w === sel ? "▸" : " "),
+      el("td", "", on ? "▸" : " "),
       name,
-      el("td", "r", btc(w.balance_sat)),
+      el("td", "r", btc(g.reduce((s, w) => s + (w.balance_sat || 0), 0))),
       el("td", `r ${d.cls || ""}`, d.short),
     );
-    tr.onclick = () => { view.focus[1] = "list"; paintFocus(); select(w.wallet); };
+    tr.onclick = () => { view.focus[1] = "list"; paintFocus(); select((on ? sel : g[0]).wallet); };
     table.append(tr);
   }
   box.replaceChildren(table);
@@ -542,6 +571,18 @@ function renderDetail() {
     el("span", "", "id"), el("span", "label", w.wallet));
 
   const parts = [nameRow, big, sats, el("div", "hr"), scan, el("div", "hr"), el("div", "section", "## wallet"), info];
+  const group = groupOf(w);
+  if (group.length > 1) {
+    const total = group.reduce((s, a) => s + (a.balance_sat || 0), 0);
+    const tabs = el("div", "tabs");
+    for (const a of group) {
+      const tab = el("button", a === w ? "tab on" : "tab", `cuenta ${a.account} · ${btc(a.balance_sat)}`);
+      tab.onclick = () => select(a.wallet);
+      tabs.append(tab);
+    }
+    tabs.append(el("span", "label", `total ${btc(total)} BTC · h/l cambiar`));
+    parts.unshift(tabs);
+  }
   if (w.idle_secs >= 60) {
     parts.push(el("div", "notice",
       `No llegan datos de la red desde hace ${duration(w.idle_secs)}. Nido cambiará de nodo él solo si sigue así.`));
@@ -606,7 +647,7 @@ function renderSummary() {
   const kv = el("div", "kv");
   kv.append(
     el("span", "", "saldo total"), el("span", "", `${btc(total)} BTC`),
-    el("span", "", "wallets"), el("span", "", num(view.wallets.length)),
+    el("span", "", "wallets"), el("span", "", num(groups().length)),
     el("span", "", "bloque"), el("span", "", view.chain ? num(view.chain.blocks) : "—"),
     el("span", "", "peers"), el("span", "", view.peers ? num(view.peers.connected) : "—"),
     el("span", "", "disco"), el("span", "", view.disk?.data_dir ? bytes(view.disk.bytes) : "—"),
@@ -1123,10 +1164,18 @@ $("change-pass").onclick = async () => {
 };
 
 function moveSelection(step) {
-  if (!view.wallets.length) return;
-  const i = Math.max(0, view.wallets.indexOf(selectedWallet()));
-  const next = view.wallets[(i + step + view.wallets.length) % view.wallets.length];
-  select(next.wallet);
+  const all = groups();
+  if (!all.length) return;
+  const i = Math.max(0, all.findIndex((g) => g.includes(selectedWallet())));
+  select(all[(i + step + all.length) % all.length][0].wallet);
+}
+
+// The next or previous account of the selected wallet.
+function moveAccount(step) {
+  const group = groupOf(selectedWallet());
+  if (group.length < 2) return;
+  const i = group.indexOf(selectedWallet());
+  select(group[(i + step + group.length) % group.length].wallet);
 }
 
 document.addEventListener("keydown", (e) => {
@@ -1136,6 +1185,8 @@ document.addEventListener("keydown", (e) => {
     case "1": case "2": case "3": setWorkspace(Number(e.key)); break;
     case "j": case "ArrowDown": if (view.ws === 1) moveSelection(1); break;
     case "k": case "ArrowUp": if (view.ws === 1) moveSelection(-1); break;
+    case "h": case "ArrowLeft": if (view.ws === 1) moveAccount(-1); break;
+    case "l": case "ArrowRight": if (view.ws === 1) moveAccount(1); break;
     case "e": if (view.ws === 1 && w) { e.preventDefault(); startEdit(w); } break;
     case "c": if (view.ws === 1 && w?.first_address) copy(w.first_address); break;
     case "x": if (view.ws === 1 && w) removeWallet(w); break;

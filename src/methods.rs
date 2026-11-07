@@ -544,6 +544,11 @@ pub async fn dispatch(
                 v["blocks_fetched"] = json!(fetched);
                 v["blocks_with_txs"] = json!(with_txs);
                 v["wallet"] = json!(id);
+                // The accounts of one seed share `seed`, so the page shows them as one wallet.
+                if let Some((seed, n)) = account_of(e.external()) {
+                    v["seed"] = json!(seed.to_string());
+                    v["account"] = json!(n);
+                }
                 if let Some(idle) = e.idle_secs() {
                     v["idle_secs"] = json!(idle);
                 }
@@ -1266,6 +1271,27 @@ mod tests {
         dispatch(&s, Some("cormorant"), "importdescriptors", &json!([both])).await.unwrap();
         let status = dispatch(&s, None, "getscanstatus", &json!([])).await.unwrap();
         assert_eq!(status.as_array().unwrap().len(), 2, "account 1 is not left out: {status}");
+    }
+
+    #[tokio::test]
+    async fn the_accounts_of_one_seed_say_so_to_be_shown_together() {
+        let s = state();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+        let all: Vec<Value> = [account(7, 0, json!(0)), account(7, 1, json!(0)), account(8, 0, json!(0))].concat();
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([all])).await.unwrap();
+        let status = dispatch(&s, None, "getscanstatus", &json!([])).await.unwrap();
+        let engines = engines(&s).await;
+        let of = |seed: u8, n: u32| {
+            let desc = account(seed, n, json!(0))[0]["desc"].clone();
+            let id = engines.iter().find(|e| e.external() == desc).unwrap().id();
+            let w = status.as_array().unwrap().iter().find(|w| w["wallet"] == json!(id)).unwrap();
+            (w["seed"].clone(), w["account"].clone())
+        };
+        let (seed0, n0) = of(7, 0);
+        let (seed1, n1) = of(7, 1);
+        let (other, _) = of(8, 0);
+        assert!(seed0.is_string() && seed0 == seed1 && seed0 != other, "{status}");
+        assert_eq!((n0, n1), (json!(0), json!(1)));
     }
 
     #[tokio::test]
