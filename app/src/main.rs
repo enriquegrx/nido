@@ -8,10 +8,14 @@
 //! asking to be started again, and the window follows it to the new network's address.
 //!
 //! On Linux there is no tray icon: GNOME shows none without an extension, and with the window
-//! closing Nido there is nothing for it to open.
+//! closing Nido there is nothing for it to open. Run as an AppImage, it adds itself to the
+//! applications menu (see `appimage`).
 
 // No console window next to the app on Windows.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+#[cfg(target_os = "linux")]
+mod appimage;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -197,6 +201,14 @@ fn main() {
     #[cfg(target_os = "linux")]
     if std::env::var_os("WEBKIT_DISABLE_DMABUF_RENDERER").is_none() {
         std::env::set_var("WEBKIT_DISABLE_DMABUF_RENDERER", "1");
+    }
+    // Run as an AppImage, it adds itself to the applications menu.
+    #[cfg(target_os = "linux")]
+    if let Some(appimage) = std::env::var_os("APPIMAGE") {
+        let data_home = appimage::data_home(|k| std::env::var(k).ok());
+        if let Some(Err(e)) = data_home.map(|d| appimage::integrate(std::path::Path::new(&appimage), &d)) {
+            eprintln!("could not add Nido to the applications menu: {e}");
+        }
     }
     let nido = Arc::new(Nido { child: Mutex::new(None), url: Mutex::new(None), token: new_token() });
 

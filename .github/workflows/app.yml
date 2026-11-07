@@ -222,6 +222,8 @@ jobs:
           cargo build --release --locked
           mkdir -p app/binaries
           cp target/release/neutrino app/binaries/nido-x86_64-unknown-linux-gnu
+      - name: Test the AppImage's menu entry
+        run: rustc --edition 2021 --test app/src/appimage.rs -o appimage-tests && ./appimage-tests
       - name: Build the AppImage and the .deb
         working-directory: app
         env:
@@ -236,6 +238,9 @@ jobs:
           sudo apt-get install -y "./$deb"
           ls -l /usr/bin/nido /usr/bin/nido-app
           grep -q '^Name=Nido$' /usr/share/applications/*.desktop
+          # The menu entry has its icon.
+          icon=$(sed -n 's/^Icon=//p' /usr/share/applications/*.desktop)
+          ls /usr/share/icons/hicolor/*/apps/"$icon".png
           Xvfb :99 -screen 0 1280x900x24 &
           export DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1
           # rpc <port> <method> [params]
@@ -275,9 +280,15 @@ jobs:
           PY
           }
           data="$HOME/.local/share/nido"
+          # The size of the interface, kept for every network: the window opens at it.
+          mkdir -p "$data" && echo 1.5 > "$data/zoom"
           nido-app &
           rpc 8335 getblockchaininfo | grep -q '"chain":"mainnet"'
           pgrep -lx nido-app
+          rpc 8335 getappinfo | grep -q '"zoom":1.5'
+          sleep 8
+          import -window root zoom-150.png || true
+          rpc 8335 setzoom '[1]' | grep -q '"result":1'
           # Switching network restarts Nido on the other one, and the app stays.
           rpc 8335 setnetwork '["signet"]'
           rpc 38335 getblockchaininfo | grep -q '"chain":"signet"'
@@ -316,6 +327,9 @@ jobs:
           rpc 8335 getappinfo | grep -q '"locked":true'
           rpc 8335 stop
           gone
+          # Run as an AppImage, it added itself to the applications menu, with its icon.
+          grep -qF "Exec=\"$PWD/$appimage\"" ~/.local/share/applications/nido-appimage.desktop
+          test -s ~/.local/share/icons/hicolor/256x256/apps/nido-appimage.png
           ls -R "$data"
       - uses: actions/upload-artifact@v4
         with:
@@ -324,3 +338,9 @@ jobs:
             app/target/release/bundle/deb/*.deb
             app/target/release/bundle/appimage/*.AppImage
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: nido-app-linux-zoom
+          path: zoom-150.png
+          if-no-files-found: ignore
