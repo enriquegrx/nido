@@ -58,6 +58,21 @@ pub fn save_network(base: &Path, network: &str) -> std::io::Result<()> {
     std::fs::write(base.join(CHOSEN_NETWORK), format!("{network}\n"))
 }
 
+/// Where the app keeps the size of its interface: one for every network, whose ports differ.
+const ZOOM: &str = "zoom";
+pub const ZOOM_RANGE: std::ops::RangeInclusive<f64> = 0.5..=3.0;
+
+/// The size chosen in the app's interface, 1 until one is.
+pub fn saved_zoom(base: &Path) -> f64 {
+    let saved = std::fs::read_to_string(base.join(ZOOM)).ok().and_then(|z| z.trim().parse().ok());
+    saved.filter(|z| ZOOM_RANGE.contains(z)).unwrap_or(1.0)
+}
+
+pub fn save_zoom(base: &Path, zoom: f64) -> std::io::Result<()> {
+    std::fs::create_dir_all(base)?;
+    std::fs::write(base.join(ZOOM), format!("{zoom}\n"))
+}
+
 /// Where the app keeps the RPC password set in its interface.
 const PASSWORD: &str = "clave";
 

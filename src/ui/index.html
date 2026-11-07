@@ -273,6 +273,7 @@ ol li { margin: 0 0 6px; }
       <span>e</span><span>cambiar el nombre de la wallet</span>
       <span>c</span><span>copiar su primera dirección</span>
       <span>t</span><span>cambiar de tema</span>
+      <span id="zoom-keys" hidden>ctrl + · − · 0</span><span id="zoom-help" hidden>más grande, más pequeño, normal</span>
       <span>? · esc</span><span>mostrar u ocultar esta ayuda</span>
     </div>
   </section>
@@ -988,12 +989,45 @@ function tick() {
   $("clock").textContent = new Date().toLocaleString("es-ES", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
+// The app's window has no zoom of its own: the page sizes itself with Ctrl (Cmd on a Mac)
+// and + − 0, or Ctrl and the wheel, and Nido keeps the size for every network.
+function applyZoom(zoom) {
+  view.zoom = zoom;
+  document.documentElement.style.zoom = zoom === 1 ? "" : String(zoom);
+}
+function zoomTo(zoom) {
+  zoom = Math.round(Math.min(3, Math.max(0.5, zoom)) * 10) / 10;
+  if (zoom === view.zoom) return;
+  applyZoom(zoom);
+  toast(`tamaño: ${Math.round(zoom * 100)} %`);
+  rpc("setzoom", [zoom]).catch((e) => toast(e.message, true));
+}
+document.addEventListener("keydown", (e) => {
+  if (!view.app?.supervised || !(e.ctrlKey || e.metaKey) || e.altKey) return;
+  const z = view.zoom || 1;
+  const next = { "+": z + 0.1, "=": z + 0.1, "-": z - 0.1, "0": 1 }[e.key];
+  if (next === undefined) return;
+  e.preventDefault();
+  e.stopPropagation();
+  zoomTo(next);
+}, true);
+document.addEventListener("wheel", (e) => {
+  if (!view.app?.supervised || !e.ctrlKey) return;
+  e.preventDefault();
+  zoomTo((view.zoom || 1) + (e.deltaY < 0 ? 0.1 : -0.1));
+}, { passive: false });
+
 async function refresh() {
   clearTimeout(refresh.timer);
   if (view.stopped) return;
   try {
     // Locked, the rest waits for the password.
     const app = await rpc("getappinfo");
+    if (app.supervised && view.zoom === undefined) {
+      applyZoom(app.zoom || 1);
+      $("zoom-keys").textContent = /Mac/.test(navigator.platform) ? "⌘ + · − · 0" : "ctrl + · − · 0";
+      $("zoom-keys").hidden = $("zoom-help").hidden = false;
+    }
     showLock(app.locked);
     if (app.locked) {
       view.app = app;

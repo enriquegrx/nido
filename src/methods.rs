@@ -412,7 +412,7 @@ fn dir_size(dir: &std::path::Path) -> u64 {
 const SCAN_RANGE: u32 = 1000;
 
 /// What the interface's lock screen asks a locked Nido: everything else waits for the password.
-const ALLOWED_WHILE_LOCKED: [&str; 4] = ["getappinfo", "unlockwallets", "forgetwallets", "stop"];
+const ALLOWED_WHILE_LOCKED: [&str; 5] = ["getappinfo", "unlockwallets", "forgetwallets", "setzoom", "stop"];
 
 pub async fn dispatch(
     state: &AppState,
@@ -646,7 +646,20 @@ pub async fn dispatch(
                 "offerpassword": state.desktop.as_ref().is_some_and(|d| d.supervised)
                     && state.vault.as_ref().is_some_and(|v| !v.encrypted() && !v.skipped()),
                 "plainwallets": state.vault.as_ref().is_some_and(|v| v.plain_wallets()),
+                "zoom": state.desktop.as_ref().map_or(1.0, |d| crate::desktop::saved_zoom(&d.base)),
             }))
+        }
+        // The size of the app's interface, kept for every network.
+        "setzoom" => {
+            let Some(desktop) = &state.desktop else {
+                return Err(RpcError::new(-8, "Only the desktop app keeps the size of its interface"));
+            };
+            let zoom = params.get(0).and_then(Value::as_f64).filter(|z| crate::desktop::ZOOM_RANGE.contains(z));
+            let Some(zoom) = zoom else {
+                return Err(RpcError::new(-8, "The size goes from 0.5 to 3"));
+            };
+            crate::desktop::save_zoom(&desktop.base, zoom).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            Ok(json!(zoom))
         }
         // The password of the wallets' files. Wrong is Core's "incorrect passphrase".
         "unlockwallets" => {
@@ -1601,6 +1614,32 @@ mod tests {
         dispatch(&s, None, "setwalletspassword", &json!(["", "secreta"])).await.unwrap();
         let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
         assert_eq!((info["encrypted"].clone(), info["offerpassword"].clone()), (json!(false), json!(false)));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_app_keeps_the_size_of_its_interface_for_every_network() {
+        let dir = vault_dir("zoom");
+        let app = |network: &str| {
+            let mut s = AppState::new(network, "u", "p", vec![], None, Some(dir.join(network)), None);
+            s.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: true });
+            s
+        };
+        let info = dispatch(&app("signet"), None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["zoom"], json!(1.0), "normal size until one is chosen");
+        assert_eq!(dispatch(&app("signet"), None, "setzoom", &json!([1.4])).await.unwrap(), json!(1.4));
+        let info = dispatch(&app("bitcoin"), None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["zoom"], json!(1.4), "the same size on another network");
+
+        for wrong in [json!([0.2]), json!([4]), json!(["grande"]), json!([])] {
+            let e = dispatch(&app("signet"), None, "setzoom", &wrong).await.unwrap_err();
+            assert_eq!((e.code, e.message.as_str()), (-8, "The size goes from 0.5 to 3"), "{wrong}");
+        }
+        let info = dispatch(&app("signet"), None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["zoom"], json!(1.4), "a wrong size changes nothing");
+
+        let service = dispatch(&state(), None, "setzoom", &json!([1.4])).await.unwrap_err();
+        assert_eq!(service.code, -8, "only the desktop app keeps it");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
