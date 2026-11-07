@@ -272,6 +272,7 @@ ol li { margin: 0 0 6px; }
       <span>j · k · ↑ · ↓</span><span>elegir wallet</span>
       <span>e</span><span>cambiar el nombre de la wallet</span>
       <span>c</span><span>copiar su primera dirección</span>
+      <span>x</span><span>borrar la wallet de Nido</span>
       <span>t</span><span>cambiar de tema</span>
       <span id="zoom-keys" hidden>ctrl + · − · 0</span><span id="zoom-help" hidden>más grande, más pequeño, normal</span>
       <span>? · esc</span><span>mostrar u ocultar esta ayuda</span>
@@ -510,7 +511,9 @@ function renderDetail() {
   nameRow.append(el("h1", w.name ? "" : "unnamed", w.name || "sin nombre"));
   const edit = el("button", "key", "e renombrar");
   edit.onclick = () => startEdit(w);
-  nameRow.append(edit);
+  const remove = el("button", "key", "x borrar");
+  remove.onclick = () => removeWallet(w);
+  nameRow.append(edit, remove);
 
   const big = el("div", "big", btc(w.balance_sat));
   big.append(el("small", "", " BTC"));
@@ -876,6 +879,20 @@ async function unlock() {
   refresh();
 }
 
+// Nido forgets one wallet; Sparrow keeps it, and imports it again while it has it open.
+async function removeWallet(w) {
+  const name = w.name ? `«${w.name}»` : "esta wallet";
+  if (!(await ask(`Nido dejará de escanear ${name} y borrará lo que sabe de ella. Tus claves y tus fondos no se tocan: están en Sparrow. Si Sparrow la tiene abierta, la volverá a importar al conectarse: ciérrala antes en Sparrow.`, "borrarla"))) return;
+  try {
+    await rpc("removewallet", [w.wallet]);
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  toast(`${w.name || "Wallet"} borrada de Nido`);
+  refresh();
+}
+
 async function forgetWallets() {
   if (!(await ask("Se borrará todo lo que Nido sabe de tus wallets y su contraseña. Tus claves y tus fondos no se tocan: están en Sparrow. Después cierra Sparrow y vuelve a abrirlo: importará tus wallets otra vez y Nido las escaneará de nuevo.", "borrar y empezar de cero"))) {
     $("lock-input").focus();
@@ -1121,6 +1138,7 @@ document.addEventListener("keydown", (e) => {
     case "k": case "ArrowUp": if (view.ws === 1) moveSelection(-1); break;
     case "e": if (view.ws === 1 && w) { e.preventDefault(); startEdit(w); } break;
     case "c": if (view.ws === 1 && w?.first_address) copy(w.first_address); break;
+    case "x": if (view.ws === 1 && w) removeWallet(w); break;
     case "t": {
       const cur = THEMES.indexOf(document.documentElement.dataset.theme);
       setTheme(THEMES[(cur + 1) % THEMES.length], true);

@@ -287,6 +287,12 @@ impl Engine {
         wallet_key(&self.external)
     }
 
+    /// The files that keep this wallet's state in `data_dir`.
+    pub fn files(&self, data_dir: &Path) -> [PathBuf; 2] {
+        let path = data_dir.join(format!("{}.json", self.id()));
+        [meta_path(&path), path]
+    }
+
     /// The kind of script the wallet pays to, named as Sparrow names it.
     pub fn script_type(&self) -> &'static str {
         script_type(&self.external)
@@ -438,6 +444,10 @@ impl Engine {
     }
 
     fn save_meta(&self, gap_pending: bool) {
+        // A replaced or removed wallet leaves its files to its successor, or gone.
+        if self.stopped.load(Ordering::Relaxed) {
+            return;
+        }
         if let Some(p) = &self.persist {
             if let Err(e) = write_meta(&p.path, self.start_height, gap_pending) {
                 tracing::warn!("no se pudo persistir la altura de inicio en {:?}: {e}", p.path);

@@ -560,6 +560,34 @@ pub async fn dispatch(
             let kept = state.names.set(id, name).map_err(|e| RpcError::new(-8, &e.to_string()))?;
             Ok(json!({ "wallet": id, "name": kept }))
         }
+        // Nido's own: forget a wallet (by its id in getscanstatus), its scan, saved state, name
+        // and imported descriptors. Sparrow imports it again if it still has it open.
+        "removewallet" => {
+            let id = param_str(params, 0);
+            // Held to the end: an import of the same wallet meanwhile cannot lose its files.
+            let mut guard = state.engines.write().await;
+            let Some(pos) = guard.iter().position(|e| e.id() == id) else {
+                return Err(RpcError::new(-18, "Unknown wallet: use an id from getscanstatus"));
+            };
+            let old = guard.remove(pos);
+            old.shutdown().await;
+            state.scanner.leave(old.clone());
+            if let Some(dir) = &state.data_dir {
+                for file in old.files(dir) {
+                    match std::fs::remove_file(&file) {
+                        Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                            return Err(RpcError::new(-1, &format!("{}: {e}", file.display())));
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            state.names.set(id, "").map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            let external = old.external().split('#').next().unwrap_or("");
+            state.forget_descriptors(&[external, &external.replace("/0/*", "/1/*")]);
+            tracing::info!(target: crate::logs::SAFE, "wallet olvidada; quedan {}", guard.len());
+            Ok(json!(true))
+        }
         // Nido's own: the P2P peers, for a graphical client.
         "getpeerstatus" => Ok(json!({
             "connected": state.peer_book.connected(),
@@ -1232,6 +1260,47 @@ mod tests {
         dispatch(&s, Some("cormorant"), "importdescriptors", &json!([both])).await.unwrap();
         let status = dispatch(&s, None, "getscanstatus", &json!([])).await.unwrap();
         assert_eq!(status.as_array().unwrap().len(), 2, "account 1 is not left out: {status}");
+    }
+
+    #[tokio::test]
+    async fn a_removed_wallet_is_forgotten_and_the_others_stay() {
+        let dir = vault_dir("borrar");
+        let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+        let (gone, kept) = (account(7, 0, json!(0)), account(8, 0, json!(0)));
+        let both: Vec<Value> = [gone.clone(), kept.clone()].concat();
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([both])).await.unwrap();
+        let ids: Vec<String> = engines(&s).await.iter().map(|e| e.id()).collect();
+        let old = engines(&s).await.into_iter().find(|e| e.external() == gone[0]["desc"]).unwrap();
+        let id = old.id();
+        for file in [format!("{id}.json"), format!("{id}.meta.json")] {
+            std::fs::write(dir.join(file), "{}").unwrap();
+        }
+        dispatch(&s, None, "setwalletname", &json!([id, "Ahorros"])).await.unwrap();
+
+        let unknown = dispatch(&s, None, "removewallet", &json!(["0000000000000000"])).await.unwrap_err();
+        assert_eq!((unknown.code, unknown.message.as_str()), (-18, "Unknown wallet: use an id from getscanstatus"));
+        assert_eq!(engines(&s).await.len(), 2, "an unknown id removes nothing");
+
+        assert_eq!(dispatch(&s, None, "removewallet", &json!([id])).await.unwrap(), json!(true));
+        let status = dispatch(&s, None, "getscanstatus", &json!([])).await.unwrap();
+        let left: Vec<&str> = status.as_array().unwrap().iter().map(|w| w["wallet"].as_str().unwrap()).collect();
+        assert_eq!(left, ids.iter().filter(|i| **i != id).map(String::as_str).collect::<Vec<_>>());
+        assert!(!dir.join(format!("{id}.json")).exists() && !dir.join(format!("{id}.meta.json")).exists());
+        old.end_gap();
+        assert!(!dir.join(format!("{id}.meta.json")).exists(), "a scan still finishing writes nothing back");
+        assert_eq!(s.names.get(&id), None);
+        let descs = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false])).await.unwrap();
+        let descs: Vec<&str> = descs["descriptors"].as_array().unwrap().iter().map(|d| d["desc"].as_str().unwrap()).collect();
+        let bare = |e: &Value| e["desc"].as_str().unwrap().to_string();
+        assert!(descs.iter().all(|d| !d.starts_with(&bare(&gone[0])[..20])), "{descs:?}");
+        assert_eq!(descs.len(), 2, "the other wallet's pair stays: {descs:?}");
+
+        // Not back after a restart.
+        let again = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        restore_wallets(&again).await;
+        assert_eq!(engines(&again).await.iter().map(|e| e.id()).collect::<Vec<_>>(), vec![ids.into_iter().find(|i| *i != id).unwrap()]);
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

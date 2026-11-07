@@ -185,6 +185,17 @@ impl AppState {
         self.wallets.lock().unwrap().get(name).cloned().unwrap_or_default()
     }
 
+    /// Remove the given descriptors (compared without their checksum) from every Core wallet.
+    pub fn forget_descriptors(&self, descs: &[&str]) {
+        let bare = |d: &str| d.split('#').next().unwrap_or("").to_string();
+        let gone: Vec<String> = descs.iter().map(|d| bare(d)).collect();
+        let mut wallets = self.wallets.lock().unwrap();
+        for list in wallets.values_mut() {
+            list.retain(|e| !gone.contains(&bare(e.get("desc").and_then(Value::as_str).unwrap_or(""))));
+        }
+        self.save_wallets(&wallets);
+    }
+
     /// The descriptors imported into every Core wallet.
     pub fn all_descriptors(&self) -> Vec<Value> {
         self.wallets.lock().unwrap().values().flatten().cloned().collect()
