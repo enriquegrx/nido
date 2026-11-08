@@ -426,7 +426,9 @@ fn tor_info(state: &AppState) -> Value {
     let Some(tor) = &state.tor else {
         return json!({"enabled": false, "saved": saved});
     };
-    let mut info = json!({"enabled": true, "saved": saved});
+    let n = |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed);
+    let opened = json!({"onion": n(&tor.opened.onion), "ip": n(&tor.opened.ip), "name": n(&tor.opened.name)});
+    let mut info = json!({"enabled": true, "saved": saved, "opened": opened});
     match tor.status() {
         crate::tor::Status::Starting(done) => {
             info["state"] = json!("starting");
@@ -1836,12 +1838,12 @@ mod tests {
 
         let starting = app("signet", Some(crate::tor::Status::Starting(0.25)));
         let info = dispatch(&starting, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "state": "starting", "progress": 0.25}));
+        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "starting", "progress": 0.25}));
         let same = dispatch(&starting, None, "settor", &json!([true])).await.unwrap();
         assert_eq!(same, json!({"tor": true, "restarting": false}), "already with Tor: no restart");
         let failed = app("signet", Some(crate::tor::Status::Failed("sin red".into())));
         let info = dispatch(&failed, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "state": "failed", "error": "sin red"}));
+        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "failed", "error": "sin red"}));
         let ready = app("signet", Some(crate::tor::Status::Ready));
         let info = dispatch(&ready, None, "getappinfo", &json!([])).await.unwrap();
         assert_eq!(info["tor"]["state"], json!("ready"));
@@ -1940,7 +1942,7 @@ mod tests {
     async fn peer_status_reports_connected_and_known_peers() {
         let s = state();
         let offer = s.peer_book.offer(1);
-        s.peer_book.set_connected(offer.node, &["1.2.3.4".parse().unwrap()]);
+        s.peer_book.set_connected(offer.node, &[bip157::AddrV2::Ipv4("1.2.3.4".parse().unwrap())]);
         s.peer_book.observe(offer.node, &["1.2.3.4".parse().unwrap()]);
         let status = dispatch(&s, None, "getpeerstatus", &json!([])).await.unwrap();
         assert_eq!(status, json!({"connected": 1, "known": 1, "filter_peers": 0}));

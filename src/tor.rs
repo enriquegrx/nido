@@ -10,9 +10,12 @@ use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
 use std::path::Path;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use bdk_wallet::bitcoin::Network;
+use bip157::AddrV2;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
@@ -37,6 +40,25 @@ pub enum Target {
     Name(String, u16),
 }
 
+/// Connections the proxy opened, by what they reached: shown in the interface.
+#[derive(Default)]
+pub struct Opened {
+    pub onion: AtomicU64,
+    pub ip: AtomicU64,
+    pub name: AtomicU64,
+}
+
+impl Opened {
+    fn count(&self, target: &Target) {
+        let n = match target {
+            Target::Ip(_) => &self.ip,
+            Target::Name(name, _) if name.ends_with(".onion") => &self.onion,
+            Target::Name(..) => &self.name,
+        };
+        n.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 /// What the proxy needs from Tor. Each `connect` is a circuit of its own.
 pub trait Exit: Send + Sync + 'static {
     type Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static;
@@ -45,19 +67,19 @@ pub trait Exit: Send + Sync + 'static {
 }
 
 /// Serve SOCKS5 on `listener` until the task is dropped, one task per connection.
-pub async fn serve<E: Exit>(listener: TcpListener, exit: Arc<E>) {
+pub async fn serve<E: Exit>(listener: TcpListener, exit: Arc<E>, opened: Arc<Opened>) {
     loop {
         let Ok((stream, _)) = listener.accept().await else { continue };
-        let exit = exit.clone();
+        let (exit, opened) = (exit.clone(), opened.clone());
         tokio::spawn(async move {
-            if let Err(e) = handle(stream, &*exit).await {
+            if let Err(e) = handle(stream, &*exit, &opened).await {
                 tracing::debug!("socks: {e}");
             }
         });
     }
 }
 
-async fn handle<E: Exit>(mut client: TcpStream, exit: &E) -> io::Result<()> {
+async fn handle<E: Exit>(mut client: TcpStream, exit: &E, opened: &Opened) -> io::Result<()> {
     // Greeting: kyoto offers no authentication; nothing else is accepted.
     let mut head = [0u8; 2];
     client.read_exact(&mut head).await?;
@@ -103,8 +125,9 @@ async fn handle<E: Exit>(mut client: TcpStream, exit: &E) -> io::Result<()> {
         _ => return reply(&mut client, REP_ADDRESS_NOT_SUPPORTED, None).await,
     };
     match (req[1], target) {
-        (CMD_CONNECT, target) => match exit.connect(target).await {
+        (CMD_CONNECT, target) => match exit.connect(target.clone()).await {
             Ok(mut tor) => {
+                opened.count(&target);
                 reply(&mut client, REP_OK, None).await?;
                 tokio::io::copy_bidirectional(&mut client, &mut tor).await?;
                 Ok(())
@@ -192,6 +215,7 @@ impl Exit for Arti {
 pub struct Tor {
     pub proxy: SocketAddr,
     status: Arc<Mutex<Status>>,
+    pub opened: Arc<Opened>,
 }
 
 impl Tor {
@@ -203,24 +227,25 @@ impl Tor {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let proxy = listener.local_addr()?;
         let status = Arc::new(Mutex::new(Status::Starting(0.0)));
+        let opened = Arc::new(Opened::default());
         match arti(dir) {
             Ok(client) => {
                 tokio::spawn(watch(client.clone(), status.clone()));
-                tokio::spawn(serve(listener, Arc::new(Arti { client })));
+                tokio::spawn(serve(listener, Arc::new(Arti { client }), opened.clone()));
             }
             Err(e) => {
                 tracing::warn!(target: crate::logs::SAFE, "Tor no ha podido arrancar: {e}");
                 *status.lock().expect("tor status") = Status::Failed(e.to_string());
-                tokio::spawn(serve(listener, Arc::new(Closed)));
+                tokio::spawn(serve(listener, Arc::new(Closed), opened.clone()));
             }
         }
-        Ok(Tor { proxy, status })
+        Ok(Tor { proxy, status, opened })
     }
 
     /// A Tor in a given state, for tests of what is shown of it.
     #[cfg(test)]
     pub fn fake(status: Status) -> Tor {
-        Tor { proxy: SocketAddr::from((Ipv4Addr::LOCALHOST, 9)), status: Arc::new(Mutex::new(status)) }
+        Tor { proxy: SocketAddr::from((Ipv4Addr::LOCALHOST, 9)), status: Arc::new(Mutex::new(status)), opened: Arc::default() }
     }
 
     pub fn status(&self) -> Status {
@@ -257,14 +282,74 @@ impl Exit for Closed {
 const HANDSHAKE_TIMEOUT: Duration = Duration::from_secs(45);
 const RESPONSE_TIMEOUT: Duration = Duration::from_secs(20);
 
-pub fn through(builder: bip157::Builder, proxy: Option<SocketAddr>) -> bip157::Builder {
-    match proxy {
-        Some(proxy) => builder
-            .socks5_proxy(bip157::Socks5Proxy::new(proxy))
-            .handshake_timeout(HANDSHAKE_TIMEOUT)
-            .response_timeout(RESPONSE_TIMEOUT),
-        None => builder,
+/// Onion peers each node gets on top of the ones it already has, as Core starts with
+/// -onlynet=onion: reached end to end inside Tor, with no exit relay and no DNS seed between.
+const ONION_PEERS: usize = 4;
+
+/// Through the proxy, a node also gets a few of Core's onion peers. Added before the peers
+/// the caller adds next, so Kyoto, which takes the last added first, tries those (known to
+/// serve filters) first and these before asking the DNS seeds.
+pub fn through(builder: bip157::Builder, proxy: Option<SocketAddr>, network: Network) -> bip157::Builder {
+    let Some(proxy) = proxy else { return builder };
+    let mut builder = builder
+        .socks5_proxy(bip157::Socks5Proxy::new(proxy))
+        .handshake_timeout(HANDSHAKE_TIMEOUT)
+        .response_timeout(RESPONSE_TIMEOUT);
+    for (key, port) in pick_onions(network, ONION_PEERS) {
+        // Services unknown: Kyoto checks them in the handshake, and most serve no filters.
+        builder = builder.add_peer(bip157::TrustedPeer::new(AddrV2::TorV3(key), Some(port), bip157::ServiceFlags::NONE));
     }
+    builder
+}
+
+/// The onion peers Core ships for `network` (from its contrib/seeds), as key and port.
+pub fn fixed_onions(network: Network) -> Vec<([u8; 32], u16)> {
+    let list = match network {
+        Network::Bitcoin => include_str!("onion_seeds/mainnet.txt"),
+        Network::Testnet4 => include_str!("onion_seeds/testnet4.txt"),
+        Network::Signet => include_str!("onion_seeds/signet.txt"),
+        _ => "",
+    };
+    list.lines().filter(|l| !l.starts_with('#')).filter_map(decode_onion).collect()
+}
+
+/// `n` of them at random, none twice.
+fn pick_onions(network: Network, n: usize) -> Vec<([u8; 32], u16)> {
+    let mut all = fixed_onions(network);
+    let mut picked = Vec::with_capacity(n);
+    while picked.len() < n && !all.is_empty() {
+        let mut r = [0u8; 8];
+        getrandom::fill(&mut r).expect("randomness");
+        picked.push(all.swap_remove(u64::from_le_bytes(r) as usize % all.len()));
+    }
+    picked
+}
+
+/// `<56 base32 characters>.onion:<port>`, an onion v3 address: its 32-byte public key.
+fn decode_onion(line: &str) -> Option<([u8; 32], u16)> {
+    let (host, port) = line.trim().rsplit_once(':')?;
+    let name = host.strip_suffix(".onion").filter(|n| n.len() == 56)?;
+    let mut bits: u64 = 0;
+    let mut held = 0;
+    let mut bytes = Vec::with_capacity(35);
+    for c in name.bytes() {
+        let v = match c {
+            b'a'..=b'z' => c - b'a',
+            b'2'..=b'7' => c - b'2' + 26,
+            _ => return None,
+        };
+        bits = (bits << 5) | v as u64;
+        held += 5;
+        if held >= 8 {
+            held -= 8;
+            bytes.push((bits >> held) as u8);
+        }
+    }
+    // Public key, two checksum bytes, and version 3.
+    if bytes.len() != 35 || bytes[34] != 3 {
+        return None;
+    }
+    Some((bytes[..32].try_into().ok()?, port.parse().ok()?))
 }
 
 async fn watch(client: Arc<arti_client::TorClient<tor_rtcompat::PreferredRuntime>>, status: Arc<Mutex<Status>>) {
@@ -334,12 +419,12 @@ mod tests {
         addr
     }
 
-    async fn proxy(exit: Fake) -> (SocketAddr, Arc<Fake>) {
+    async fn proxy(exit: Fake) -> (SocketAddr, Arc<Fake>, Arc<Opened>) {
         let l = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let addr = l.local_addr().unwrap();
-        let exit = Arc::new(exit);
-        tokio::spawn(serve(l, exit.clone()));
-        (addr, exit)
+        let (exit, opened) = (Arc::new(exit), Arc::new(Opened::default()));
+        tokio::spawn(serve(l, exit.clone(), opened.clone()));
+        (addr, exit, opened)
     }
 
     /// Kyoto's own request bytes: greeting, then the command.
@@ -360,7 +445,7 @@ mod tests {
 
     #[tokio::test]
     async fn a_connection_to_an_ip_or_an_onion_goes_through_the_exit() {
-        let (proxy, exit) = proxy(Fake { echo: Some(echo().await), ..Fake::default() }).await;
+        let (proxy, exit, opened) = proxy(Fake { echo: Some(echo().await), ..Fake::default() }).await;
         let (mut s, r) = ask(proxy, &[5, 1, 0, 1, 198, 51, 100, 4, 0x20, 0x8d]).await;
         assert_eq!(r[..2], [5, 0]);
         s.write_all(b"version").await.unwrap();
@@ -378,21 +463,24 @@ mod tests {
             "connect Ip(198.51.100.4:8333)".to_string(),
             format!("connect Name(\"{onion}\", 8333)"),
         ]);
+        let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
+        assert_eq!((n(&opened.ip), n(&opened.onion), n(&opened.name)), (1, 1, 0), "counted by kind");
     }
 
     #[tokio::test]
     async fn without_a_circuit_the_peer_gets_no_connection() {
-        let (proxy, _) = proxy(Fake { fail: true, ..Fake::default() }).await;
+        let (proxy, _, opened) = proxy(Fake { fail: true, ..Fake::default() }).await;
         let (mut s, r) = ask(proxy, &[5, 1, 0, 1, 198, 51, 100, 4, 0x20, 0x8d]).await;
         assert_eq!(r[1], REP_HOST_UNREACHABLE);
         let mut rest = Vec::new();
         s.read_to_end(&mut rest).await.unwrap();
         assert!(rest.is_empty(), "closed, nothing else");
+        assert_eq!(opened.ip.load(Ordering::Relaxed), 0, "a failed one is not counted");
     }
 
     #[tokio::test]
     async fn a_seed_name_is_resolved_by_the_exit_and_answered_as_kyoto_expects() {
-        let (proxy, exit) = proxy(Fake::default()).await;
+        let (proxy, exit, _) = proxy(Fake::default()).await;
         let name = b"seed.bitcoin.sprovoost.nl";
         let mut req = vec![5, CMD_RESOLVE, 0, 3, name.len() as u8];
         req.extend_from_slice(name);
@@ -404,7 +492,7 @@ mod tests {
 
     #[tokio::test]
     async fn anything_else_is_refused() {
-        let (proxy, exit) = proxy(Fake::default()).await;
+        let (proxy, exit, _) = proxy(Fake::default()).await;
         // BIND, and RESOLVE of an IP: neither goes anywhere.
         let (_s, r) = ask(proxy, &[5, 2, 0, 1, 198, 51, 100, 4, 0, 1]).await;
         assert_eq!(r[1], REP_COMMAND_NOT_SUPPORTED);
@@ -417,5 +505,44 @@ mod tests {
         s.read_exact(&mut g).await.unwrap();
         assert_eq!(g, [5, NO_METHOD]);
         assert!(exit.asked.lock().unwrap().is_empty());
+    }
+
+    #[test]
+    fn an_onion_address_turns_into_the_key_kyoto_dials() {
+        let (key, port) = decode_onion("25njqamcweflpvkl73j4szahhihoc4xt3ktcgjnpaingr5yhkenl5sid.onion:38333").unwrap();
+        let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
+        assert_eq!(hex, "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        assert_eq!(port, 38333);
+        for wrong in [
+            "25njqamcweflpvkl73j4szahhihoc4xt3ktcgjnpaingr5yhkenl5sid.onion",
+            "25njqamcweflpvkl73j4szahhihoc4xt3ktcgjnpaingr5yhkenl5si.onion:8333",
+            "25njqamcweflpvkl73j4szahhihoc4xt3ktcgjnpaingr5yhkenl5sia.onion:8333",
+            "1.2.3.4:8333",
+        ] {
+            assert_eq!(decode_onion(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn every_network_has_cores_onion_peers_to_start_from() {
+        use bdk_wallet::bitcoin::Network;
+        for (network, at_least) in [(Network::Bitcoin, 500), (Network::Testnet4, 70), (Network::Signet, 70)] {
+            let all = fixed_onions(network);
+            assert!(all.len() >= at_least, "{network}: {}", all.len());
+            let port = match network {
+                Network::Bitcoin => 8333,
+                Network::Testnet4 => 48333,
+                _ => 38333,
+            };
+            assert!(all.iter().all(|(_, p)| *p == port), "{network}");
+        }
+        assert!(fixed_onions(Network::Regtest).is_empty());
+        let picked = pick_onions(Network::Signet, 4);
+        assert_eq!(picked.len(), 4);
+        assert!(picked.iter().all(|o| fixed_onions(Network::Signet).contains(o)));
+        let mut unique = picked.clone();
+        unique.sort();
+        unique.dedup();
+        assert_eq!(unique.len(), 4, "no peer twice");
     }
 }

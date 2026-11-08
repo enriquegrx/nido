@@ -179,13 +179,13 @@ impl NodeConfig {
         let mut builder = Builder::new(self.network)
             .retry_whitelist()
             .maximum_connection_time(peer_book::ROTATE_AFTER);
+        // Route the P2P sync (and the C3 gossip connection) through a SOCKS5 proxy
+        // when configured — e.g. Tor at 127.0.0.1:9050, or Nido's own in Tor mode — so the
+        // user's IP is not exposed to the filter-serving peers.
+        builder = crate::tor::through(builder, self.socks5, self.network);
         for ip in &offer.peers {
             builder = builder.add_peer(TrustedPeer::from_ip(*ip));
         }
-        // Route the P2P sync (and the C3 gossip connection) through a SOCKS5 proxy
-        // when configured — e.g. Tor at 127.0.0.1:9050 — so the user's IP is not
-        // exposed to the filter-serving peers.
-        builder = crate::tor::through(builder, self.socks5);
         let headers = match (&self.headers, snapshot) {
             (Some(chain), true) => chain.snapshot_from(start.height).await,
             _ => Vec::new(),

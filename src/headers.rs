@@ -285,10 +285,10 @@ async fn follow(
             .required_peers(required)
             .maximum_connection_time(peer_book::ROTATE_AFTER)
             .chain_state(ChainState::Snapshot(snapshot));
+        builder = crate::tor::through(builder, socks5, network);
         for ip in &offer.peers {
             builder = builder.add_peer(TrustedPeer::from_ip(*ip));
         }
-        builder = crate::tor::through(builder, socks5);
         let (node, client) = builder.build();
         let Client { requester, mut info_rx, mut warn_rx, mut event_rx } = client;
         let running = tokio::spawn(node.run());

@@ -114,7 +114,7 @@ struct Inner {
     /// Peers each running node is connected to (or was offered, until it connects).
     in_use: HashMap<u64, Vec<IpAddr>>,
     /// Peers each running node last reported connected, for the interface.
-    connected: HashMap<u64, Vec<IpAddr>>,
+    connected: HashMap<u64, Vec<AddrV2>>,
     next_node: u64,
 }
 
@@ -270,15 +270,20 @@ impl PeerBook {
         inner.connected.remove(&node);
     }
 
-    /// `node` is connected to `peers` now; cheap, kept in memory only.
-    pub fn set_connected(&self, node: u64, peers: &[IpAddr]) {
-        self.lock().connected.insert(node, peers.to_vec());
+    /// `node` is connected to `peers` now, onion ones too; cheap, kept in memory only.
+    pub fn set_connected(&self, node: u64, peers: &[AddrV2]) {
+        let peers = peers.iter().map(|addr| match ip_of(addr.clone()) {
+            Some(IpAddr::V4(v4)) => AddrV2::Ipv4(v4),
+            Some(IpAddr::V6(v6)) => AddrV2::Ipv6(v6),
+            None => addr.clone(),
+        });
+        self.lock().connected.insert(node, peers.collect());
     }
 
     /// Distinct peers the running nodes are connected to.
     pub fn connected(&self) -> usize {
         let inner = self.lock();
-        let all: std::collections::HashSet<&IpAddr> = inner.connected.values().flatten().collect();
+        let all: std::collections::HashSet<&AddrV2> = inner.connected.values().flatten().collect();
         all.len()
     }
 
@@ -369,15 +374,11 @@ pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer) {
     // peer_info fails once the node stops.
     while let Ok(info) = requester.peer_info().await {
         let now = tokio::time::Instant::now();
-        let filters: Vec<IpAddr> = info
-            .iter()
-            .filter(|(_, services)| services.has(ServiceFlags::COMPACT_FILTERS))
-            .filter_map(|(addr, _)| ip_of(addr.clone()))
-            .collect();
+        let (fed, filters) = filter_peers(&info);
         // Kyoto drops every peer that serves no filters, and once the peers it was given
         // are gone it dials random addresses, most of which serve none: a node left with
         // no filter peer gets more of the book's.
-        if starved(&mut starved_since, !filters.is_empty(), now) {
+        if starved(&mut starved_since, fed, now) {
             let more = book.more_filter_peers(offer.node, &offered, MORE_PEERS);
             if !more.is_empty() {
                 tracing::info!(target: crate::logs::SAFE, "un nodo sin peers de filtros desde hace {} s; le doy {} de la libreta", STARVED_AFTER.as_secs(), more.len());
@@ -387,8 +388,8 @@ pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer) {
             }
             offered.extend(more);
         }
+        book.set_connected(offer.node, &info.iter().map(|(addr, _)| addr.clone()).collect::<Vec<_>>());
         let connected: Vec<IpAddr> = info.into_iter().filter_map(|(addr, _)| ip_of(addr)).collect();
-        book.set_connected(offer.node, &connected);
         if observed.is_none_or(|at| now.duration_since(at) >= OBSERVE_EVERY) {
             if first {
                 let missed: Vec<IpAddr> = offer.probed.iter().filter(|ip| !connected.contains(ip)).copied().collect();
@@ -417,6 +418,14 @@ fn starved(since: &mut Option<tokio::time::Instant>, has_filter_peers: bool, now
     }
     *since = Some(now);
     true
+}
+
+/// Whether any peer serves filters, onion ones included, and the IPs of those that do: the
+/// book keeps IPs only.
+fn filter_peers(info: &[(AddrV2, ServiceFlags)]) -> (bool, Vec<IpAddr>) {
+    let serving = info.iter().filter(|(_, services)| services.has(ServiceFlags::COMPACT_FILTERS));
+    let fed = serving.clone().next().is_some();
+    (fed, serving.filter_map(|(addr, _)| ip_of(addr.clone())).collect())
 }
 
 fn ip_of(addr: AddrV2) -> Option<IpAddr> {
@@ -496,6 +505,13 @@ mod tests {
         }
     }
 
+    fn addrs(v: &[&str]) -> Vec<AddrV2> {
+        ips(v).into_iter().map(|ip| match ip {
+            IpAddr::V4(v4) => AddrV2::Ipv4(v4),
+            IpAddr::V6(v6) => AddrV2::Ipv6(v6),
+        }).collect()
+    }
+
     fn ips(v: &[&str]) -> Vec<IpAddr> {
         v.iter().map(|s| s.parse().unwrap()).collect()
     }
@@ -545,13 +561,26 @@ mod tests {
         let b = book.offer(2);
         // Offered peers do not count until a node reports it is connected to them.
         assert_eq!(book.connected(), 0);
-        book.set_connected(a.node, &ips(&["9.9.9.9", "1.2.3.4"]));
-        book.set_connected(b.node, &ips(&["9.9.9.9", "5.6.7.8"]));
-        assert_eq!(book.connected(), 3);
+        book.set_connected(a.node, &addrs(&["9.9.9.9", "1.2.3.4"]));
+        let onion = AddrV2::TorV3([7; 32]);
+        let mapped = AddrV2::Ipv6("::ffff:9.9.9.9".parse().unwrap());
+        book.set_connected(b.node, &[addrs(&["5.6.7.8"]), vec![onion.clone(), mapped]].concat());
+        assert_eq!(book.connected(), 4, "an onion peer counts, an IPv4-mapped one is the same peer");
         book.observe(a.node, &ips(&["9.9.9.9", "1.2.3.4"]));
         assert_eq!(book.known(), 1);
         book.release(a.node);
-        assert_eq!(book.connected(), 2);
+        assert_eq!(book.connected(), 3);
+    }
+
+    #[test]
+    fn an_onion_peer_that_serves_filters_counts_as_one() {
+        let filters = ServiceFlags::NETWORK | ServiceFlags::COMPACT_FILTERS;
+        let onion = (AddrV2::TorV3([7; 32]), filters);
+        let plain = (AddrV2::Ipv4("5.6.7.8".parse().unwrap()), ServiceFlags::NETWORK);
+        let served = (AddrV2::Ipv4("1.2.3.4".parse().unwrap()), filters);
+        assert_eq!(filter_peers(&[onion.clone(), plain.clone()]), (true, vec![]), "fed by an onion: not starved");
+        assert_eq!(filter_peers(&[plain.clone()]), (false, vec![]));
+        assert_eq!(filter_peers(&[onion, plain, served]), (true, ips(&["1.2.3.4"])), "the book keeps IPs");
     }
 
     #[test]
