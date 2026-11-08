@@ -216,7 +216,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            libssl-dev libxdo-dev file libfuse2 xvfb python3-xlib
+            libssl-dev libxdo-dev file libfuse2 xvfb python3-xlib strace
       - name: Build nido as the app's sidecar
         run: |
           cargo build --release --locked
@@ -334,6 +334,37 @@ jobs:
           grep -qF "Exec=\"$PWD/$appimage\"" ~/.local/share/applications/nido-appimage.desktop
           test -s ~/.local/share/icons/hicolor/256x256/apps/nido-appimage.png
           ls -R "$data"
+      - name: Tor mode syncs with DNS and the Bitcoin ports blocked, and connects to nothing outside Tor
+        run: |
+          data=$(mktemp -d)
+          # What a leak would use: DNS (the local resolver too) and the P2P port of every network.
+          block() {
+            for t in iptables ip6tables; do
+              sudo $t "$1" OUTPUT -p udp --dport 53 -j REJECT
+              sudo $t "$1" OUTPUT -p tcp -m multiport --dports 53,8333,38333,48333 -j REJECT
+            done
+          }
+          block -A
+          trap 'block -D' EXIT
+          strace -f -e trace=connect -o connect.log target/release/neutrino --tor --network signet \
+            --data-dir "$data" --listen-port 38990 --no-browser > nido-tor.log 2>&1 &
+          rpc() { curl -s -m 5 -u nido:nido -d "{\"method\":\"$1\",\"params\":[]}" http://127.0.0.1:38990/; }
+          headers=0
+          for i in $(seq 72); do
+            sleep 5
+            headers=$(rpc getblockchaininfo | python3 -c 'import sys,json; print(json.load(sys.stdin)["result"]["headers"])' 2>/dev/null || echo 0)
+            [ "$headers" -gt 2000 ] && break
+          done
+          rpc getappinfo | python3 -c 'import sys,json; print(json.load(sys.stdin)["result"]["tor"])'
+          rpc getpeerstatus
+          rpc stop || true
+          sleep 2
+          echo "headers through Tor: $headers"
+          tail -n 20 nido-tor.log
+          test "$headers" -gt 2000
+          # Every connection went to Tor relays or to Nido's own proxy: none to DNS or to a peer.
+          if grep -E 'htons\((53|8333|38333|48333)\)' connect.log; then exit 1; fi
+          grep -c 'connect(' connect.log
       - uses: actions/upload-artifact@v4
         with:
           name: nido-app-linux
