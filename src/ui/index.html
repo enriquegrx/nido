@@ -236,7 +236,7 @@ ol li { margin: 0 0 6px; }
     <span class="opt" id="tray-net"></span>
     <span>▲ <b id="tray-tip">—</b></span>
     <span class="opt">⇅ <b id="tray-peers">—</b></span>
-    <span class="opt" id="tray-tor" hidden title="Nido se conecta a la red solo a través de Tor">tor</span>
+    <span class="opt" id="tray-tor" hidden title="Bloques y transacciones solo por Tor">tor</span>
     <span><span class="dot" id="tray-dot">●</span> <b id="tray-status">…</b></span>
   </div>
 </nav>
@@ -628,9 +628,9 @@ function overall() {
   const { chain, wallets } = view;
   if (!chain) return { cls: "bad", label: "sin conexión", text: "No se puede hablar con Nido." };
   const tor = view.app?.tor;
-  if (tor?.state === "failed") return { cls: "bad", label: "sin Tor", text: "Tor no ha podido arrancar, y Nido no se conecta a la red sin él." };
+  if (tor?.state === "failed") return { cls: "bad", label: "sin Tor", text: "Tor no ha podido arrancar: sin él, Nido no pide los bloques de tus wallets ni envía transacciones." };
   if (tor?.state === "starting") {
-    return { cls: "warn", label: "arrancando Tor", text: `Tor está arrancando (${Math.round((tor.progress || 0) * 100)} %): Nido se conectará a la red solo a través de él.` };
+    return { cls: "warn", label: "arrancando Tor", text: `Tor está arrancando (${Math.round((tor.progress || 0) * 100)} %): los bloques de tus wallets y las transacciones saldrán solo por él.` };
   }
   const busy = wallets.filter((w) => w.state !== "synced");
   if (chain.headers === 0 || (chain.initialblockdownload && !wallets.length)) {
@@ -808,18 +808,19 @@ function renderTor(box, app) {
   if (!t.enabled && t.proxy) {
     box.append(el("p", "label", "Nido se conecta a la red por el proxy SOCKS5 que le diste al arrancarlo (--socks5)."));
   } else if (!t.enabled) {
-    box.append(el("p", "label", "Nido se conecta a la red directamente: los nodos ven la IP de este ordenador."));
+    box.append(el("p", "label", "Nido se conecta a la red directamente: los nodos ven la IP de este ordenador y qué bloques pide."));
   } else if (t.state === "starting") {
     const pct = Math.round((t.progress || 0) * 100);
     box.append(el("div", "warn", `arrancando Tor · ${pct} %`), meter(pct, ""),
-      el("p", "label", "Hasta que Tor esté listo Nido no se conecta a nadie: nunca sin Tor."));
+      el("p", "label", "Hasta que Tor esté listo, Nido no pide los bloques de tus wallets ni envía transacciones: nunca sin Tor."));
   } else if (t.state === "failed") {
     box.append(el("div", "bad", `Tor no ha podido arrancar: ${t.error}`),
-      el("p", "label", "Nido no se conecta a la red sin Tor. Revisa la conexión a internet y reinicia Nido."));
+      el("p", "label", "Sin Tor, Nido no pide los bloques de tus wallets ni envía transacciones. Revisa la conexión a internet y reinicia Nido."));
   } else {
     const o = t.opened || {};
-    box.append(el("div", "ok", "● Nido se conecta a la red solo a través de Tor"),
-      el("p", "label", `Conexiones abiertas: ${num(o.onion || 0)} a nodos .onion · ${num(o.ip || 0)} por un relé de salida. Ningún nodo ni servidor DNS ve la IP de este ordenador.`));
+    box.append(el("div", "ok", "● Bloques y transacciones solo por Tor"),
+      el("p", "label", "Las cabeceras y los filtros llegan por la red normal: son los mismos para todos y no dicen nada de tus wallets. Los bloques de tus wallets y las transacciones que envías van por Tor, cada uno por su circuito: ningún nodo los relaciona con la IP de este ordenador."),
+      el("p", "label", `Conexiones por Tor: ${num(o.onion || 0)} a nodos .onion · ${num(o.ip || 0)} por un relé de salida.`));
   }
   if (!app.switchable) return;
   const b = el("button", "key", t.saved ? "dejar de usar Tor" : "usar Tor siempre");
@@ -830,8 +831,8 @@ function renderTor(box, app) {
 
 async function switchTor(on) {
   const question = on
-    ? "Nido se reiniciará y desde entonces solo se conectará a la red a través de Tor, que va dentro de Nido: ningún nodo ni servidor DNS verá la IP de este ordenador. La primera vez tarda algo más en conectar."
-    : "Nido se reiniciará y se conectará a la red directamente: los nodos verán la IP de este ordenador.";
+    ? "Nido se reiniciará y desde entonces los bloques de tus wallets y las transacciones que envíes irán solo por Tor, que va dentro de Nido: ningún nodo podrá relacionarlos con la IP de este ordenador. Las cabeceras y los filtros, iguales para todos, seguirán llegando por la red normal."
+    : "Nido se reiniciará y se conectará a la red directamente: los nodos verán la IP de este ordenador y qué bloques pide.";
   if (!(await ask(question, on ? "usar Tor" : "dejar Tor"))) return;
   let r;
   try {
