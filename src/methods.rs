@@ -424,7 +424,7 @@ const ALLOWED_WHILE_LOCKED: [&str; 5] = ["getappinfo", "unlockwallets", "forgetw
 fn tor_info(state: &AppState) -> Value {
     let saved = state.desktop.as_ref().is_some_and(|d| crate::desktop::saved_tor(&d.base));
     let Some(tor) = &state.tor else {
-        return json!({"enabled": false, "saved": saved});
+        return json!({"enabled": false, "saved": saved, "proxy": state.socks5.is_some()});
     };
     let n = |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed);
     let opened = json!({"onion": n(&tor.opened.onion), "ip": n(&tor.opened.ip), "name": n(&tor.opened.name)});
@@ -1827,14 +1827,18 @@ mod tests {
             s
         };
         let info = dispatch(&app("signet", None), None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"], json!({"enabled": false, "saved": false}));
+        assert_eq!(info["tor"], json!({"enabled": false, "saved": false, "proxy": false}));
 
         let off = app("signet", None);
         let on = dispatch(&off, None, "settor", &json!([true])).await.unwrap();
         assert_eq!(on, json!({"tor": true, "restarting": true}));
         assert!(off.restart.load(std::sync::atomic::Ordering::SeqCst), "it starts again with Tor");
         let info = dispatch(&app("bitcoin", None), None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"], json!({"enabled": false, "saved": true}), "kept for every network");
+        assert_eq!(info["tor"], json!({"enabled": false, "saved": true, "proxy": false}), "kept for every network");
+        let mut proxied = app("signet", None);
+        proxied.socks5 = Some("127.0.0.1:9050".parse().unwrap());
+        let info = dispatch(&proxied, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["tor"]["proxy"], json!(true), "--socks5: not direct");
 
         let starting = app("signet", Some(crate::tor::Status::Starting(0.25)));
         let info = dispatch(&starting, None, "getappinfo", &json!([])).await.unwrap();

@@ -183,6 +183,9 @@ impl NodeConfig {
         // when configured — e.g. Tor at 127.0.0.1:9050, or Nido's own in Tor mode — so the
         // user's IP is not exposed to the filter-serving peers.
         builder = crate::tor::through(builder, self.socks5, self.network);
+        if let Some(proxy) = self.socks5 {
+            tracing::info!(target: crate::logs::SAFE, "sync vía SOCKS5 en {proxy}");
+        }
         for ip in &offer.peers {
             builder = builder.add_peer(TrustedPeer::from_ip(*ip));
         }

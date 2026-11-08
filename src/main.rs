@@ -96,7 +96,7 @@ struct Args {
     socks5: Option<SocketAddr>,
     /// Connect to the Bitcoin network only through Tor, which Nido runs itself (Arti): no
     /// peer and no DNS server sees this computer's IP, and without Tor there is no
-    /// connection. Its state is kept in <app folder or data dir>/tor. The app turns it on
+    /// connection. Its state is kept in <app folder or data dir>/tor (with neither, in the temp dir). The app turns it on
     /// from its interface (settor) and keeps the choice for every network.
     #[arg(long)]
     tor: bool,

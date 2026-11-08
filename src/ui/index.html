@@ -805,7 +805,9 @@ function renderNido() {
 function renderTor(box, app) {
   const t = app.tor;
   box.append(el("div", "hr"), el("div", "section", "## tor"));
-  if (!t.enabled) {
+  if (!t.enabled && t.proxy) {
+    box.append(el("p", "label", "Nido se conecta a la red por el proxy SOCKS5 que le diste al arrancarlo (--socks5)."));
+  } else if (!t.enabled) {
     box.append(el("p", "label", "Nido se conecta a la red directamente: los nodos ven la IP de este ordenador."));
   } else if (t.state === "starting") {
     const pct = Math.round((t.progress || 0) * 100);

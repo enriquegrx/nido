@@ -69,7 +69,11 @@ pub trait Exit: Send + Sync + 'static {
 /// Serve SOCKS5 on `listener` until the task is dropped, one task per connection.
 pub async fn serve<E: Exit>(listener: TcpListener, exit: Arc<E>, opened: Arc<Opened>) {
     loop {
-        let Ok((stream, _)) = listener.accept().await else { continue };
+        let Ok((stream, _)) = listener.accept().await else {
+            // Out of file descriptors, say: wait instead of spinning.
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            continue;
+        };
         let (exit, opened) = (exit.clone(), opened.clone());
         tokio::spawn(async move {
             if let Err(e) = handle(stream, &*exit, &opened).await {
