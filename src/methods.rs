@@ -419,6 +419,28 @@ const SCAN_RANGE: u32 = 1000;
 /// What the interface's lock screen asks a locked Nido: everything else waits for the password.
 const ALLOWED_WHILE_LOCKED: [&str; 5] = ["getappinfo", "unlockwallets", "forgetwallets", "setzoom", "stop"];
 
+/// Tor as the interface shows it: whether this run uses it, whether the app starts with it,
+/// and how far it is.
+fn tor_info(state: &AppState) -> Value {
+    let saved = state.desktop.as_ref().is_some_and(|d| crate::desktop::saved_tor(&d.base));
+    let Some(tor) = &state.tor else {
+        return json!({"enabled": false, "saved": saved});
+    };
+    let mut info = json!({"enabled": true, "saved": saved});
+    match tor.status() {
+        crate::tor::Status::Starting(done) => {
+            info["state"] = json!("starting");
+            info["progress"] = json!((done as f64 * 100.0).round() / 100.0);
+        }
+        crate::tor::Status::Ready => info["state"] = json!("ready"),
+        crate::tor::Status::Failed(e) => {
+            info["state"] = json!("failed");
+            info["error"] = json!(e);
+        }
+    }
+    info
+}
+
 pub async fn dispatch(
     state: &AppState,
     wallet: Option<&str>,
@@ -689,7 +711,24 @@ pub async fn dispatch(
                     && state.vault.as_ref().is_some_and(|v| !v.encrypted() && !v.skipped()),
                 "plainwallets": state.vault.as_ref().is_some_and(|v| v.plain_wallets()),
                 "zoom": state.desktop.as_ref().map_or(1.0, |d| crate::desktop::saved_zoom(&d.base)),
+                "tor": tor_info(state),
             }))
+        }
+        // Whether the app starts with Tor, kept for every network: Nido starts again with it.
+        "settor" => {
+            let Some(desktop) = &state.desktop else {
+                return Err(RpcError::new(-8, "Only the desktop app keeps Tor on between starts: start Nido with --tor"));
+            };
+            let Some(on) = params.get(0).and_then(Value::as_bool) else {
+                return Err(RpcError::new(-8, "Tor is on with true and off with false"));
+            };
+            crate::desktop::save_tor(&desktop.base, on).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            let restarting = on != state.tor.is_some();
+            if restarting {
+                state.restart.store(true, std::sync::atomic::Ordering::SeqCst);
+                state.shutdown.notify_one();
+            }
+            Ok(json!({"tor": on, "restarting": restarting}))
         }
         // The size of the app's interface, kept for every network.
         "setzoom" => {
@@ -1773,6 +1812,54 @@ mod tests {
 
         let service = dispatch(&state(), None, "setzoom", &json!([1.4])).await.unwrap_err();
         assert_eq!(service.code, -8, "only the desktop app keeps it");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_app_turns_tor_on_for_its_next_start_on_every_network() {
+        let dir = vault_dir("tor");
+        let app = |network: &str, tor: Option<crate::tor::Status>| {
+            let mut s = AppState::new(network, "u", "p", vec![], None, Some(dir.join(network)), None);
+            s.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: true });
+            s.tor = tor.map(|status| Arc::new(crate::tor::Tor::fake(status)));
+            s
+        };
+        let info = dispatch(&app("signet", None), None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["tor"], json!({"enabled": false, "saved": false}));
+
+        let off = app("signet", None);
+        let on = dispatch(&off, None, "settor", &json!([true])).await.unwrap();
+        assert_eq!(on, json!({"tor": true, "restarting": true}));
+        assert!(off.restart.load(std::sync::atomic::Ordering::SeqCst), "it starts again with Tor");
+        let info = dispatch(&app("bitcoin", None), None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["tor"], json!({"enabled": false, "saved": true}), "kept for every network");
+
+        let starting = app("signet", Some(crate::tor::Status::Starting(0.25)));
+        let info = dispatch(&starting, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "state": "starting", "progress": 0.25}));
+        let same = dispatch(&starting, None, "settor", &json!([true])).await.unwrap();
+        assert_eq!(same, json!({"tor": true, "restarting": false}), "already with Tor: no restart");
+        let failed = app("signet", Some(crate::tor::Status::Failed("sin red".into())));
+        let info = dispatch(&failed, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "state": "failed", "error": "sin red"}));
+        let ready = app("signet", Some(crate::tor::Status::Ready));
+        let info = dispatch(&ready, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["tor"]["state"], json!("ready"));
+        assert_eq!(
+            dispatch(&ready, None, "settor", &json!([false])).await.unwrap(),
+            json!({"tor": false, "restarting": true}),
+            "and off again"
+        );
+
+        for wrong in [json!(["sí"]), json!([1]), json!([])] {
+            let e = dispatch(&ready, None, "settor", &wrong).await.unwrap_err();
+            assert_eq!((e.code, e.message.as_str()), (-8, "Tor is on with true and off with false"), "{wrong}");
+        }
+        let service = dispatch(&state(), None, "settor", &json!([true])).await.unwrap_err();
+        assert_eq!(
+            (service.code, service.message.as_str()),
+            (-8, "Only the desktop app keeps Tor on between starts: start Nido with --tor")
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

@@ -22,7 +22,7 @@ use bdk_wallet::bitcoin::bip158::BlockFilter;
 use bdk_wallet::bitcoin::{BlockHash, Network, ScriptBuf, Transaction};
 use bip157::chain::{BlockHeaderChanges, ChainState};
 use bip157::error::FetchBlockError;
-use bip157::{Event, GossipMonitorRequestBuilder, IndexedBlock, IndexedFilter, Socks5Proxy, SyncUpdate};
+use bip157::{Event, GossipMonitorRequestBuilder, IndexedBlock, IndexedFilter, SyncUpdate};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -185,10 +185,7 @@ impl NodeConfig {
         // Route the P2P sync (and the C3 gossip connection) through a SOCKS5 proxy
         // when configured — e.g. Tor at 127.0.0.1:9050 — so the user's IP is not
         // exposed to the filter-serving peers.
-        if let Some(proxy) = self.socks5 {
-            builder = builder.socks5_proxy(Socks5Proxy::new(proxy));
-            tracing::info!(target: crate::logs::SAFE, "sync vía SOCKS5 en {proxy}");
-        }
+        builder = crate::tor::through(builder, self.socks5);
         let headers = match (&self.headers, snapshot) {
             (Some(chain), true) => chain.snapshot_from(start.height).await,
             _ => Vec::new(),

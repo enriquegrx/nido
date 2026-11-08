@@ -37,8 +37,11 @@ pub struct AppState {
     pub birthday: Option<(u32, String)>,
     /// Optional data directory for persisting each wallet's ChangeSet (opt-in).
     pub data_dir: Option<PathBuf>,
-    /// Optional SOCKS5 proxy (e.g. Tor 127.0.0.1:9050) to route the P2P sync.
+    /// Optional SOCKS5 proxy (e.g. Tor 127.0.0.1:9050) to route the P2P sync. In Tor mode,
+    /// the one Nido serves for its own Tor.
     pub socks5: Option<SocketAddr>,
+    /// Nido's own Tor, in Tor mode (`--tor`, or the app's choice).
+    pub tor: Option<Arc<crate::tor::Tor>>,
     /// Headers-only node that turns birthdays into start checkpoints. None in unit
     /// tests (no network), where every wallet recovers from genesis.
     pub headers: Option<HeaderChain>,
@@ -116,6 +119,7 @@ impl AppState {
             ui_token: None,
             desktop: None,
             restart: std::sync::atomic::AtomicBool::new(false),
+            tor: None,
             vault: None,
             unlocked: tokio::sync::Notify::new(),
             names: crate::wallet_names::WalletNames::open(data_dir.as_deref()),

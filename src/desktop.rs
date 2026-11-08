@@ -73,6 +73,23 @@ pub fn save_zoom(base: &Path, zoom: f64) -> std::io::Result<()> {
     std::fs::write(base.join(ZOOM), format!("{zoom}\n"))
 }
 
+/// Where the app keeps whether it starts with Tor: one choice for every network.
+const TOR: &str = "tor";
+
+/// Whether the app starts with Tor. A choice it cannot read keeps Tor on: better no
+/// connection than one without Tor.
+pub fn saved_tor(base: &Path) -> bool {
+    match std::fs::read_to_string(base.join(TOR)) {
+        Ok(saved) => saved.trim() != "0",
+        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
+    }
+}
+
+pub fn save_tor(base: &Path, on: bool) -> std::io::Result<()> {
+    std::fs::create_dir_all(base)?;
+    std::fs::write(base.join(TOR), if on { "1\n" } else { "0\n" })
+}
+
 /// Where the app keeps the RPC password set in its interface.
 const PASSWORD: &str = "clave";
 

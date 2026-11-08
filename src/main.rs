@@ -22,6 +22,7 @@ mod prefetch;
 mod rpc;
 mod scanner;
 mod state;
+mod tor;
 mod ui;
 mod vault;
 mod wallet_names;
@@ -91,8 +92,14 @@ struct Args {
     #[arg(long)]
     data_dir: Option<PathBuf>,
     /// SOCKS5 proxy to route the P2P sync through (Tor default: 127.0.0.1:9050).
-    #[arg(long)]
+    #[arg(long, conflicts_with = "tor")]
     socks5: Option<SocketAddr>,
+    /// Connect to the Bitcoin network only through Tor, which Nido runs itself (Arti): no
+    /// peer and no DNS server sees this computer's IP, and without Tor there is no
+    /// connection. Its state is kept in <app folder or data dir>/tor. The app turns it on
+    /// from its interface (settor) and keeps the choice for every network.
+    #[arg(long)]
+    tor: bool,
     /// Keep the compact block filters and their headers on disk (in <data-dir>/filtros),
     /// from --filter-store-from up to the tip, so a wallet that joins later scans them
     /// there and only downloads its blocks. Needs --data-dir; mainnet takes about 13 GB
@@ -160,6 +167,8 @@ fn with_app_defaults(mut args: Args, env: impl Fn(&str) -> Option<String>) -> Ar
         args.rpc_password = base.as_deref().and_then(desktop::saved_password);
         args.password_dir = base.clone();
     }
+    // A proxy given on the command line wins over the app's saved choice.
+    args.tor |= args.socks5.is_none() && base.as_deref().is_some_and(desktop::saved_tor);
     args.base = base;
     args
 }
@@ -218,6 +227,18 @@ async fn main() {
         println!("NIDO_URL {url}");
     }
 
+    // Tor mode: Nido's own Tor and its proxy, up before any node is built, so every one of
+    // them connects through it from the first peer on.
+    let tor = match args.tor {
+        true => {
+            let home = args.base.clone().or_else(|| args.data_dir.clone());
+            let dir = home.unwrap_or_else(std::env::temp_dir).join("tor");
+            let tor = tor::Tor::start(&dir).await.unwrap_or_else(|e| panic!("cannot serve Tor's proxy: {e}"));
+            tracing::info!(target: crate::logs::SAFE, "modo Tor: Nido solo se conecta a la red a través de Tor");
+            Some(Arc::new(tor))
+        }
+        false => None,
+    };
     let mut state = AppState::new(
         args.network(),
         &args.rpc_user,
@@ -225,8 +246,9 @@ async fn main() {
         configured,
         birthday,
         args.data_dir.clone(),
-        args.socks5,
+        tor.as_ref().map(|t| t.proxy).or(args.socks5),
     );
+    state.tor = tor;
     state.ui_token = args.ui_token.clone();
     state.password_dir = args.password_dir.clone();
     let supervised = std::env::var_os("NIDO_SUPERVISED").is_some();
@@ -406,6 +428,30 @@ mod tests {
         assert_eq!((given.password(), given.password_dir.clone()), ("dada", None));
         let plain = with_app_defaults(Args::try_parse_from(["nido"]).unwrap(), env);
         assert_eq!((plain.password(), plain.password_dir.clone()), ("nido", None));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn tor_mode_comes_from_the_flag_or_the_apps_saved_choice() {
+        let root = std::env::temp_dir().join(format!("nido-main-tor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let env = |k: &str| match k {
+            "HOME" | "LOCALAPPDATA" | "XDG_DATA_HOME" => Some(root.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let base = desktop::base_dir(env).unwrap();
+        let tor = |argv: &[&str]| with_app_defaults(Args::try_parse_from(argv).unwrap(), env).tor;
+        assert!(!tor(&["nido", "--app"]), "off until chosen");
+        desktop::save_tor(&base, true).unwrap();
+        assert!(tor(&["nido", "--app"]), "the app starts with Tor once chosen");
+        assert!(!tor(&["nido"]), "the app's choice is the app's");
+        assert!(tor(&["nido", "--tor"]), "by hand, with the flag");
+        desktop::save_tor(&base, false).unwrap();
+        assert!(!tor(&["nido", "--app"]));
+        // A choice it cannot read keeps Tor on: better no connection than one without Tor.
+        std::fs::write(base.join("tor"), [0xff, 0xfe]).unwrap();
+        assert!(tor(&["nido", "--app"]));
+        assert!(Args::try_parse_from(["nido", "--tor", "--socks5", "127.0.0.1:9050"]).is_err(), "one proxy or the other");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

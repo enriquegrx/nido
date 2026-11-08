@@ -16,7 +16,7 @@ use anyhow::{anyhow, Result};
 use bdk_wallet::bitcoin::block::Header;
 use bdk_wallet::bitcoin::{BlockHash, Network};
 use bip157::chain::{BlockHeaderChanges, ChainState, IndexedHeader};
-use bip157::{Builder, Client, Event, HashCheckpoint, Socks5Proxy, TrustedPeer};
+use bip157::{Builder, Client, Event, HashCheckpoint, TrustedPeer};
 
 use crate::header_store::{self, HeaderStore};
 use crate::peer_book::{self, PeerBook};
@@ -288,9 +288,7 @@ async fn follow(
         for ip in &offer.peers {
             builder = builder.add_peer(TrustedPeer::from_ip(*ip));
         }
-        if let Some(proxy) = socks5 {
-            builder = builder.socks5_proxy(Socks5Proxy::new(proxy));
-        }
+        builder = crate::tor::through(builder, socks5);
         let (node, client) = builder.build();
         let Client { requester, mut info_rx, mut warn_rx, mut event_rx } = client;
         let running = tokio::spawn(node.run());
