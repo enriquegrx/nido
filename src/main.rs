@@ -23,6 +23,7 @@ mod rpc;
 mod scanner;
 mod state;
 mod tor;
+mod tor_p2p;
 mod ui;
 mod vault;
 mod wallet_names;
@@ -94,9 +95,11 @@ struct Args {
     /// SOCKS5 proxy to route the P2P sync through (Tor default: 127.0.0.1:9050).
     #[arg(long, conflicts_with = "tor")]
     socks5: Option<SocketAddr>,
-    /// Connect to the Bitcoin network only through Tor, which Nido runs itself (Arti): no
-    /// peer and no DNS server sees this computer's IP, and without Tor there is no
-    /// connection. Its state is kept in <app folder or data dir>/tor (with neither, in the temp dir). The app turns it on
+    /// Ask for the wallets' blocks and send transactions only through Tor, which Nido runs
+    /// itself (Arti), each over a circuit of its own: no peer can tie them to this
+    /// computer's IP, and without Tor they do not go at all. Headers and filters, the same
+    /// for every light client, still come over the normal network. Tor's state is kept in
+    /// <app folder or data dir>/tor (with neither, in the temp dir). The app turns it on
     /// from its interface (settor) and keeps the choice for every network.
     #[arg(long)]
     tor: bool,
@@ -227,14 +230,14 @@ async fn main() {
         println!("NIDO_URL {url}");
     }
 
-    // Tor mode: Nido's own Tor and its proxy, up before any node is built, so every one of
-    // them connects through it from the first peer on.
+    // Tor mode: Nido's own Tor and its proxy, up before any wallet scans, so the blocks a
+    // wallet asks for and the transactions it sends go through it from the first one on.
     let tor = match args.tor {
         true => {
             let home = args.base.clone().or_else(|| args.data_dir.clone());
             let dir = home.unwrap_or_else(std::env::temp_dir).join("tor");
             let tor = tor::Tor::start(&dir).await.unwrap_or_else(|e| panic!("cannot serve Tor's proxy: {e}"));
-            tracing::info!(target: crate::logs::SAFE, "modo Tor: Nido solo se conecta a la red a través de Tor");
+            tracing::info!(target: crate::logs::SAFE, "modo Tor: los bloques de las wallets y las transacciones salen solo por Tor");
             Some(Arc::new(tor))
         }
         false => None,
@@ -246,8 +249,14 @@ async fn main() {
         configured,
         birthday,
         args.data_dir.clone(),
-        tor.as_ref().map(|t| t.proxy).or(args.socks5),
+        args.socks5,
     );
+    // Headers and filters, the same for every light client, come in the clear; the blocks
+    // that matched and the transactions sent, which tell what the wallet holds, only by Tor.
+    let tor_p2p = tor.as_ref().map(|t| Arc::new(tor_p2p::TorP2p::new(t.proxy, state.network_kind, state.peer_book.clone())));
+    if let Some(tor_p2p) = &tor_p2p {
+        state.scanner.set_tor(tor_p2p.clone());
+    }
     state.tor = tor;
     state.ui_token = args.ui_token.clone();
     state.password_dir = args.password_dir.clone();
@@ -287,6 +296,7 @@ async fn main() {
             state.network_kind,
             state.peer_book.clone(),
             state.socks5,
+            tor_p2p.clone(),
             state.headers.clone(),
         );
         let control = filter_store::Control::new(&data_dir, config);

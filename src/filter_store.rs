@@ -560,7 +560,7 @@ mod tests {
     fn control(data_dir: &Path) -> Arc<Control> {
         let book = Arc::new(crate::peer_book::PeerBook::open(None, vec![]));
         // Without a header chain the follower cannot start a node: it only retries.
-        let config = NodeConfig::new(Network::Regtest, book, None, None);
+        let config = NodeConfig::new(Network::Regtest, book, None, None, None);
         Control::new(data_dir, config)
     }
 

@@ -30,7 +30,8 @@ use crate::engine::{Engine, Gap, ScanLink};
 use crate::filter_store::SharedStore;
 use crate::headers::HeaderChain;
 use crate::peer_book::{self, PeerBook};
-use crate::prefetch::Prefetch;
+use crate::prefetch::{self, Prefetch};
+use crate::tor_p2p::TorP2p;
 use crate::wallet_scan::WalletScan;
 
 /// How long the first wallet waits for others before the node starts. Cormorant imports
@@ -81,7 +82,7 @@ impl Scanner {
         let (tx, rx) = mpsc::unbounded_channel();
         let link = Arc::new(ScanLink::default());
         let task = Task {
-            config: NodeConfig::new(network, peer_book, socks5, None),
+            config: NodeConfig::new(network, peer_book, socks5, None, None),
             link: link.clone(),
             tx: tx.clone(),
             rx,
@@ -95,6 +96,15 @@ impl Scanner {
             filling: None,
         };
         Scanner { tx, link, task: std::sync::Mutex::new(Some(task)) }
+    }
+
+    /// Tor mode: matched blocks and sent transactions go through Tor. Set before the
+    /// first wallet starts the scan.
+    pub fn set_tor(&self, tor: Arc<TorP2p>) {
+        self.link.set_tor(tor.clone());
+        if let Some(task) = self.task.lock().unwrap().as_mut() {
+            task.config.tor = Some(tor);
+        }
     }
 
     pub fn link(&self) -> Arc<ScanLink> {
@@ -130,6 +140,8 @@ pub struct NodeConfig {
     network: Network,
     peer_book: Arc<PeerBook>,
     socks5: Option<SocketAddr>,
+    /// Tor mode: matched blocks come through Tor, never from the node's own peers.
+    tor: Option<Arc<TorP2p>>,
     pub headers: Option<HeaderChain>,
     /// Filters kept on disk, read instead of downloaded when they cover a gap.
     store: Option<SharedStore>,
@@ -138,6 +150,7 @@ pub struct NodeConfig {
 /// A node just started: its requester and the channels it talks through.
 pub struct Started {
     pub requester: Requester,
+    pub source: BlockSource,
     pub events: mpsc::UnboundedReceiver<Event>,
     pub info: mpsc::Receiver<Info>,
 }
@@ -147,9 +160,10 @@ impl NodeConfig {
         network: Network,
         peer_book: Arc<PeerBook>,
         socks5: Option<SocketAddr>,
+        tor: Option<Arc<TorP2p>>,
         headers: Option<HeaderChain>,
     ) -> NodeConfig {
-        NodeConfig { network, peer_book, socks5, headers, store: None }
+        NodeConfig { network, peer_book, socks5, tor, headers, store: None }
     }
 
     pub fn network(&self) -> Network {
@@ -210,7 +224,8 @@ impl NodeConfig {
         });
         let bip157::Client { requester, info_rx, warn_rx: _, event_rx } = client;
         tokio::spawn(peer_book::watch(self.peer_book.clone(), requester.clone(), offer));
-        Started { requester, events: event_rx, info: info_rx }
+        let source = BlockSource { requester: requester.clone(), tor: self.tor.clone() };
+        Started { requester, source, events: event_rx, info: info_rx }
     }
 }
 
@@ -236,6 +251,7 @@ struct Slot {
 /// The running node and the scan in progress.
 struct Node {
     requester: Requester,
+    source: BlockSource,
     /// Height the node scans from.
     from: u32,
     /// Height of the next filter the node will deliver, once it delivered one.
@@ -395,11 +411,13 @@ impl Task {
         self.link.set_requester(Some(started.requester.clone()));
         self.events = Some(started.events);
         self.info = Some(started.info);
+        let blocks = started.source.prefetch();
         self.node = Some(Node {
             requester: started.requester,
+            source: started.source,
             from: start.height,
             next_filter: None,
-            blocks: Prefetch::new(),
+            blocks,
             matched: VecDeque::new(),
             chain_events: Vec::new(),
             union: HashSet::new(),
@@ -484,8 +502,8 @@ impl Task {
         if ids.is_empty() {
             return;
         }
-        let requester = &node.requester;
-        node.blocks.push(filter.block_hash(), |hash| requester.request_block(hash).ok());
+        let source = &node.source;
+        node.blocks.push(filter.block_hash(), |hash| source.request(hash));
         node.matched.push_back(ids);
     }
 
@@ -494,13 +512,13 @@ impl Task {
     async fn synced(&mut self, update: SyncUpdate) {
         let Some(node) = &mut self.node else { return };
         loop {
-            let requester = &node.requester;
-            let Some((hash, pending)) = node.blocks.pop(|hash| requester.request_block(hash).ok())
+            let source = &node.source;
+            let Some((hash, pending)) = node.blocks.pop(|hash| source.request(hash))
             else {
                 break;
             };
             let ids = node.matched.pop_front().unwrap_or_default();
-            let block = match fetch(requester, hash, pending).await {
+            let block = match fetch(source, hash, pending).await {
                 Fetched::Block(block) => block,
                 Fetched::Reorganized => continue,
                 // Going on without it would lose the wallets' transactions in it: start the
@@ -599,7 +617,7 @@ impl Task {
         };
         let replay = slot.replay.clone().unwrap_or_default();
         for hash in &replay[slot.replayed.min(replay.len())..] {
-            match fetch(&node.requester, *hash, None).await {
+            match fetch(&node.source, *hash, None).await {
                 Fetched::Block(block) => {
                     slot.scan.apply_block(&block);
                     slot.replayed += 1;
@@ -666,12 +684,13 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSe
     }
     let started = config.start(engine.scan_from(), engine.is_recovering(), false).await;
     let requester = started.requester;
+    let source = started.source;
     let mut events = started.events;
     config.drain_info(started.info);
     engine.gap_progress(gap.from);
     tracing::info!("rellenando las alturas {} a {}", gap.from, gap.until);
     let mut scan = engine.scan().await;
-    let mut blocks: Prefetch<BlockReceiver> = Prefetch::new();
+    let mut blocks = source.prefetch();
     let mut first = true;
     let mut stall_at = Instant::now() + STALL_AFTER;
     let reached_end = loop {
@@ -696,7 +715,7 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSe
                 }
                 engine.gap_progress(height);
                 if scan.matches(&filter) {
-                    blocks.push(filter.block_hash(), |hash| requester.request_block(hash).ok());
+                    blocks.push(filter.block_hash(), |hash| source.request(hash));
                 }
             }
             // The gap ends at the tip.
@@ -711,8 +730,8 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSe
     let mut update = None;
     if reached_end {
         let mut complete = true;
-        while let Some((hash, pending)) = blocks.pop(|hash| requester.request_block(hash).ok()) {
-            match fetch(&requester, hash, pending).await {
+        while let Some((hash, pending)) = blocks.pop(|hash| source.request(hash)) {
+            match fetch(&source, hash, pending).await {
                 Fetched::Block(block) => {
                     engine.count_block(scan.apply_block(&block));
                     engine.gap_progress(gap.from);
@@ -741,13 +760,14 @@ async fn fill_gap_from_store(config: &NodeConfig, engine: &Arc<Engine>, gap: Gap
     let (Some(store), Some(headers)) = (&config.store, &config.headers) else { return None };
     let started = config.start(engine.scan_from(), true, true).await;
     let requester = started.requester;
+    let source = started.source;
     config.drain_info(started.info);
     let mut events = started.events;
     tokio::spawn(async move { while events.recv().await.is_some() {} });
     engine.gap_progress(gap.from);
     tracing::info!("relleno desde el almacén de filtros: alturas {} a {}", gap.from, gap.until);
     let mut scan = engine.scan().await;
-    let mut blocks: Prefetch<BlockReceiver> = Prefetch::new();
+    let mut blocks = source.prefetch();
     let mut complete = true;
     for height in first_filter(gap.from)..gap.until {
         let read = store.lock().unwrap().as_ref().map(|s| s.read(height));
@@ -777,15 +797,15 @@ async fn fill_gap_from_store(config: &NodeConfig, engine: &Arc<Engine>, gap: Gap
         let filter = BlockFilter::new(&content);
         // A filter that cannot be decoded is checked by its block instead.
         if filter.match_any(&hash, scan.scripts().iter().map(|s| s.as_bytes())).unwrap_or(true) {
-            blocks.push(hash, |hash| requester.request_block(hash).ok());
+            blocks.push(hash, |hash| source.request(hash));
         }
         if height % 1_000 == 0 {
             engine.gap_progress(height);
         }
     }
     while complete {
-        let Some((hash, pending)) = blocks.pop(|hash| requester.request_block(hash).ok()) else { break };
-        match fetch(&requester, hash, pending).await {
+        let Some((hash, pending)) = blocks.pop(|hash| source.request(hash)) else { break };
+        match fetch(&source, hash, pending).await {
             Fetched::Block(block) => {
                 engine.count_block(scan.apply_block(&block));
                 engine.gap_progress(gap.from);
@@ -821,14 +841,15 @@ enum Fetched {
 /// request was dropped (e.g. its peer disconnected) or the block did not come in
 /// `BLOCK_TIMEOUT`. A node that stops serving blocks fails the fetch instead of holding
 /// the scan forever.
-async fn fetch(requester: &Requester, hash: BlockHash, pending: Option<BlockReceiver>) -> Fetched {
-    fetch_within(requester, hash, pending, BLOCK_TIMEOUT).await
+async fn fetch(source: &BlockSource, hash: BlockHash, pending: Option<BlockReceiver>) -> Fetched {
+    fetch_within(source, hash, pending, BLOCK_TIMEOUT).await
 }
 
-async fn fetch_within(requester: &Requester, hash: BlockHash, pending: Option<BlockReceiver>, wait: Duration) -> Fetched {
+async fn fetch_within(source: &BlockSource, hash: BlockHash, pending: Option<BlockReceiver>, wait: Duration) -> Fetched {
+    let requester = &source.requester;
     let first = match pending {
         Some(receiver) => tokio::time::timeout(wait, async { receiver.await.unwrap_or(Err(FetchBlockError::RecvError)) }).await,
-        None => tokio::time::timeout(wait, requester.get_block(hash)).await,
+        None => tokio::time::timeout(wait, source.get(hash)).await,
     };
     match first {
         Ok(Ok(block)) => return Fetched::Block(block),
@@ -836,7 +857,7 @@ async fn fetch_within(requester: &Requester, hash: BlockHash, pending: Option<Bl
         _ if !requester.is_running() => return Fetched::Stopped,
         _ => {}
     }
-    match tokio::time::timeout(wait, requester.get_block(hash)).await {
+    match tokio::time::timeout(wait, source.get(hash)).await {
         Ok(Ok(block)) => Fetched::Block(block),
         Ok(Err(FetchBlockError::UnknownHash)) => Fetched::Reorganized,
         _ if !requester.is_running() => Fetched::Stopped,
@@ -849,6 +870,50 @@ async fn fetch_within(requester: &Requester, hash: BlockHash, pending: Option<Bl
             Fetched::Failed
         }
     }
+}
+
+/// Where a node's matched blocks come from: the node's own peers or, in Tor mode, Tor.
+#[derive(Clone)]
+pub struct BlockSource {
+    requester: Requester,
+    tor: Option<Arc<TorP2p>>,
+}
+
+impl BlockSource {
+    /// Ask for `hash` now, to await it later; none if the request could not be sent.
+    fn request(&self, hash: BlockHash) -> Option<BlockReceiver> {
+        let Some(tor) = self.tor.clone() else { return self.requester.request_block(hash).ok() };
+        let (tx, rx) = oneshot::channel();
+        let requester = self.requester.clone();
+        tokio::spawn(async move {
+            let _ = tx.send(through_tor(&requester, &tor, hash).await);
+        });
+        Some(rx)
+    }
+
+    /// An empty list of matched blocks, requesting as many ahead as this source needs.
+    fn prefetch(&self) -> Prefetch<BlockReceiver> {
+        Prefetch::with_window(if self.tor.is_some() { prefetch::TOR_WINDOW } else { prefetch::WINDOW })
+    }
+
+    async fn get(&self, hash: BlockHash) -> Result<IndexedBlock, FetchBlockError> {
+        match &self.tor {
+            Some(tor) => through_tor(&self.requester, tor, hash).await,
+            None => self.requester.get_block(hash).await,
+        }
+    }
+}
+
+/// A block through Tor, once the node's chain holds it: its height comes from there, and a
+/// hash the chain does not hold was reorganized away, as when the node's peers serve it.
+async fn through_tor(requester: &Requester, tor: &TorP2p, hash: BlockHash) -> Result<IndexedBlock, FetchBlockError> {
+    let height = requester
+        .height_of_hash(hash)
+        .await
+        .map_err(|_| FetchBlockError::SendError)?
+        .ok_or(FetchBlockError::UnknownHash)?;
+    let block = tor.block(hash).await.ok_or(FetchBlockError::RecvError)?;
+    Ok(IndexedBlock { height, block })
 }
 
 /// Send `command` to the scanner after `RETRY_AFTER`.
@@ -956,7 +1021,8 @@ mod tests {
         let hash = BlockHash::hash(b"never");
         let pending = requester.request_block(hash).ok();
         let wait = Duration::from_millis(50);
-        let fetched = tokio::time::timeout(Duration::from_secs(5), fetch_within(&requester, hash, pending, wait)).await;
+        let source = BlockSource { requester, tor: None };
+        let fetched = tokio::time::timeout(Duration::from_secs(5), fetch_within(&source, hash, pending, wait)).await;
         assert!(matches!(fetched, Ok(Fetched::Failed)));
     }
 }

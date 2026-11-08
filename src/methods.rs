@@ -1931,7 +1931,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nido-setstore-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut s = state();
-        let config = crate::scanner::NodeConfig::new(Network::Regtest, s.peer_book.clone(), None, None);
+        let config = crate::scanner::NodeConfig::new(Network::Regtest, s.peer_book.clone(), None, None, None);
         s.filter_store = Some(crate::filter_store::Control::new(&dir, config));
         let off = dispatch(&s, None, "getfilterstoreinfo", &json!([])).await.unwrap();
         assert_eq!(off, json!({"enabled": false, "available": true}));

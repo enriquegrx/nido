@@ -13,6 +13,10 @@ use bip157::BlockHash;
 /// Blocks requested ahead of the one being applied.
 pub const WINDOW: usize = 16;
 
+/// Blocks requested ahead in Tor mode, where each block takes its own circuit and arrives in
+/// tens of seconds: only many downloads at once keep the scan near the clearnet pace.
+pub const TOR_WINDOW: usize = 64;
+
 /// Matching blocks in the order they are applied, the first `window` of them requested.
 #[derive(Debug)]
 pub struct Prefetch<R> {
@@ -32,7 +36,8 @@ impl<R> Prefetch<R> {
         Self::with_window(WINDOW)
     }
 
-    fn with_window(window: usize) -> Self {
+    /// An empty list that requests `window` blocks ahead.
+    pub fn with_window(window: usize) -> Self {
         Self {
             window,
             blocks: VecDeque::new(),

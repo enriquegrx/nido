@@ -1,10 +1,10 @@
-//! Tor inside Nido. In Tor mode every connection to the Bitcoin network goes through Arti, the
-//! Tor written in Rust, which Nido runs itself: there is nothing to install apart. Kyoto only
-//! speaks SOCKS5, so Nido serves a SOCKS5 proxy on loopback that hands each request to Arti:
-//! CONNECT to an IP, a name or a .onion, and Tor's RESOLVE (0xF0) for the DNS seeds, so no name
-//! is ever looked up outside Tor. Each SOCKS connection gets a circuit of its own, as Core does
-//! with -proxyrandomize: two peers cannot be linked by their exit. Without Tor ready there is
-//! no connection at all, never a way around it.
+//! Tor inside Nido. In Tor mode the blocks the wallets ask for and the transactions they send
+//! go through Arti, the Tor written in Rust, which Nido runs itself: there is nothing to install
+//! apart (see `tor_p2p`). Nido serves a SOCKS5 proxy on loopback that hands each request to
+//! Arti: CONNECT to an IP, a name or a .onion, and Tor's RESOLVE (0xF0) for the DNS seeds, so
+//! no name is ever looked up outside Tor; kyoto uses it too behind `--socks5`. Each SOCKS
+//! connection gets a circuit of its own, as Core does with -proxyrandomize: two peers cannot be
+//! linked by their exit. Without Tor ready there is no connection at all, never a way around it.
 
 use std::future::Future;
 use std::io;
@@ -308,25 +308,48 @@ pub fn through(builder: bip157::Builder, proxy: Option<SocketAddr>, network: Net
 
 /// The onion peers Core ships for `network` (from its contrib/seeds), as key and port.
 pub fn fixed_onions(network: Network) -> Vec<([u8; 32], u16)> {
+    onion_lines(network).filter_map(decode_onion).collect()
+}
+
+/// The same peers as names, the way a SOCKS CONNECT reaches them.
+pub fn onion_names(network: Network) -> Vec<Target> {
+    onion_lines(network)
+        .filter(|l| decode_onion(l).is_some())
+        .filter_map(|l| {
+            let (host, port) = l.trim().rsplit_once(':')?;
+            Some(Target::Name(host.to_string(), port.parse().ok()?))
+        })
+        .collect()
+}
+
+fn onion_lines(network: Network) -> impl Iterator<Item = &'static str> {
     let list = match network {
         Network::Bitcoin => include_str!("onion_seeds/mainnet.txt"),
         Network::Testnet4 => include_str!("onion_seeds/testnet4.txt"),
         Network::Signet => include_str!("onion_seeds/signet.txt"),
         _ => "",
     };
-    list.lines().filter(|l| !l.starts_with('#')).filter_map(decode_onion).collect()
+    list.lines().filter(|l| !l.starts_with('#'))
 }
 
-/// `n` of them at random, none twice.
 fn pick_onions(network: Network, n: usize) -> Vec<([u8; 32], u16)> {
-    let mut all = fixed_onions(network);
+    pick(fixed_onions(network), n)
+}
+
+/// `n` of `all` at random, none twice.
+pub fn pick<T>(mut all: Vec<T>, n: usize) -> Vec<T> {
     let mut picked = Vec::with_capacity(n);
     while picked.len() < n && !all.is_empty() {
-        let mut r = [0u8; 8];
-        getrandom::fill(&mut r).expect("randomness");
-        picked.push(all.swap_remove(u64::from_le_bytes(r) as usize % all.len()));
+        picked.push(all.swap_remove(random_below(all.len() as u64) as usize));
     }
     picked
+}
+
+/// A random number below `n` (above 0).
+pub fn random_below(n: u64) -> u64 {
+    let mut r = [0u8; 8];
+    getrandom::fill(&mut r).expect("randomness");
+    u64::from_le_bytes(r) % n
 }
 
 /// `<56 base32 characters>.onion:<port>`, an onion v3 address: its 32-byte public key.
@@ -370,7 +393,7 @@ async fn watch(client: Arc<arti_client::TorClient<tor_rtcompat::PreferredRuntime
     });
     let done = match client.bootstrap().await {
         Ok(()) => {
-            tracing::info!(target: crate::logs::SAFE, "Tor listo: Nido se conecta a la red solo a través de Tor");
+            tracing::info!(target: crate::logs::SAFE, "Tor listo: los bloques de las wallets y las transacciones salen por Tor");
             Status::Ready
         }
         Err(e) => {

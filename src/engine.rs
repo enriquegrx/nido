@@ -20,6 +20,7 @@ use bdk_wallet::{ChangeSet, KeychainKind, Wallet};
 
 use tokio::sync::Mutex;
 
+use crate::tor_p2p::TorP2p;
 use crate::wallet_scan::WalletScan;
 
 /// Addresses per keychain whose scripts we watch for unconfirmed (mempool) payments.
@@ -65,9 +66,19 @@ pub struct ScanLink {
     /// When the scan last moved on (UNIX seconds): a node started, a new filter, a block
     /// applied. 0 before the first node.
     moved_at: AtomicU64,
+    /// Tor mode: transactions go out through Tor, never through the node's peers.
+    tor: std::sync::OnceLock<Arc<TorP2p>>,
 }
 
 impl ScanLink {
+    pub fn tor(&self) -> Option<&Arc<TorP2p>> {
+        self.tor.get()
+    }
+
+    pub fn set_tor(&self, tor: Arc<TorP2p>) {
+        let _ = self.tor.set(tor);
+    }
+
     pub fn requester(&self) -> Option<Requester> {
         self.requester.read().unwrap().clone()
     }
@@ -604,6 +615,10 @@ impl Engine {
 
     pub async fn broadcast(&self, tx: Transaction) -> Result<Txid> {
         let txid = tx.compute_txid();
+        if let Some(tor) = self.link.tor() {
+            tor.send(&tx).await.map_err(|e| anyhow!("no se pudo enviar por Tor: {e}"))?;
+            return Ok(txid);
+        }
         // The shared node may be starting (it waits for the wallets Cormorant imports
         // together) or restarting: give it a moment instead of failing the send.
         let mut requester = self.link.requester();

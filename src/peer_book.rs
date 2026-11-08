@@ -287,6 +287,20 @@ impl PeerBook {
         all.len()
     }
 
+    /// Up to `n` peers to ask for blocks through Tor: none a node is connected to or was
+    /// offered, so the peers that serve the filters never see the block requests too.
+    pub fn block_peers(&self, n: usize) -> Vec<IpAddr> {
+        let inner = self.lock();
+        let mut taken: Vec<IpAddr> = inner.connected.values().flatten().filter_map(|a| ip_of(a.clone())).collect();
+        taken.extend(inner.in_use.values().flatten());
+        inner
+            .sample(n + taken.len(), &self.configured, unix_now(), false)
+            .into_iter()
+            .filter(|ip| !taken.contains(ip))
+            .take(n)
+            .collect()
+    }
+
     /// Peers kept in the book (configured ones are not).
     pub fn known(&self) -> usize {
         self.lock().entries.len()
