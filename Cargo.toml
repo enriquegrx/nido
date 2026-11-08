@@ -11,6 +11,9 @@ app = []
 anyhow = "1.0.104"
 argon2 = "0.5.3"
 arti-client = { version = "0.48.0", default-features = false, features = ["tokio", "rustls", "compression", "onion-service-client", "static-sqlite"] }
+# Arti's compression: xz built in, never a system liblzma (on macOS, Homebrew's is found
+# and a signed app refuses to load it; elsewhere it may be missing).
+liblzma-sys = { version = "0.4.9", features = ["static"] }
 axum = "0.8.9"
 base64 = "0.23.1"
 # bdk_kyoto oficial, git main fijado: la 0.18 publicada fija bip157 0.7 y aplica los

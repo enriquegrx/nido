@@ -99,7 +99,7 @@ struct Args {
     /// itself (Arti), each over a circuit of its own: no peer can tie them to this
     /// computer's IP, and without Tor they do not go at all. Headers and filters, the same
     /// for every light client, still come over the normal network. Tor's state is kept in
-    /// <app folder or data dir>/tor (with neither, in the temp dir). The app turns it on
+    /// <app folder or data dir>/arti (with neither, in the temp dir). The app turns it on
     /// from its interface (settor) and keeps the choice for every network.
     #[arg(long)]
     tor: bool,
@@ -235,7 +235,7 @@ async fn main() {
     let tor = match args.tor {
         true => {
             let home = args.base.clone().or_else(|| args.data_dir.clone());
-            let dir = home.unwrap_or_else(std::env::temp_dir).join("tor");
+            let dir = desktop::tor_dir(&home.unwrap_or_else(std::env::temp_dir));
             let tor = tor::Tor::start(&dir).await.unwrap_or_else(|e| panic!("cannot serve Tor's proxy: {e}"));
             tracing::info!(target: crate::logs::SAFE, "modo Tor: los bloques de las wallets y las transacciones salen solo por Tor");
             Some(Arc::new(tor))

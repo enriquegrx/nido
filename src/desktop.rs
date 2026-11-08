@@ -85,6 +85,12 @@ pub fn saved_tor(base: &Path) -> bool {
     }
 }
 
+/// The folder of Nido's own Tor (Arti's state and cache) under `home`.
+/// Not "tor": that is the file of the choice to use it, in the same folder.
+pub fn tor_dir(home: &Path) -> PathBuf {
+    home.join("arti")
+}
+
 pub fn save_tor(base: &Path, on: bool) -> std::io::Result<()> {
     std::fs::create_dir_all(base)?;
     std::fs::write(base.join(TOR), if on { "1\n" } else { "0\n" })
@@ -209,6 +215,18 @@ mod tests {
         assert_eq!(saved_network(&base).as_deref(), Some("signet"));
         std::fs::write(base.join("red"), "regtest\n").unwrap();
         assert_eq!(saved_network(&base), None, "only the app's networks are taken");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn tors_folder_and_the_choice_to_use_it_live_side_by_side() {
+        let base = std::env::temp_dir().join(format!("nido-tor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        save_tor(&base, true).unwrap();
+        std::fs::create_dir_all(tor_dir(&base)).expect("Tor's folder, with the choice saved");
+        assert!(saved_tor(&base));
+        save_tor(&base, false).unwrap();
+        assert!(!saved_tor(&base), "the choice can still change");
         std::fs::remove_dir_all(&base).unwrap();
     }
 
