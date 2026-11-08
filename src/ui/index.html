@@ -88,6 +88,8 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 .clock { position: absolute; left: 50%; transform: translateX(-50%); color: var(--fg-bright); }
 .tray { margin-left: auto; display: flex; gap: 14px; color: var(--fg-dim); }
 .tray span b { color: var(--fg); font-weight: 400; }
+/* Tor on: the mark stands out from the network and the rest of the bar. */
+#tray-tor { color: var(--magenta); }
 .dot { color: var(--green); }
 .dot.warn { color: var(--yellow); }
 .dot.bad { color: var(--red); }
@@ -281,6 +283,7 @@ ol li { margin: 0 0 6px; }
       <span>h · l · ← · →</span><span>elegir cuenta de la wallet</span>
       <span>e</span><span>cambiar el nombre de la wallet</span>
       <span>c</span><span>copiar su primera dirección</span>
+      <span>o</span><span>ocultar o mostrar la primera dirección</span>
       <span>x</span><span>borrar la wallet de Nido</span>
       <span>t</span><span>cambiar de tema</span>
       <span id="zoom-keys" hidden>ctrl + · − · 0</span><span id="zoom-help" hidden>más grande, más pequeño, normal</span>
@@ -445,9 +448,17 @@ const view = {
   ws: Number(store.get("nido.ws")) || 1,
   focus: { 1: "detail", 2: "chain", 3: "connect" },
   selected: store.get("nido.wallet"),
+  hideAddress: store.get("nido.hideAddress") === "1",
   wallets: [], chain: null, peers: null, filters: null, uptime: 0,
   editing: false,
 };
+
+// Hide the first address on screen, for every wallet; copying it still copies it.
+function toggleAddress() {
+  view.hideAddress = !view.hideAddress;
+  store.set("nido.hideAddress", view.hideAddress ? "1" : "0");
+  renderDetail();
+}
 
 function setWorkspace(n) {
   view.ws = n;
@@ -563,13 +574,16 @@ function renderDetail() {
   const info = el("div", "kv");
   const addr = el("span");
   if (w.first_address) {
-    addr.append(el("code", "", w.first_address), " ");
+    const shown = view.hideAddress ? `${w.first_address.slice(0, 4)}••••••••` : w.first_address;
+    addr.append(el("code", "", shown), " ");
     const c = el("button", "key", "c copiar");
     c.onclick = () => copy(w.first_address);
-    addr.append(c);
+    const o = el("button", "key", view.hideAddress ? "o mostrar" : "o ocultar");
+    o.onclick = toggleAddress;
+    addr.append(c, " ", o);
   } else addr.textContent = "—";
   info.append(el("span", "", "tipo"), el("span", "", w.type), el("span", "", "1ª dirección"), addr,
-    el("span", "", "id"), el("span", "label", w.wallet));
+    el("span", "", "huella"), el("span", "", w.fingerprint || "—"));
 
   const parts = [nameRow, big, sats, el("div", "hr"), scan, el("div", "hr"), el("div", "section", "## wallet"), info];
   const group = groupOf(w);
@@ -1246,6 +1260,7 @@ document.addEventListener("keydown", (e) => {
     case "l": case "ArrowRight": if (view.ws === 1) moveAccount(1); break;
     case "e": if (view.ws === 1 && w) { e.preventDefault(); startEdit(w); } break;
     case "c": if (view.ws === 1 && w?.first_address) copy(w.first_address); break;
+    case "o": if (view.ws === 1) toggleAddress(); break;
     case "x": if (view.ws === 1 && w) removeWallet(w); break;
     case "t": {
       const cur = THEMES.indexOf(document.documentElement.dataset.theme);

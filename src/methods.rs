@@ -212,6 +212,14 @@ fn birthday(entries: &[Value]) -> Option<Birthday> {
     }
 }
 
+/// The master fingerprint in a descriptor's key origin (`[73c5da0a/84h/0h/0h]xpub…`), the
+/// one wallets show for a seed; none without an origin, as a bare xpub does not carry it.
+fn fingerprint_of(desc: &str) -> Option<String> {
+    let origin = desc.split_once('[')?.1.split_once(']')?.0;
+    let fingerprint = origin.split('/').next()?;
+    (fingerprint.len() == 8 && fingerprint.chars().all(|c| c.is_ascii_hexdigit())).then(|| fingerprint.to_ascii_lowercase())
+}
+
 /// The seed and account of a single-key descriptor's account xpub (depth 3, m/purpose'/coin'/N'):
 /// its parent fingerprint is the same for every account of one seed and script type.
 fn account_of(desc: &str) -> Option<(bdk_wallet::bitcoin::bip32::Fingerprint, u32)> {
@@ -568,6 +576,7 @@ pub async fn dispatch(
                 v["blocks_fetched"] = json!(fetched);
                 v["blocks_with_txs"] = json!(with_txs);
                 v["wallet"] = json!(id);
+                v["fingerprint"] = json!(fingerprint_of(e.external()));
                 // The accounts of one seed share `seed`, so the page shows them as one wallet.
                 if let Some((seed, n)) = account_of(e.external()) {
                     v["seed"] = json!(seed.to_string());
@@ -1512,6 +1521,15 @@ mod tests {
         assert!(decoded_tx("zz").is_none());
     }
 
+    #[test]
+    fn the_fingerprint_is_the_one_in_the_key_origin() {
+        let key = DESC_A.trim_start_matches("wpkh(");
+        assert_eq!(fingerprint_of(&format!("wpkh([73C5DA0A/84h/1h/0h]{key}")).as_deref(), Some("73c5da0a"));
+        assert_eq!(fingerprint_of(&format!("wpkh([73c5da0a]{key}")).as_deref(), Some("73c5da0a"));
+        assert_eq!(fingerprint_of(DESC_A), None);
+        assert_eq!(fingerprint_of("wpkh([zz/84h]xpub)"), None, "not a fingerprint");
+    }
+
     #[tokio::test]
     async fn a_wallet_gets_a_name_shown_with_its_type_and_first_address() {
         let s = state();
@@ -1533,6 +1551,7 @@ mod tests {
         assert_eq!(status[0]["name"], Value::Null);
         assert_eq!(status[0]["type"], json!("Native Segwit (P2WPKH)"));
         assert_eq!(status[0]["first_address"], json!(first));
+        assert_eq!(status[0]["fingerprint"], Value::Null, "no key origin, no fingerprint");
         assert!(first.starts_with("bcrt1q"), "{first}");
         assert_eq!(status[0]["balance_sat"], json!(0));
         assert_eq!(status[0]["txs"], json!(0));
