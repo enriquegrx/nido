@@ -80,6 +80,24 @@ pub fn save_zoom(base: &Path, zoom: f64) -> std::io::Result<()> {
     std::fs::write(base.join(ZOOM), format!("{zoom}\n"))
 }
 
+/// Where the app keeps the language of its interface: one for every network, as each one
+/// has its own port and so its own browser storage.
+const LANGUAGE: &str = "idioma";
+
+/// The languages of the interface.
+pub const LANGUAGES: [&str; 2] = ["es", "en"];
+
+/// The language chosen in the app's interface, if one was.
+pub fn saved_language(base: &Path) -> Option<String> {
+    let saved = std::fs::read_to_string(base.join(LANGUAGE)).ok()?;
+    LANGUAGES.contains(&saved.trim()).then(|| saved.trim().to_string())
+}
+
+pub fn save_language(base: &Path, language: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(base)?;
+    std::fs::write(base.join(LANGUAGE), format!("{language}\n"))
+}
+
 /// Where the app keeps whether it starts with Tor: one choice for every network.
 const TOR: &str = "tor";
 

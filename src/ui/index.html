@@ -89,7 +89,14 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 .tray { margin-left: auto; display: flex; gap: 14px; color: var(--fg-dim); }
 .tray span b { color: var(--fg); font-weight: 400; }
 /* Tor on: the mark stands out from the network and the rest of the bar. */
-#tray-tor { color: var(--magenta); }
+#tray-tor { color: var(--magenta); font-weight: 700; }
+#tray-tor.clear { color: var(--fg-dim); font-weight: 400; }
+/* The bar's language, network and Tor: buttons that look like the rest of the bar. */
+.trayb { border: 0; padding: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; }
+.trayb:hover { color: var(--fg-bright); }
+.trayb:disabled { cursor: default; }
+.trayb:disabled:hover { color: inherit; }
+#tray-lang b { color: var(--fg-bright); font-weight: 700; }
 .dot { color: var(--green); }
 .dot.warn { color: var(--yellow); }
 .dot.bad { color: var(--red); }
@@ -235,10 +242,11 @@ ol li { margin: 0 0 6px; }
   </div>
   <div class="clock" id="clock"></div>
   <div class="tray">
-    <span class="opt" id="tray-net"></span>
+    <button class="opt trayb" id="tray-lang" title="idioma · language"></button>
+    <button class="opt trayb" id="tray-net" disabled></button>
     <span>▲ <b id="tray-tip">—</b></span>
     <span class="opt">⇅ <b id="tray-peers">—</b></span>
-    <span class="opt" id="tray-tor" hidden title="Bloques y transacciones solo por Tor">tor</span>
+    <button class="opt trayb" id="tray-tor" hidden>tor</button>
     <span><span class="dot" id="tray-dot">●</span> <b id="tray-status">…</b></span>
   </div>
 </nav>
@@ -321,6 +329,14 @@ ol li { margin: 0 0 6px; }
     </div>
   </section>
 </div>
+<div class="float" id="pick">
+  <section class="win focus"><div class="title" id="pick-title"></div>
+    <div>
+      <div class="choices" id="pick-options"></div>
+      <div class="choices"><button class="key" id="pick-no">cancelar</button></div>
+    </div>
+  </section>
+</div>
 <div class="toasts" id="toasts"></div>
 
 <script>
@@ -331,7 +347,9 @@ const POLL_MS = 3000;
 const SEGMENTS = 40;
 
 const $ = (id) => document.getElementById(id);
-const num = (n) => Number(n).toLocaleString("es-ES");
+let lang = "es";
+let LOCALE = "es-ES";
+const num = (n) => Number(n).toLocaleString(LOCALE);
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
   if (cls) e.className = cls;
@@ -342,15 +360,309 @@ const bytes = (n) => {
   const units = ["B", "KB", "MB", "GB", "TB"];
   let i = 0;
   while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
-  return `${n.toLocaleString("es-ES", { maximumFractionDigits: i ? 1 : 0 })} ${units[i]}`;
+  return `${n.toLocaleString(LOCALE, { maximumFractionDigits: i ? 1 : 0 })} ${units[i]}`;
 };
-const btc = (sat) => (sat / 1e8).toLocaleString("es-ES", { minimumFractionDigits: 8, maximumFractionDigits: 8 });
+const btc = (sat) => (sat / 1e8).toLocaleString(LOCALE, { minimumFractionDigits: 8, maximumFractionDigits: 8 });
 
 // Per-viewer conveniences only; the page works the same without storage.
 const store = {
   get(k) { try { return localStorage.getItem(k); } catch { return null; } },
   set(k, v) { try { localStorage.setItem(k, v); } catch { /* private window */ } },
 };
+
+// --- language ---
+// The page is written in Spanish; EN has the English of each text, {name} marking what the code
+// fills in. The static HTML is translated by its text (or, with markup inside, its innerHTML).
+const EN = {
+  // static HTML
+  "conectar": "connect",
+  "estado": "status",
+  "cadena": "chain",
+  "conectar sparrow": "connect sparrow",
+  "## pasos": "## steps",
+  "En Sparrow, abre <b>Preferencias → Servidor</b> y elige <b>Bitcoin Core</b>.": "In Sparrow, open <b>Preferences → Server</b> and choose <b>Bitcoin Core</b>.",
+  "Pon esta URL, la usuaria y la contraseña de abajo.": "Enter this URL and the user and password below.",
+  "Pulsa <b>Probar conexión</b> y abre o crea tu wallet: Nido empieza a buscar sus transacciones.": "Click <b>Test Connection</b> and open or create your wallet: Nido starts looking for its transactions.",
+  "usuaria": "user",
+  "contraseña": "password",
+  "copiar": "copy",
+  "cambiar": "change",
+  "mostrar u ocultar": "show or hide",
+  "mostrar u ocultar la contraseña": "show or hide the password",
+  "Tus claves nunca salen de Sparrow: Nido solo conoce tus direcciones públicas y descarga los filtros de bloques (BIP 157/158) de nodos de la red.": "Your keys never leave Sparrow: Nido only knows your public addresses and downloads block filters (BIP 157/158) from network nodes.",
+  "atajos": "shortcuts",
+  "cambiar de escritorio": "switch desktop",
+  "elegir wallet": "select a wallet",
+  "elegir cuenta de la wallet": "select an account of the wallet",
+  "cambiar el nombre de la wallet": "rename the wallet",
+  "copiar su primera dirección": "copy its first address",
+  "ocultar o mostrar la primera dirección": "hide or show the first address",
+  "borrar la wallet de Nido": "remove the wallet from Nido",
+  "escanear toda la historia de la wallet": "scan the wallet's whole history",
+  "cambiar de tema": "switch theme",
+  "más grande, más pequeño, normal": "bigger, smaller, normal",
+  "mostrar u ocultar esta ayuda": "show or hide this help",
+  "nido bloqueado": "nido locked",
+  "Las wallets de Nido están cifradas. Escribe su contraseña para abrirlas.": "Nido's wallets are encrypted. Type their password to open them.",
+  "contraseña de las wallets": "password of the wallets",
+  "abrir": "open",
+  "la he olvidado": "I forgot it",
+  "apagar nido": "shut down nido",
+  "protege tus wallets": "protect your wallets",
+  "Con una contraseña, quien use este ordenador con Nido cerrado no podrá ver tus wallets: Nido te la pedirá cada vez que lo abras. Si la olvidas, solo podrás borrar lo que Nido sabe de ellas y volver a escanearlas; tus claves y tus fondos siguen en Sparrow.": "With a password, whoever uses this computer while Nido is closed cannot see your wallets: Nido will ask for it every time you open it. If you forget it, you can only delete what Nido knows about them and scan them again; your keys and funds stay in Sparrow.",
+  "otra vez": "again",
+  "la contraseña otra vez": "the password again",
+  "cifrar": "encrypt",
+  "ahora no": "not now",
+  "confirmar": "confirm",
+  "cancelar": "cancel",
+  "Bloques y transacciones solo por Tor": "Blocks and transactions only through Tor",
+  "pulsa para pasar a clearnet": "click to switch to clearnet",
+  "Sin Tor: los nodos ven la IP de este ordenador · pulsa para usar Tor": "No Tor: nodes see this computer's IP · click to use Tor",
+  "cambiar de red": "switch network",
+  // the code's texts
+  "La sesión ha caducado: recarga la página para entrar otra vez.": "Your session has expired: reload the page to log in again.",
+  "Nido respondió {status}": "Nido answered {status}",
+  "{n} días": "{n} days",
+  "Copiado": "Copied",
+  "No se pudo copiar": "Could not copy",
+  "hace un momento": "a moment ago",
+  "hace {d}": "{d} ago",
+  "al día": "up to date",
+  "Al día": "Up to date",
+  "hasta el bloque {n}": "up to block {n}",
+  "sincronizada {ago}": "synced {ago}",
+  "Buscando transacciones · {pct} %": "Looking for transactions · {pct} %",
+  "bloque {h} de {tip}": "block {h} of {tip}",
+  "quedan ~{d}": "~{d} left",
+  "en cola": "queued",
+  "En cola": "Queued",
+  "revisará los bloques {from} a {to}": "will check blocks {from} to {to}",
+  "Revisando bloques anteriores · {pct} %": "Checking earlier blocks · {pct} %",
+  "sin nombre": "unnamed",
+  "{n} cuentas": "{n} accounts",
+  "Todavía no hay wallets": "No wallets yet",
+  "Conecta Sparrow (escritorio 3) y abre una wallet: aparecerá aquí.": "Connect Sparrow (desktop 3) and open a wallet: it will show up here.",
+  "e renombrar": "e rename",
+  "x borrar": "x remove",
+  "transacción": "transaction",
+  "transacciones": "transactions",
+  "## escaneo": "## scan",
+  "{n} bloques bajados desde que arrancó Nido · {m} con txs tuyas · {pct} % falsos positivos": "{n} blocks downloaded since Nido started · {m} with your txs · {pct} % false positives",
+  "c copiar": "c copy",
+  "o mostrar": "o show",
+  "o ocultar": "o hide",
+  "tipo": "type",
+  "1ª dirección": "1st address",
+  "huella": "fingerprint",
+  "r escanear todo": "r scan everything",
+  "¿No encuentras tus fondos? Nido puede escanear esta wallet desde {since}. ": "Can't find your funds? Nido can scan this wallet from {since}. ",
+  "cuenta {n} · {btc}": "account {n} · {btc}",
+  "total {btc} BTC · h/l cambiar": "total {btc} BTC · h/l switch",
+  "No llegan datos de la red desde hace {d}. Nido cambiará de nodo él solo si sigue así.": "No data from the network for {d}. Nido will switch nodes on its own if this goes on.",
+  "nombre para reconocerla": "a name to recognize it",
+  "Nombre guardado": "Name saved",
+  "sin conexión": "offline",
+  "No se puede hablar con Nido.": "Cannot reach Nido.",
+  "sin Tor": "no Tor",
+  "Tor no ha podido arrancar: sin él, Nido no pide los bloques de tus wallets ni envía transacciones.": "Tor could not start: without it, Nido does not request your wallets' blocks or send transactions.",
+  "arrancando Tor": "starting Tor",
+  "Tor está arrancando ({pct} %): los bloques de tus wallets y las transacciones saldrán solo por él.": "Tor is starting ({pct} %): your wallets' blocks and your transactions will go only through it.",
+  "cabeceras": "headers",
+  "Descargando las cabeceras de la cadena. Después Nido podrá buscar las transacciones de tus wallets.": "Downloading the chain's headers. Then Nido can look for your wallets' transactions.",
+  "esperando red": "waiting for network",
+  "La red tarda en responder; Nido lo sigue intentando con otros nodos.": "The network is slow to answer; Nido keeps trying with other nodes.",
+  "sincronizando": "syncing",
+  "Buscando las transacciones de {what}. Sparrow las mostrará al terminar; puedes cerrar esta página.": "Looking for the transactions of {what}. Sparrow will show them when it is done; you can close this page.",
+  "una wallet": "one wallet",
+  "{n} wallets": "{n} wallets",
+  "Todo al día hasta el bloque {n}.": "All up to date up to block {n}.",
+  "listo": "ready",
+  "Nido está listo. Conecta Sparrow para empezar.": "Nido is ready. Connect Sparrow to start.",
+  "saldo total": "total balance",
+  "bloque": "block",
+  "disco": "disk",
+  "? atajos · t tema · j/k elegir": "? shortcuts · t theme · j/k select",
+  "red": "network",
+  "último": "latest",
+  "conectados": "connected",
+  "con filtros": "with filters",
+  "conocidos": "known",
+  "peers conectados ahora": "peers connected now",
+  "conocidos con filtros BIP 157": "known with BIP 157 filters",
+  "génesis": "genesis",
+  "filtros": "filters",
+  "bloques": "blocks",
+  "info wallets": "wallet info",
+  "otros": "other",
+  "no se guardan": "not kept",
+  "encendido": "uptime",
+  "máximo": "peak",
+  "datos": "data",
+  "sin --data-dir: Nido no guarda nada": "no --data-dir: Nido keeps nothing",
+  "## en qué se ocupa": "## what takes the space",
+  "## filtros compactos": "## compact filters",
+  "Hace falta --data-dir para guardarlos.": "Keeping them needs --data-dir.",
+  "Guardar los filtros en disco hace que una wallet nueva se escanee aquí mismo: solo se bajan sus bloques, no los filtros otra vez.": "Keeping the filters on disk lets a new wallet be scanned right here: only its blocks are downloaded, not the filters again.",
+  "guardar desde {from}": "keep from {from}",
+  "desde": "from",
+  "hasta": "to",
+  "empezando…": "starting…",
+  "ocupan": "size",
+  "dejar de guardarlos y borrarlos": "stop keeping them and delete them",
+  "Se borrarán {b} de filtros.": "{b} of filters will be deleted.",
+  "borrarlos": "delete them",
+  "al día: siguen la punta de la cadena": "up to date: they follow the chain's tip",
+  "{pct} % descargado": "{pct} % downloaded",
+  "## red": "## network",
+  "Cada red guarda sus datos aparte y tiene su puerto, distinto del de Bitcoin Core: en Sparrow copia la URL de «conectar».": "Each network keeps its data apart and has its own port, different from Bitcoin Core's: in Sparrow, copy the URL from «connect».",
+  "## idioma · language": "## language · idioma",
+  "## apagar": "## shut down",
+  "Nido se conecta a la red por el proxy SOCKS5 que le diste al arrancarlo (--socks5).": "Nido connects to the network through the SOCKS5 proxy it was started with (--socks5).",
+  "Nido se conecta a la red directamente: los nodos ven la IP de este ordenador y qué bloques pide.": "Nido connects to the network directly: nodes see this computer's IP and which blocks it requests.",
+  "arrancando Tor · {pct} %": "starting Tor · {pct} %",
+  "Hasta que Tor esté listo, Nido no pide los bloques de tus wallets ni envía transacciones: nunca sin Tor.": "Until Tor is ready, Nido does not request your wallets' blocks or send transactions: never without Tor.",
+  "Tor no ha podido arrancar: {e}": "Tor could not start: {e}",
+  "Sin Tor, Nido no pide los bloques de tus wallets ni envía transacciones. Revisa la conexión a internet y reinicia Nido.": "Without Tor, Nido does not request your wallets' blocks or send transactions. Check your internet connection and restart Nido.",
+  "● Bloques y transacciones solo por Tor": "● Blocks and transactions only through Tor",
+  "Las cabeceras y los filtros llegan por la red normal: son los mismos para todos y no dicen nada de tus wallets. Los bloques de tus wallets y las transacciones que envías van por Tor, cada uno por su circuito: ningún nodo los relaciona con la IP de este ordenador.": "Headers and filters come over the normal network: they are the same for everyone and say nothing about your wallets. Your wallets' blocks and the transactions you send go through Tor, each on its own circuit: no node links them to this computer's IP.",
+  "Conexiones por Tor: {onion} a nodos .onion · {ip} por un relé de salida.": "Tor connections: {onion} to .onion nodes · {ip} through an exit relay.",
+  "dejar de usar Tor": "stop using Tor",
+  "usar Tor siempre": "always use Tor",
+  "Nido se reiniciará y desde entonces los bloques de tus wallets y las transacciones que envíes irán solo por Tor, que va dentro de Nido: ningún nodo podrá relacionarlos con la IP de este ordenador. Las cabeceras y los filtros, iguales para todos, seguirán llegando por la red normal.": "Nido will restart, and from then on your wallets' blocks and the transactions you send will go only through Tor, which runs inside Nido: no node will be able to link them to this computer's IP. Headers and filters, the same for everyone, will keep coming over the normal network.",
+  "Nido se reiniciará y se conectará a la red directamente: los nodos verán la IP de este ordenador y qué bloques pide.": "Nido will restart and connect to the network directly: nodes will see this computer's IP and which blocks it requests.",
+  "usar Tor": "use Tor",
+  "dejar Tor": "stop Tor",
+  "reiniciando": "restarting",
+  "Reiniciando Nido con Tor…": "Restarting Nido with Tor…",
+  "Reiniciando Nido sin Tor…": "Restarting Nido without Tor…",
+  "## contraseña de las wallets": "## password of the wallets",
+  "Las wallets están cifradas: Nido pide la contraseña cada vez que lo abres. Si la olvidas, solo podrás borrar lo que Nido sabe de ellas y volver a escanearlas.": "The wallets are encrypted: Nido asks for the password every time you open it. If you forget it, you can only delete what Nido knows about them and scan them again.",
+  "cambiarla": "change it",
+  "quitarla": "remove it",
+  "Las wallets se guardan sin cifrar. Con una contraseña, quien use este ordenador con Nido cerrado no podrá ver tus wallets: Nido te la pedirá cada vez que lo abras. Cifra también tus wallets en Sparrow, que guarda lo mismo.": "The wallets are kept unencrypted. With a password, whoever uses this computer while Nido is closed cannot see your wallets: Nido will ask for it every time you open it. Encrypt your wallets in Sparrow too, which keeps the same.",
+  "ponerla": "set it",
+  "Nido ya tenía wallets guardadas sin cifrar. Se cifrarán ahora, pero pueden quedar restos en claro en el espacio libre del disco y en copias de seguridad antiguas (Time Machine, copias de Windows). Para cubrirlo, activa el cifrado del disco: FileVault en Mac, BitLocker en Windows.": "Nido already had wallets kept unencrypted. They will be encrypted now, but unencrypted leftovers may remain in the disk's free space and in old backups (Time Machine, Windows backups). To cover that, turn on disk encryption: FileVault on Mac, BitLocker on Windows.",
+  "## registros": "## logs",
+  "Para detallar un problema, descarga el registro de Nido y compártelo. Es anónimo y guarda solo los últimos días de uso.": "To describe a problem, download Nido's log and share it. It is anonymous and keeps only the last days of use.",
+  "Incluye: cuándo arranca y se apaga Nido, el avance de las cabeceras y los filtros, los nodos de la red a los que se conecta (sus IP públicas), si usa Tor, los reinicios, los errores, cuántas wallets tiene, la dirección local en la que escucha y la del proxy SOCKS5 si le diste uno.": "It includes: when Nido starts and shuts down, the progress of headers and filters, the network nodes it connects to (their public IPs), whether it uses Tor, restarts, errors, how many wallets it has, the local address it listens on, and the SOCKS5 proxy's if you gave it one.",
+  "No incluye: tus wallets ni sus nombres, direcciones, saldos o transacciones, desde dónde se escanean ni qué bloques se piden para ellas, lo que Sparrow le pide a Nido ni cuándo, la IP pública de este ordenador ni el nombre de tu usuario.": "It does not include: your wallets or their names, addresses, balances or transactions, where they are scanned from or which blocks are requested for them, what Sparrow asks Nido or when, this computer's public IP, or your user name.",
+  "descargar registro": "download log",
+  "Registro guardado en {path}": "Log saved in {path}",
+  "seguir": "continue",
+  "La contraseña no puede estar vacía": "The password cannot be empty",
+  "Escríbela otra vez.": "Type it again.",
+  "Las dos contraseñas no coinciden": "The two passwords do not match",
+  "La contraseña actual no es esa": "That is not the current password",
+  "Contraseña para cifrar las wallets. Nido te la pedirá cada vez que lo abras; si la olvidas, solo podrás borrar sus wallets y escanearlas de nuevo.": "Password to encrypt the wallets. Nido will ask for it every time you open it; if you forget it, you can only delete its wallets and scan them again.",
+  "Wallets cifradas": "Wallets encrypted",
+  "Contraseña actual de las wallets.": "Current password of the wallets.",
+  "Contraseña nueva de las wallets.": "New password of the wallets.",
+  "Contraseña de las wallets cambiada": "Password of the wallets changed",
+  "Para quitar el cifrado, escribe la contraseña actual. Las wallets volverán a guardarse sin cifrar.": "To remove the encryption, type the current password. The wallets will be kept unencrypted again.",
+  "Las wallets ya no están cifradas": "The wallets are no longer encrypted",
+  "Esa no es la contraseña": "That is not the password",
+  "esta wallet": "this wallet",
+  "Nido dejará de escanear {name} y borrará lo que sabe de ella. Tus claves y tus fondos no se tocan: están en Sparrow. Si Sparrow la tiene abierta, la volverá a importar al conectarse: ciérrala antes en Sparrow.": "Nido will stop scanning {name} and delete what it knows about it. Your keys and funds are not touched: they are in Sparrow. If Sparrow has it open, it will import it again when it connects: close it in Sparrow first.",
+  "borrarla": "remove it",
+  "{name} borrada de Nido": "{name} removed from Nido",
+  "agosto de 2017, cuando llegó segwit": "August 2017, when segwit arrived",
+  "noviembre de 2021, cuando llegó taproot": "November 2021, when taproot arrived",
+  "el bloque {n} ({when})": "block {n} ({when})",
+  "el principio de la cadena": "the start of the chain",
+  "Nido escaneará {name} desde {since}, el primer bloque en que su tipo de dirección pudo recibir pagos. Tarda: con la wallet de prueba, unos 10 min sin Tor y más de 30 con Tor, y más si la wallet tiene muchas transacciones. Mientras, Sparrow sigue funcionando y los pagos que aparezcan le llegarán solos.": "Nido will scan {name} from {since}, the first block in which its address type could receive payments. With the test wallet it took about 10 min without Tor and over 30 with Tor, longer if the wallet has many transactions. Meanwhile Sparrow keeps working, and the payments found reach it on their own.",
+  "escanear todo": "scan everything",
+  "{name}: escaneando desde {since}": "{name}: scanning from {since}",
+  "Se borrará todo lo que Nido sabe de tus wallets y su contraseña. Tus claves y tus fondos no se tocan: están en Sparrow. Después cierra Sparrow y vuelve a abrirlo: importará tus wallets otra vez y Nido las escaneará de nuevo.": "Everything Nido knows about your wallets, and their password, will be deleted. Your keys and funds are not touched: they are in Sparrow. Then close Sparrow and open it again: it will import your wallets again and Nido will scan them again.",
+  "borrar y empezar de cero": "delete and start over",
+  "Wallets borradas: Nido empieza de cero": "Wallets deleted: Nido starts over",
+  "Nido se reiniciará en {net}, en el puerto {port}. En Sparrow cambia también a {net} y pon ese puerto.": "Nido will restart on {net}, on port {port}. In Sparrow, switch to {net} too and set that port.",
+  "cambiar a {net}": "switch to {net}",
+  "Reiniciando Nido en {net}…": "Restarting Nido on {net}…",
+  "Nido se apagará y Sparrow no podrá conectarse hasta que lo vuelvas a abrir.": "Nido will shut down and Sparrow cannot connect until you open it again.",
+  "apagado": "off",
+  "Nido está apagado. Para encenderlo, vuelve a abrirlo (o «sudo systemctl start nido» si lo instalaste como servicio).": "Nido is off. To turn it on, open it again (or «sudo systemctl start nido» if you installed it as a service).",
+  "Nido apagado": "Nido shut down",
+  "Guardando los filtros compactos": "Keeping the compact filters",
+  "Filtros borrados": "Filters deleted",
+  "tamaño: {pct} %": "size: {pct} %",
+  "tema: {name}": "theme: {name}",
+  "No se puede hablar con Nido. ¿Sigue encendido?": "Cannot reach Nido. Is it still on?",
+  "Nueva contraseña de Nido. Vale al momento: ponla también en Sparrow.": "New Nido password. It applies at once: set it in Sparrow too.",
+  "Contraseña cambiada: ponla también en Sparrow": "Password changed: set it in Sparrow too",
+};
+
+// `es` in the page's language, with each {name} filled from `vars`.
+function t(es, vars) {
+  const text = lang === "en" ? EN[es] ?? es : es;
+  return vars ? text.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m)) : text;
+}
+
+// The page's own HTML: the windows the code renders are translated as they are drawn.
+const DRAWN = "#detail, #list, #summary, #chain, #peers, #system, #toasts, #ask-text, #ask-yes, #pick-title, #pick-options, #tray-lang, #tray-net, #tray-tor, script, style";
+const spanish = new WeakMap();
+const spanishAttrs = new WeakMap();
+function translateStatic(node) {
+  if (node.nodeType === Node.TEXT_NODE) {
+    const es = spanish.get(node) ?? node.nodeValue;
+    const key = es.trim();
+    if (!(key in EN)) return;
+    spanish.set(node, es);
+    node.nodeValue = lang === "en" ? es.replace(key, EN[key]) : es;
+    return;
+  }
+  if (node.nodeType !== Node.ELEMENT_NODE || node.matches(DRAWN)) return;
+  for (const attr of ["title", "aria-label", "placeholder"]) {
+    const kept = spanishAttrs.get(node) || {};
+    const es = kept[attr] ?? node.getAttribute(attr);
+    if (es && es in EN) {
+      spanishAttrs.set(node, { ...kept, [attr]: es });
+      node.setAttribute(attr, lang === "en" ? EN[es] : es);
+    }
+  }
+  // A text with markup inside, such as a step with its bold words, is one text.
+  const html = spanish.get(node) ?? node.innerHTML.trim();
+  if (node.children.length && html in EN) {
+    spanish.set(node, html);
+    node.innerHTML = lang === "en" ? EN[html] : html;
+    return;
+  }
+  for (const child of [...node.childNodes]) translateStatic(child);
+}
+
+function applyLanguage(next) {
+  lang = next === "en" ? "en" : "es";
+  LOCALE = lang === "en" ? "en-US" : "es-ES";
+  document.documentElement.lang = lang;
+  $("tray-lang").innerHTML = lang === "en" ? "ES · <b>EN</b>" : "<b>ES</b> · EN";
+  translateStatic(document.body);
+}
+
+// Chosen on desktop 2. The app keeps it for every network, a browser in its own storage.
+function setLanguage(next) {
+  applyLanguage(next);
+  store.set("nido.lang", lang);
+  if (view.app?.switchable) rpc("setlanguage", [lang]).catch((e) => toast(e.message, true));
+  renderWallets();
+  renderNode();
+  renderBar();
+  tick();
+}
+
+function renderLanguage(box) {
+  box.append(el("div", "hr"), el("div", "section", t("## idioma · language")));
+  const row = el("div", "choices");
+  for (const [code, label] of [["es", "español"], ["en", "English"]]) {
+    if (code === lang) {
+      row.append(el("b", "", `● ${label}`));
+    } else {
+      const b = el("button", "key", label);
+      b.onclick = () => setLanguage(code);
+      row.append(b);
+    }
+  }
+  box.append(row);
+}
 
 async function rpc(method, params = []) {
   // location.origin drops any user:password typed in the URL, which fetch refuses.
@@ -359,8 +671,8 @@ async function rpc(method, params = []) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ jsonrpc: "1.0", id: method, method, params }),
   });
-  if (r.status === 401) throw new Error("La sesión ha caducado: recarga la página para entrar otra vez.");
-  if (!r.ok) throw new Error(`Nido respondió ${r.status}`);
+  if (r.status === 401) throw new Error(t("La sesión ha caducado: recarga la página para entrar otra vez."));
+  if (!r.ok) throw new Error(t("Nido respondió {status}", { status: r.status }));
   const body = await r.json();
   if (body.error) throw new Error(body.error.message);
   return body.result;
@@ -373,21 +685,21 @@ function duration(secs) {
   if (m < 60) return `${m} min`;
   const h = Math.floor(m / 60);
   if (h < 48) return `${h} h ${m % 60} min`;
-  return `${Math.floor(h / 24)} días`;
+  return t("{n} días", { n: Math.floor(h / 24) });
 }
 
 function toast(text, err) {
-  const t = el("div", "toast" + (err ? " err" : ""), text);
-  $("toasts").append(t);
-  setTimeout(() => t.remove(), 2200);
+  const note = el("div", "toast" + (err ? " err" : ""), text);
+  $("toasts").append(note);
+  setTimeout(() => note.remove(), 2200);
 }
 
 async function copy(text) {
   try {
     await navigator.clipboard.writeText(text);
-    toast("Copiado");
+    toast(t("Copiado"));
   } catch {
-    toast("No se pudo copiar", true);
+    toast(t("No se pudo copiar"), true);
   }
 }
 
@@ -413,30 +725,30 @@ function eta(w) {
   return (w.tip - w.height) / rate;
 }
 
-const ago = (secs) => (secs < 60 ? "hace un momento" : `hace ${duration(secs)}`);
+const ago = (secs) => (secs < 60 ? t("hace un momento") : t("hace {d}", { d: duration(secs) }));
 
 function describe(w) {
   switch (w.state) {
     case "synced":
       return {
-        short: "al día", what: "Al día", cls: "ok", pct: 100, kind: "done",
-        when: `hasta el bloque ${num(w.tip)}` + (w.synced_ago === undefined ? "" : ` · sincronizada ${ago(w.synced_ago)}`),
+        short: t("al día"), what: t("Al día"), cls: "ok", pct: 100, kind: "done",
+        when: t("hasta el bloque {n}", { n: num(w.tip) }) + (w.synced_ago === undefined ? "" : ` · ${t("sincronizada {ago}", { ago: ago(w.synced_ago) })}`),
       };
     case "scanning": {
       const left = eta(w);
       const pct = Math.round(w.progress * 100);
       return {
-        short: `${pct} %`, what: `Buscando transacciones · ${pct} %`, cls: "warn",
-        when: `bloque ${num(w.height)} de ${num(w.tip)}` + (left ? ` · quedan ~${duration(left)}` : ""), pct,
+        short: `${pct} %`, what: t("Buscando transacciones · {pct} %", { pct }), cls: "warn",
+        when: t("bloque {h} de {tip}", { h: num(w.height), tip: num(w.tip) }) + (left ? ` · ${t("quedan ~{d}", { d: duration(left) })}` : ""), pct,
       };
     }
     case "queued":
-      return { short: "en cola", what: "En cola", cls: "warn", when: `revisará los bloques ${num(w.from)} a ${num(w.to)}`, pct: 0, kind: "queued" };
+      return { short: t("en cola"), what: t("En cola"), cls: "warn", when: t("revisará los bloques {from} a {to}", { from: num(w.from), to: num(w.to) }), pct: 0, kind: "queued" };
     case "filling": {
       const pct = Math.round(w.progress * 100);
       return {
-        short: `${pct} %`, what: `Revisando bloques anteriores · ${pct} %`, cls: "warn",
-        when: `bloque ${num(w.height ?? w.from)} de ${num(w.to)}`, pct,
+        short: `${pct} %`, what: t("Revisando bloques anteriores · {pct} %", { pct }), cls: "warn",
+        when: t("bloque {h} de {tip}", { h: num(w.height ?? w.from), tip: num(w.to) }), pct,
       };
     }
     default:
@@ -476,7 +788,7 @@ function paintFocus() {
 function setTheme(name, announce) {
   document.documentElement.dataset.theme = name;
   store.set("nido.theme", name);
-  if (announce) toast(`tema: ${name}`);
+  if (announce) toast(t("tema: {name}", { name }));
 }
 
 function selectedWallet() {
@@ -522,9 +834,9 @@ function renderList() {
     const d = describe(g.find((w) => w.state !== "synced") || g[0]);
     const named = g.find((w) => w.name);
     const tr = el("tr", on ? "sel" : "");
-    const name = el("td", "ellip", named?.name || "sin nombre");
+    const name = el("td", "ellip", named?.name || t("sin nombre"));
     if (!named) name.classList.add("label");
-    if (g.length > 1) name.append(el("span", "label", ` · ${g.length} cuentas`));
+    if (g.length > 1) name.append(el("span", "label", ` · ${t("{n} cuentas", { n: g.length })}`));
     tr.append(
       el("td", "", on ? "▸" : " "),
       name,
@@ -543,33 +855,33 @@ function renderDetail() {
   const w = selectedWallet();
   if (!w) {
     const e = el("div", "empty");
-    e.append(el("b", "", "Todavía no hay wallets"),
-      el("span", "", "Conecta Sparrow (escritorio 3) y abre una wallet: aparecerá aquí."));
+    e.append(el("b", "", t("Todavía no hay wallets")),
+      el("span", "", t("Conecta Sparrow (escritorio 3) y abre una wallet: aparecerá aquí.")));
     box.replaceChildren(e);
     return;
   }
   const d = describe(w);
   const nameRow = el("div", "name-row");
-  nameRow.append(el("h1", w.name ? "" : "unnamed", w.name || "sin nombre"));
-  const edit = el("button", "key", "e renombrar");
+  nameRow.append(el("h1", w.name ? "" : "unnamed", w.name || t("sin nombre")));
+  const edit = el("button", "key", t("e renombrar"));
   edit.onclick = () => startEdit(w);
-  const remove = el("button", "key", "x borrar");
+  const remove = el("button", "key", t("x borrar"));
   remove.onclick = () => removeWallet(w);
   nameRow.append(edit, remove);
 
   const big = el("div", "big", btc(w.balance_sat));
   big.append(el("small", "", " BTC"));
-  const sats = el("div", "sats", `${num(w.balance_sat)} sats · ${num(w.txs)} ${w.txs === 1 ? "transacción" : "transacciones"}`);
+  const sats = el("div", "sats", `${num(w.balance_sat)} sats · ${num(w.txs)} ${w.txs === 1 ? t("transacción") : t("transacciones")}`);
 
   const scan = el("div");
   const line = el("div");
   line.append(el("span", d.cls || "", d.what));
-  scan.append(el("div", "section", "## escaneo"), line, meter(d.pct, d.kind), el("div", "label", d.when));
+  scan.append(el("div", "section", t("## escaneo")), line, meter(d.pct, d.kind), el("div", "label", d.when));
   if (w.blocks_fetched) {
     const falsos = w.blocks_fetched - w.blocks_with_txs;
-    const pct = ((100 * falsos) / w.blocks_fetched).toLocaleString("es-ES", { maximumFractionDigits: 1 });
+    const pct = ((100 * falsos) / w.blocks_fetched).toLocaleString(LOCALE, { maximumFractionDigits: 1 });
     scan.append(el("div", "label",
-      `${num(w.blocks_fetched)} bloques bajados desde que arrancó Nido · ${num(w.blocks_with_txs)} con txs tuyas · ${pct} % falsos positivos`));
+      t("{n} bloques bajados desde que arrancó Nido · {m} con txs tuyas · {pct} % falsos positivos", { n: num(w.blocks_fetched), m: num(w.blocks_with_txs), pct })));
   }
 
   const info = el("div", "kv");
@@ -577,21 +889,21 @@ function renderDetail() {
   if (w.first_address) {
     const shown = view.hideAddress ? `${w.first_address.slice(0, 4)}••••••••` : w.first_address;
     addr.append(el("code", "", shown), " ");
-    const c = el("button", "key", "c copiar");
+    const c = el("button", "key", t("c copiar"));
     c.onclick = () => copy(w.first_address);
-    const o = el("button", "key", view.hideAddress ? "o mostrar" : "o ocultar");
+    const o = el("button", "key", view.hideAddress ? t("o mostrar") : t("o ocultar"));
     o.onclick = toggleAddress;
     addr.append(c, " ", o);
   } else addr.textContent = "—";
-  info.append(el("span", "", "tipo"), el("span", "", w.type), el("span", "", "1ª dirección"), addr,
-    el("span", "", "huella"), el("span", "", w.fingerprint || "—"));
+  info.append(el("span", "", t("tipo")), el("span", "", w.type), el("span", "", t("1ª dirección")), addr,
+    el("span", "", t("huella")), el("span", "", w.fingerprint || "—"));
 
   const parts = [nameRow, big, sats, el("div", "hr"), scan, el("div", "hr"), el("div", "section", "## wallet"), info];
   if (canScanAll(w)) {
     const all = el("div", "label");
-    const r = el("button", "key", "r escanear todo");
+    const r = el("button", "key", t("r escanear todo"));
     r.onclick = () => scanAll(w);
-    all.append(`¿No encuentras tus fondos? Nido puede escanear esta wallet desde ${since(w.full_from)}. `, r);
+    all.append(t("¿No encuentras tus fondos? Nido puede escanear esta wallet desde {since}. ", { since: since(w.full_from) }), r);
     parts.push(all);
   }
   const group = groupOf(w);
@@ -599,16 +911,16 @@ function renderDetail() {
     const total = group.reduce((s, a) => s + (a.balance_sat || 0), 0);
     const tabs = el("div", "tabs");
     for (const a of group) {
-      const tab = el("button", a === w ? "tab on" : "tab", `cuenta ${a.account} · ${btc(a.balance_sat)}`);
+      const tab = el("button", a === w ? "tab on" : "tab", t("cuenta {n} · {btc}", { n: a.account, btc: btc(a.balance_sat) }));
       tab.onclick = () => select(a.wallet);
       tabs.append(tab);
     }
-    tabs.append(el("span", "label", `total ${btc(total)} BTC · h/l cambiar`));
+    tabs.append(el("span", "label", t("total {btc} BTC · h/l cambiar", { btc: btc(total) })));
     parts.unshift(tabs);
   }
   if (w.idle_secs >= 60) {
     parts.push(el("div", "notice",
-      `No llegan datos de la red desde hace ${duration(w.idle_secs)}. Nido cambiará de nodo él solo si sigue así.`));
+      t("No llegan datos de la red desde hace {d}. Nido cambiará de nodo él solo si sigue así.", { d: duration(w.idle_secs) })));
   }
   box.replaceChildren(...parts);
 }
@@ -619,7 +931,7 @@ function startEdit(w) {
   const input = el("input");
   input.value = w.name || "";
   input.maxLength = 64;
-  input.placeholder = "nombre para reconocerla";
+  input.placeholder = t("nombre para reconocerla");
   row.replaceChildren(input);
   input.focus();
   input.select();
@@ -630,7 +942,7 @@ function startEdit(w) {
     if (save && input.value.trim() !== (w.name || "")) {
       try {
         await rpc("setwalletname", [w.wallet, input.value]);
-        toast("Nombre guardado");
+        toast(t("Nombre guardado"));
       } catch (e) {
         toast(e.message, true);
       }
@@ -648,23 +960,23 @@ function startEdit(w) {
 
 function overall() {
   const { chain, wallets } = view;
-  if (!chain) return { cls: "bad", label: "sin conexión", text: "No se puede hablar con Nido." };
+  if (!chain) return { cls: "bad", label: t("sin conexión"), text: t("No se puede hablar con Nido.") };
   const tor = view.app?.tor;
-  if (tor?.state === "failed") return { cls: "bad", label: "sin Tor", text: "Tor no ha podido arrancar: sin él, Nido no pide los bloques de tus wallets ni envía transacciones." };
+  if (tor?.state === "failed") return { cls: "bad", label: t("sin Tor"), text: t("Tor no ha podido arrancar: sin él, Nido no pide los bloques de tus wallets ni envía transacciones.") };
   if (tor?.state === "starting") {
-    return { cls: "warn", label: "arrancando Tor", text: `Tor está arrancando (${Math.round((tor.progress || 0) * 100)} %): los bloques de tus wallets y las transacciones saldrán solo por él.` };
+    return { cls: "warn", label: t("arrancando Tor"), text: t("Tor está arrancando ({pct} %): los bloques de tus wallets y las transacciones saldrán solo por él.", { pct: Math.round((tor.progress || 0) * 100) }) };
   }
   const busy = wallets.filter((w) => w.state !== "synced");
   if (chain.headers === 0 || (chain.initialblockdownload && !wallets.length)) {
-    return { cls: "warn", label: "cabeceras", text: "Descargando las cabeceras de la cadena. Después Nido podrá buscar las transacciones de tus wallets." };
+    return { cls: "warn", label: t("cabeceras"), text: t("Descargando las cabeceras de la cadena. Después Nido podrá buscar las transacciones de tus wallets.") };
   }
-  if (wallets.some((w) => w.idle_secs >= 60)) return { cls: "bad", label: "esperando red", text: "La red tarda en responder; Nido lo sigue intentando con otros nodos." };
+  if (wallets.some((w) => w.idle_secs >= 60)) return { cls: "bad", label: t("esperando red"), text: t("La red tarda en responder; Nido lo sigue intentando con otros nodos.") };
   if (busy.length) {
-    return { cls: "warn", label: "sincronizando",
-      text: `Buscando las transacciones de ${busy.length === 1 ? "una wallet" : `${busy.length} wallets`}. Sparrow las mostrará al terminar; puedes cerrar esta página.` };
+    return { cls: "warn", label: t("sincronizando"),
+      text: t("Buscando las transacciones de {what}. Sparrow las mostrará al terminar; puedes cerrar esta página.", { what: busy.length === 1 ? t("una wallet") : t("{n} wallets", { n: busy.length }) }) };
   }
-  if (wallets.length) return { cls: "ok", label: "al día", text: `Todo al día hasta el bloque ${num(chain.blocks)}.` };
-  return { cls: "ok", label: "listo", text: "Nido está listo. Conecta Sparrow para empezar." };
+  if (wallets.length) return { cls: "ok", label: t("al día"), text: t("Todo al día hasta el bloque {n}.", { n: num(chain.blocks) }) };
+  return { cls: "ok", label: t("listo"), text: t("Nido está listo. Conecta Sparrow para empezar.") };
 }
 
 function renderSummary() {
@@ -674,13 +986,13 @@ function renderSummary() {
   head.append(el("span", o.cls, `● ${o.label}`));
   const kv = el("div", "kv");
   kv.append(
-    el("span", "", "saldo total"), el("span", "", `${btc(total)} BTC`),
+    el("span", "", t("saldo total")), el("span", "", `${btc(total)} BTC`),
     el("span", "", "wallets"), el("span", "", num(groups().length)),
-    el("span", "", "bloque"), el("span", "", view.chain ? num(view.chain.blocks) : "—"),
+    el("span", "", t("bloque")), el("span", "", view.chain ? num(view.chain.blocks) : "—"),
     el("span", "", "peers"), el("span", "", view.peers ? num(view.peers.connected) : "—"),
-    el("span", "", "disco"), el("span", "", view.disk?.data_dir ? bytes(view.disk.bytes) : "—"),
+    el("span", "", t("disco")), el("span", "", view.disk?.data_dir ? bytes(view.disk.bytes) : "—"),
   );
-  const hints = el("div", "hints", "? atajos · t tema · j/k elegir");
+  const hints = el("div", "hints", t("? atajos · t tema · j/k elegir"));
   $("summary").replaceChildren(head, el("p", "", o.text), kv, hints);
 }
 
@@ -695,11 +1007,11 @@ function renderNode() {
   const chain = el("div", "kv");
   if (c) {
     chain.append(
-      el("span", "", "red"), el("span", "", NETWORKS[c.chain] || c.chain),
-      el("span", "", "bloque"), el("span", "", num(c.blocks)),
-      el("span", "", "último"), el("span", "", c.time ? `hace ${duration(Date.now() / 1000 - c.time)}` : "—"),
+      el("span", "", t("red")), el("span", "", NETWORKS[c.chain] || c.chain),
+      el("span", "", t("bloque")), el("span", "", num(c.blocks)),
+      el("span", "", t("último")), el("span", "", c.time ? t("hace {d}", { d: duration(Date.now() / 1000 - c.time) }) : "—"),
       el("span", "", "hash"), el("code", "", c.bestblockhash || "—"),
-      el("span", "", "estado"), el("span", c.initialblockdownload ? "warn" : "ok", c.initialblockdownload ? "sincronizando" : "al día"),
+      el("span", "", t("estado")), el("span", c.initialblockdownload ? "warn" : "ok", c.initialblockdownload ? t("sincronizando") : t("al día")),
     );
   }
   $("chain").replaceChildren(chain);
@@ -709,12 +1021,12 @@ function renderNode() {
   if (p) {
     const kv = el("div", "kv");
     kv.append(
-      el("span", "", "conectados"), el("span", "", num(p.connected)),
-      el("span", "", "con filtros"), el("span", "", num(p.filter_peers)),
-      el("span", "", "conocidos"), el("span", "", num(p.known)),
+      el("span", "", t("conectados")), el("span", "", num(p.connected)),
+      el("span", "", t("con filtros")), el("span", "", num(p.filter_peers)),
+      el("span", "", t("conocidos")), el("span", "", num(p.known)),
     );
-    peers.append(el("div", "big", num(p.connected)), el("div", "sats", "peers conectados ahora"), el("div", "hr"), kv,
-      el("div", "label", "conocidos con filtros BIP 157"), meter(p.known ? (100 * p.filter_peers) / p.known : 0));
+    peers.append(el("div", "big", num(p.connected)), el("div", "sats", t("peers conectados ahora")), el("div", "hr"), kv,
+      el("div", "label", t("conocidos con filtros BIP 157")), meter(p.known ? (100 * p.filter_peers) / p.known : 0));
   }
   $("peers").replaceChildren(peers);
 
@@ -732,22 +1044,22 @@ function renderNido() {
   const d = view.disk;
   const box = el("div");
   const kv = el("div", "kv");
-  kv.append(el("span", "", "encendido"), el("span", "", duration(view.uptime)));
+  kv.append(el("span", "", t("encendido")), el("span", "", duration(view.uptime)));
   if (d?.data_dir) {
-    const peak = d.peak ? `${bytes(d.peak.bytes)} · ${new Date(d.peak.at * 1000).toLocaleString("es-ES", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}` : "—";
+    const peak = d.peak ? `${bytes(d.peak.bytes)} · ${new Date(d.peak.at * 1000).toLocaleString(LOCALE, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}` : "—";
     kv.append(
-      el("span", "", "disco"), el("b", "", bytes(d.bytes)),
-      el("span", "", "máximo"), el("span", "", peak),
-      el("span", "", "datos"), el("code", "", d.data_dir),
+      el("span", "", t("disco")), el("b", "", bytes(d.bytes)),
+      el("span", "", t("máximo")), el("span", "", peak),
+      el("span", "", t("datos")), el("code", "", d.data_dir),
     );
   } else {
-    kv.append(el("span", "", "disco"), el("span", "label", "sin --data-dir: Nido no guarda nada"));
+    kv.append(el("span", "", t("disco")), el("span", "label", t("sin --data-dir: Nido no guarda nada")));
   }
   kv.append(el("span", "", "rpc"), el("code", "", location.origin));
   box.append(kv);
 
   if (d?.parts) {
-    box.append(el("div", "hr"), el("div", "section", "## en qué se ocupa"));
+    box.append(el("div", "hr"), el("div", "section", t("## en qué se ocupa")));
     const table = el("table", "list parts");
     for (const [key, label] of PARTS) {
       const n = d.parts[key] || 0;
@@ -756,23 +1068,23 @@ function renderNido() {
       const fill = el("i");
       fill.style.width = `${d.bytes ? Math.max(n ? 1 : 0, (100 * n) / d.bytes) : 0}%`;
       bar.append(fill);
-      tr.append(el("td", "label", label), el("td", "r", key === "blocks" ? "no se guardan" : bytes(n)), bar);
+      tr.append(el("td", "label", t(label)), el("td", "r", key === "blocks" ? t("no se guardan") : bytes(n)), bar);
       table.append(tr);
     }
     box.append(table);
   }
 
-  box.append(el("div", "hr"), el("div", "section", "## filtros compactos"));
+  box.append(el("div", "hr"), el("div", "section", t("## filtros compactos")));
   const f = view.filters;
   if (!f?.available) {
-    box.append(el("div", "label", "Hace falta --data-dir para guardarlos."));
+    box.append(el("div", "label", t("Hace falta --data-dir para guardarlos.")));
   } else if (!f.enabled) {
     box.append(el("p", "label",
-      "Guardar los filtros en disco hace que una wallet nueva se escanee aquí mismo: solo se bajan sus bloques, no los filtros otra vez."));
+      t("Guardar los filtros en disco hace que una wallet nueva se escanee aquí mismo: solo se bajan sus bloques, no los filtros otra vez.")));
     const row = el("div", "choices");
     const options = STORE_FROM[view.chain?.chain] || [[0, "génesis", ""]];
     for (const [from, label, size] of options) {
-      const b = el("button", "key", `guardar desde ${label}${size ? ` (${size})` : ""}`);
+      const b = el("button", "key", t("guardar desde {from}", { from: t(label) }) + (size ? ` (${size})` : ""));
       b.onclick = () => switchStore(true, from);
       row.append(b);
     }
@@ -781,23 +1093,23 @@ function renderNido() {
     const c = view.chain;
     const kv2 = el("div", "kv");
     kv2.append(
-      el("span", "", "desde"), el("span", "", num(f.start ?? f.from)),
-      el("span", "", "hasta"), el("span", "", f.tip != null ? num(f.tip) : "empezando…"),
-      el("span", "", "ocupan"), el("span", "", bytes(f.filter_bytes || 0)),
+      el("span", "", t("desde")), el("span", "", num(f.start ?? f.from)),
+      el("span", "", t("hasta")), el("span", "", f.tip != null ? num(f.tip) : t("empezando…")),
+      el("span", "", t("ocupan")), el("span", "", bytes(f.filter_bytes || 0)),
     );
     const base = f.start ?? f.from;
     const pct = f.tip != null && c && c.blocks > base ? Math.min(100, (100 * (f.tip - base)) / (c.blocks - base)) : 0;
-    const off = el("button", "key", "dejar de guardarlos y borrarlos");
+    const off = el("button", "key", t("dejar de guardarlos y borrarlos"));
     off.onclick = () => {
-      ask(`Se borrarán ${bytes(f.filter_bytes || 0)} de filtros.`, "borrarlos").then((yes) => { if (yes) switchStore(false); });
+      ask(t("Se borrarán {b} de filtros.", { b: bytes(f.filter_bytes || 0) }), t("borrarlos")).then((yes) => { if (yes) switchStore(false); });
     };
-    box.append(kv2, meter(pct, pct >= 100 ? "done" : ""), el("div", "label", pct >= 100 ? "al día: siguen la punta de la cadena" : `${Math.floor(pct)} % descargado`), el("div", "choices", undefined));
+    box.append(kv2, meter(pct, pct >= 100 ? "done" : ""), el("div", "label", pct >= 100 ? t("al día: siguen la punta de la cadena") : t("{pct} % descargado", { pct: Math.floor(pct) })), el("div", "choices", undefined));
     box.lastChild.append(off);
   }
 
   const app = view.app;
   if (app?.switchable) {
-    box.append(el("div", "hr"), el("div", "section", "## red"));
+    box.append(el("div", "hr"), el("div", "section", t("## red")));
     const row = el("div", "choices");
     for (const net of app.networks) {
       const label = `${net} · ${app.ports[net]}`;
@@ -809,15 +1121,16 @@ function renderNido() {
         row.append(b);
       }
     }
-    box.append(row, el("p", "label", "Cada red guarda sus datos aparte y tiene su puerto, distinto del de Bitcoin Core: en Sparrow copia la URL de «conectar»."));
+    box.append(row, el("p", "label", t("Cada red guarda sus datos aparte y tiene su puerto, distinto del de Bitcoin Core: en Sparrow copia la URL de «conectar».")));
   }
 
+  renderLanguage(box);
   if (app?.tor) renderTor(box, app);
   if (app?.encryptable) renderEncryption(box, app);
   renderLogs(box);
 
-  box.append(el("div", "hr"), el("div", "section", "## apagar"));
-  const stop = el("button", "key", "apagar nido");
+  box.append(el("div", "hr"), el("div", "section", t("## apagar")));
+  const stop = el("button", "key", t("apagar nido"));
   stop.onclick = stopNido;
   box.append(el("div", "choices"));
   box.lastChild.append(stop);
@@ -826,37 +1139,37 @@ function renderNido() {
 
 // Tor runs inside Nido: its state, and the switch the app keeps for every network.
 function renderTor(box, app) {
-  const t = app.tor;
+  const tor = app.tor;
   box.append(el("div", "hr"), el("div", "section", "## tor"));
-  if (!t.enabled && t.proxy) {
-    box.append(el("p", "label", "Nido se conecta a la red por el proxy SOCKS5 que le diste al arrancarlo (--socks5)."));
-  } else if (!t.enabled) {
-    box.append(el("p", "label", "Nido se conecta a la red directamente: los nodos ven la IP de este ordenador y qué bloques pide."));
-  } else if (t.state === "starting") {
-    const pct = Math.round((t.progress || 0) * 100);
-    box.append(el("div", "warn", `arrancando Tor · ${pct} %`), meter(pct, ""),
-      el("p", "label", "Hasta que Tor esté listo, Nido no pide los bloques de tus wallets ni envía transacciones: nunca sin Tor."));
-  } else if (t.state === "failed") {
-    box.append(el("div", "bad", `Tor no ha podido arrancar: ${t.error}`),
-      el("p", "label", "Sin Tor, Nido no pide los bloques de tus wallets ni envía transacciones. Revisa la conexión a internet y reinicia Nido."));
+  if (!tor.enabled && tor.proxy) {
+    box.append(el("p", "label", t("Nido se conecta a la red por el proxy SOCKS5 que le diste al arrancarlo (--socks5).")));
+  } else if (!tor.enabled) {
+    box.append(el("p", "label", t("Nido se conecta a la red directamente: los nodos ven la IP de este ordenador y qué bloques pide.")));
+  } else if (tor.state === "starting") {
+    const pct = Math.round((tor.progress || 0) * 100);
+    box.append(el("div", "warn", t("arrancando Tor · {pct} %", { pct })), meter(pct, ""),
+      el("p", "label", t("Hasta que Tor esté listo, Nido no pide los bloques de tus wallets ni envía transacciones: nunca sin Tor.")));
+  } else if (tor.state === "failed") {
+    box.append(el("div", "bad", t("Tor no ha podido arrancar: {e}", { e: tor.error })),
+      el("p", "label", t("Sin Tor, Nido no pide los bloques de tus wallets ni envía transacciones. Revisa la conexión a internet y reinicia Nido.")));
   } else {
-    const o = t.opened || {};
-    box.append(el("div", "ok", "● Bloques y transacciones solo por Tor"),
-      el("p", "label", "Las cabeceras y los filtros llegan por la red normal: son los mismos para todos y no dicen nada de tus wallets. Los bloques de tus wallets y las transacciones que envías van por Tor, cada uno por su circuito: ningún nodo los relaciona con la IP de este ordenador."),
-      el("p", "label", `Conexiones por Tor: ${num(o.onion || 0)} a nodos .onion · ${num(o.ip || 0)} por un relé de salida.`));
+    const o = tor.opened || {};
+    box.append(el("div", "ok", t("● Bloques y transacciones solo por Tor")),
+      el("p", "label", t("Las cabeceras y los filtros llegan por la red normal: son los mismos para todos y no dicen nada de tus wallets. Los bloques de tus wallets y las transacciones que envías van por Tor, cada uno por su circuito: ningún nodo los relaciona con la IP de este ordenador.")),
+      el("p", "label", t("Conexiones por Tor: {onion} a nodos .onion · {ip} por un relé de salida.", { onion: num(o.onion || 0), ip: num(o.ip || 0) })));
   }
   if (!app.switchable) return;
-  const b = el("button", "key", t.saved ? "dejar de usar Tor" : "usar Tor siempre");
-  b.onclick = () => switchTor(!t.saved);
+  const b = el("button", "key", tor.saved ? t("dejar de usar Tor") : t("usar Tor siempre"));
+  b.onclick = () => switchTor(!tor.saved);
   box.append(el("div", "choices"));
   box.lastChild.append(b);
 }
 
 async function switchTor(on) {
   const question = on
-    ? "Nido se reiniciará y desde entonces los bloques de tus wallets y las transacciones que envíes irán solo por Tor, que va dentro de Nido: ningún nodo podrá relacionarlos con la IP de este ordenador. Las cabeceras y los filtros, iguales para todos, seguirán llegando por la red normal."
-    : "Nido se reiniciará y se conectará a la red directamente: los nodos verán la IP de este ordenador y qué bloques pide.";
-  if (!(await ask(question, on ? "usar Tor" : "dejar Tor"))) return;
+    ? t("Nido se reiniciará y desde entonces los bloques de tus wallets y las transacciones que envíes irán solo por Tor, que va dentro de Nido: ningún nodo podrá relacionarlos con la IP de este ordenador. Las cabeceras y los filtros, iguales para todos, seguirán llegando por la red normal.")
+    : t("Nido se reiniciará y se conectará a la red directamente: los nodos verán la IP de este ordenador y qué bloques pide.");
+  if (!(await ask(question, on ? t("usar Tor") : t("dejar Tor")))) return;
   let r;
   try {
     r = await rpc("settor", [on]);
@@ -867,19 +1180,19 @@ async function switchTor(on) {
   if (!r.restarting) return;
   view.stopped = true;
   clearTimeout(refresh.timer);
-  $("tray-status").textContent = "reiniciando";
-  $("system").replaceChildren(el("p", "label", on ? "Reiniciando Nido con Tor…" : "Reiniciando Nido sin Tor…"));
+  $("tray-status").textContent = t("reiniciando");
+  $("system").replaceChildren(el("p", "label", on ? t("Reiniciando Nido con Tor…") : t("Reiniciando Nido sin Tor…")));
   // The app with its own window opens it again; a browser tab reloads itself.
   if (!view.app.supervised) setTimeout(() => location.reload(), 2500);
 }
 
 // The anonymous log, to report a problem: what it tells and what it never does.
 function renderLogs(box) {
-  box.append(el("div", "hr"), el("div", "section", "## registros"),
-    el("p", "label", "Para contar un problema, descarga el registro de Nido y compártelo. Es anónimo y guarda solo los últimos días de uso."),
-    el("p", "label", "Incluye: cuándo arranca y se apaga Nido, el avance de las cabeceras y los filtros, los nodos de la red a los que se conecta (sus IP públicas), si usa Tor, los reinicios, los errores, cuántas wallets tiene, la dirección local en la que escucha y la del proxy SOCKS5 si le diste uno."),
-    el("p", "label", "No incluye: tus wallets ni sus nombres, direcciones, saldos o transacciones, desde dónde se escanean ni qué bloques se piden para ellas, lo que Sparrow le pide a Nido ni cuándo, la IP pública de este ordenador ni el nombre de tu usuario."));
-  const b = el("button", "key", "descargar registro");
+  box.append(el("div", "hr"), el("div", "section", t("## registros")),
+    el("p", "label", t("Para detallar un problema, descarga el registro de Nido y compártelo. Es anónimo y guarda solo los últimos días de uso.")),
+    el("p", "label", t("Incluye: cuándo arranca y se apaga Nido, el avance de las cabeceras y los filtros, los nodos de la red a los que se conecta (sus IP públicas), si usa Tor, los reinicios, los errores, cuántas wallets tiene, la dirección local en la que escucha y la del proxy SOCKS5 si le diste uno.")),
+    el("p", "label", t("No incluye: tus wallets ni sus nombres, direcciones, saldos o transacciones, desde dónde se escanean ni qué bloques se piden para ellas, lo que Sparrow le pide a Nido ni cuándo, la IP pública de este ordenador ni el nombre de tu usuario.")));
+  const b = el("button", "key", t("descargar registro"));
   b.onclick = downloadLogs;
   box.append(el("div", "choices"));
   box.lastChild.append(b);
@@ -891,7 +1204,7 @@ async function downloadLogs() {
     // The app's window downloads nothing by itself: Nido saves it in Downloads.
     if (view.app?.supervised) {
       const r = await rpc("savelogs", [name]);
-      toast(`Registro guardado en ${r.path}`);
+      toast(t("Registro guardado en {path}", { path: r.path }));
       return;
     }
     const { text } = await rpc("getlogs");
@@ -906,19 +1219,19 @@ async function downloadLogs() {
 }
 
 function renderEncryption(box, app) {
-  box.append(el("div", "hr"), el("div", "section", "## contraseña de las wallets"));
+  box.append(el("div", "hr"), el("div", "section", t("## contraseña de las wallets")));
   const row = el("div", "choices");
   if (app.encrypted) {
-    box.append(el("p", "label", "Las wallets están cifradas: Nido pide la contraseña cada vez que lo abres. Si la olvidas, solo podrás borrar lo que Nido sabe de ellas y volver a escanearlas."));
-    const change = el("button", "key", "cambiarla");
+    box.append(el("p", "label", t("Las wallets están cifradas: Nido pide la contraseña cada vez que lo abres. Si la olvidas, solo podrás borrar lo que Nido sabe de ellas y volver a escanearlas.")));
+    const change = el("button", "key", t("cambiarla"));
     change.onclick = changeWalletsPassword;
-    const remove = el("button", "key", "quitarla");
+    const remove = el("button", "key", t("quitarla"));
     remove.onclick = removeWalletsPassword;
     row.append(change, document.createTextNode(" "), remove);
   } else {
-    box.append(el("p", "label", "Las wallets se guardan sin cifrar. Con una contraseña, quien use este ordenador con Nido cerrado no podrá ver tus wallets: Nido te la pedirá cada vez que lo abras. Cifra también tus wallets en Sparrow, que guarda lo mismo."));
-    if (app.plainwallets) box.append(el("p", "notice", PLAIN_WALLETS));
-    const set = el("button", "key", "ponerla");
+    box.append(el("p", "label", t("Las wallets se guardan sin cifrar. Con una contraseña, quien use este ordenador con Nido cerrado no podrá ver tus wallets: Nido te la pedirá cada vez que lo abras. Cifra también tus wallets en Sparrow, que guarda lo mismo.")));
+    if (app.plainwallets) box.append(el("p", "notice", t(PLAIN_WALLETS)));
+    const set = el("button", "key", t("ponerla"));
     set.onclick = setWalletsPassword;
     row.append(set);
   }
@@ -927,12 +1240,12 @@ function renderEncryption(box, app) {
 
 // A new password, typed twice; null when cancelled or the two differ.
 async function newPassword(text) {
-  const first = await ask(text, "seguir", true);
+  const first = await ask(text, t("seguir"), true);
   if (first === null) return null;
-  if (!first) { toast("La contraseña no puede estar vacía", true); return null; }
-  const again = await ask("Escríbela otra vez.", "confirmar", true);
+  if (!first) { toast(t("La contraseña no puede estar vacía"), true); return null; }
+  const again = await ask(t("Escríbela otra vez."), t("confirmar"), true);
   if (again === null) return null;
-  if (again !== first) { toast("Las dos contraseñas no coinciden", true); return null; }
+  if (again !== first) { toast(t("Las dos contraseñas no coinciden"), true); return null; }
   return first;
 }
 
@@ -940,7 +1253,7 @@ async function walletsPassword(params, done) {
   try {
     view.app = { ...view.app, ...(await rpc("setwalletspassword", params)) };
   } catch (e) {
-    toast(e.message === "The current password is not right" ? "La contraseña actual no es esa" : e.message, true);
+    toast(e.message === "The current password is not right" ? t("La contraseña actual no es esa") : e.message, true);
     return;
   }
   toast(done);
@@ -948,20 +1261,20 @@ async function walletsPassword(params, done) {
 }
 
 async function setWalletsPassword() {
-  const next = await newPassword("Contraseña para cifrar las wallets. Nido te la pedirá cada vez que lo abras; si la olvidas, solo podrás borrar sus wallets y escanearlas de nuevo.");
-  if (next !== null) walletsPassword([next], "Wallets cifradas");
+  const next = await newPassword(t("Contraseña para cifrar las wallets. Nido te la pedirá cada vez que lo abras; si la olvidas, solo podrás borrar sus wallets y escanearlas de nuevo."));
+  if (next !== null) walletsPassword([next], t("Wallets cifradas"));
 }
 
 async function changeWalletsPassword() {
-  const current = await ask("Contraseña actual de las wallets.", "seguir", true);
+  const current = await ask(t("Contraseña actual de las wallets."), t("seguir"), true);
   if (current === null) return;
-  const next = await newPassword("Contraseña nueva de las wallets.");
-  if (next !== null) walletsPassword([next, current], "Contraseña de las wallets cambiada");
+  const next = await newPassword(t("Contraseña nueva de las wallets."));
+  if (next !== null) walletsPassword([next, current], t("Contraseña de las wallets cambiada"));
 }
 
 async function removeWalletsPassword() {
-  const current = await ask("Para quitar el cifrado, escribe la contraseña actual. Las wallets volverán a guardarse sin cifrar.", "quitarla", true);
-  if (current !== null) walletsPassword(["", current], "Las wallets ya no están cifradas");
+  const current = await ask(t("Para quitar el cifrado, escribe la contraseña actual. Las wallets volverán a guardarse sin cifrar."), t("quitarla"), true);
+  if (current !== null) walletsPassword(["", current], t("Las wallets ya no están cifradas"));
 }
 
 const PLAIN_WALLETS = "Nido ya tenía wallets guardadas sin cifrar. Se cifrarán ahora, pero pueden quedar restos en claro en el espacio libre del disco y en copias de seguridad antiguas (Time Machine, copias de Windows). Para cubrirlo, activa el cifrado del disco: FileVault en Mac, BitLocker en Windows.";
@@ -973,14 +1286,14 @@ function showProtect(app) {
   view.protecting = on;
   $("protect").classList.toggle("on", on);
   $("protect-plain").hidden = !app.plainwallets;
-  $("protect-plain").textContent = PLAIN_WALLETS;
+  $("protect-plain").textContent = t(PLAIN_WALLETS);
   if (on && !was) $("protect-input").focus();
 }
 
 async function protect() {
   const first = $("protect-input").value;
-  if (!first) { toast("La contraseña no puede estar vacía", true); $("protect-input").focus(); return; }
-  if ($("protect-again").value !== first) { toast("Las dos contraseñas no coinciden", true); $("protect-again").select(); return; }
+  if (!first) { toast(t("La contraseña no puede estar vacía"), true); $("protect-input").focus(); return; }
+  if ($("protect-again").value !== first) { toast(t("Las dos contraseñas no coinciden"), true); $("protect-again").select(); return; }
   try {
     await rpc("setwalletspassword", [first]);
   } catch (e) {
@@ -988,7 +1301,7 @@ async function protect() {
     return;
   }
   $("protect-input").value = $("protect-again").value = "";
-  toast("Wallets cifradas");
+  toast(t("Wallets cifradas"));
   showProtect({});
   refresh();
 }
@@ -1021,7 +1334,7 @@ async function unlock() {
   try {
     await rpc("unlockwallets", [$("lock-input").value]);
   } catch (e) {
-    toast(e.message === "The password is not right" ? "Esa no es la contraseña" : e.message, true);
+    toast(e.message === "The password is not right" ? t("Esa no es la contraseña") : e.message, true);
     $("lock-input").select();
     return;
   }
@@ -1033,15 +1346,15 @@ async function unlock() {
 
 // Nido forgets one wallet; Sparrow keeps it, and imports it again while it has it open.
 async function removeWallet(w) {
-  const name = w.name ? `«${w.name}»` : "esta wallet";
-  if (!(await ask(`Nido dejará de escanear ${name} y borrará lo que sabe de ella. Tus claves y tus fondos no se tocan: están en Sparrow. Si Sparrow la tiene abierta, la volverá a importar al conectarse: ciérrala antes en Sparrow.`, "borrarla"))) return;
+  const name = w.name ? `«${w.name}»` : t("esta wallet");
+  if (!(await ask(t("Nido dejará de escanear {name} y borrará lo que sabe de ella. Tus claves y tus fondos no se tocan: están en Sparrow. Si Sparrow la tiene abierta, la volverá a importar al conectarse: ciérrala antes en Sparrow.", { name }), t("borrarla")))) return;
   try {
     await rpc("removewallet", [w.wallet]);
   } catch (e) {
     toast(e.message, true);
     return;
   }
-  toast(`${w.name || "Wallet"} borrada de Nido`);
+  toast(t("{name} borrada de Nido", { name: w.name || "Wallet" }));
   refresh();
 }
 
@@ -1052,25 +1365,25 @@ function canScanAll(w) {
 
 // Where a full scan starts, in words: the activation of segwit or taproot, or the chain's start.
 function since(height) {
-  const when = { 481824: "agosto de 2017, cuando llegó segwit", 709632: "noviembre de 2021, cuando llegó taproot" }[height];
-  return when ? `el bloque ${num(height)} (${when})` : "el principio de la cadena";
+  const when = { 481824: t("agosto de 2017, cuando llegó segwit"), 709632: t("noviembre de 2021, cuando llegó taproot") }[height];
+  return when ? t("el bloque {n} ({when})", { n: num(height), when }) : t("el principio de la cadena");
 }
 
 async function scanAll(w) {
-  const name = w.name ? `«${w.name}»` : "esta wallet";
-  if (!(await ask(`Nido escaneará ${name} desde ${since(w.full_from)}, el primer bloque en que su tipo de dirección pudo recibir pagos. Tarda: con la wallet de prueba, unos 10 min sin Tor y más de 30 con Tor, y más si la wallet tiene muchas transacciones. Mientras, Sparrow sigue funcionando y los pagos que aparezcan le llegarán solos.`, "escanear todo"))) return;
+  const name = w.name ? `«${w.name}»` : t("esta wallet");
+  if (!(await ask(t("Nido escaneará {name} desde {since}, el primer bloque en que su tipo de dirección pudo recibir pagos. Tarda: con la wallet de prueba, unos 10 min sin Tor y más de 30 con Tor, y más si la wallet tiene muchas transacciones. Mientras, Sparrow sigue funcionando y los pagos que aparezcan le llegarán solos.", { name, since: since(w.full_from) }), t("escanear todo")))) return;
   try {
     await rpc("rescanwallet", [w.wallet]);
   } catch (e) {
     toast(e.message, true);
     return;
   }
-  toast(`${w.name || "Wallet"}: escaneando desde ${since(w.full_from)}`);
+  toast(t("{name}: escaneando desde {since}", { name: w.name || "Wallet", since: since(w.full_from) }));
   refresh();
 }
 
 async function forgetWallets() {
-  if (!(await ask("Se borrará todo lo que Nido sabe de tus wallets y su contraseña. Tus claves y tus fondos no se tocan: están en Sparrow. Después cierra Sparrow y vuelve a abrirlo: importará tus wallets otra vez y Nido las escaneará de nuevo.", "borrar y empezar de cero"))) {
+  if (!(await ask(t("Se borrará todo lo que Nido sabe de tus wallets y su contraseña. Tus claves y tus fondos no se tocan: están en Sparrow. Después cierra Sparrow y vuelve a abrirlo: importará tus wallets otra vez y Nido las escaneará de nuevo."), t("borrar y empezar de cero")))) {
     $("lock-input").focus();
     return;
   }
@@ -1081,7 +1394,7 @@ async function forgetWallets() {
     return;
   }
   showLock(false);
-  toast("Wallets borradas: Nido empieza de cero");
+  toast(t("Wallets borradas: Nido empieza de cero"));
   loadAuth();
   refresh();
 }
@@ -1128,7 +1441,7 @@ function ask(text, yes, input = false) {
 
 async function switchNetwork(net) {
   const port = view.app.ports[net];
-  if (!(await ask(`Nido se reiniciará en ${net}, en el puerto ${port}. En Sparrow cambia también a ${net} y pon ese puerto.`, `cambiar a ${net}`))) return;
+  if (!(await ask(t("Nido se reiniciará en {net}, en el puerto {port}. En Sparrow cambia también a {net} y pon ese puerto.", { net, port }), t("cambiar a {net}", { net })))) return;
   let r;
   try {
     r = await rpc("setnetwork", [net]);
@@ -1139,16 +1452,55 @@ async function switchNetwork(net) {
   if (!r.restarting) return;
   view.stopped = true;
   clearTimeout(refresh.timer);
-  $("tray-status").textContent = "reiniciando";
-  $("system").replaceChildren(el("p", "label", `Reiniciando Nido en ${net}…`));
+  $("tray-status").textContent = t("reiniciando");
+  $("system").replaceChildren(el("p", "label", t("Reiniciando Nido en {net}…", { net })));
   // The app with its own window moves its window there; a browser tab moves itself.
   if (!view.app.supervised) {
     setTimeout(() => { location.href = `${location.protocol}//${location.hostname}:${r.port}/`; }, 2500);
   }
 }
 
+// Choose one of `options` ([value, label]) in a window of the page; null when cancelled.
+function pick(title, options) {
+  return new Promise((resolve) => {
+    const box = $("pick");
+    $("pick-title").textContent = title;
+    const done = (value) => {
+      box.classList.remove("on");
+      view.asking = false;
+      document.removeEventListener("keydown", onKey, true);
+      resolve(value);
+    };
+    const onKey = (e) => {
+      if (e.key !== "Escape") return;
+      e.preventDefault();
+      e.stopPropagation();
+      done(null);
+    };
+    $("pick-options").replaceChildren(...options.map(([value, label]) => {
+      const b = el("button", "key", label);
+      b.onclick = () => done(value);
+      return b;
+    }));
+    $("pick-no").onclick = () => done(null);
+    box.onclick = (e) => { if (e.target === box) done(null); };
+    document.addEventListener("keydown", onKey, true);
+    view.asking = true;
+    box.classList.add("on");
+    $("pick-options").querySelector("button")?.focus();
+  });
+}
+
+async function pickNetwork() {
+  const app = view.app;
+  if (!app?.switchable) return;
+  const others = app.networks.filter((n) => n !== app.network).map((n) => [n, `${n} · ${app.ports[n]}`]);
+  const net = await pick(t("cambiar de red"), others);
+  if (net) switchNetwork(net);
+}
+
 async function stopNido() {
-  if (!(await ask("Nido se apagará y Sparrow no podrá conectarse hasta que lo vuelvas a abrir.", "apagar nido"))) return;
+  if (!(await ask(t("Nido se apagará y Sparrow no podrá conectarse hasta que lo vuelvas a abrir."), t("apagar nido")))) return;
   try {
     await rpc("stop");
   } catch (e) {
@@ -1158,15 +1510,15 @@ async function stopNido() {
   view.stopped = true;
   clearTimeout(refresh.timer);
   $("tray-dot").className = "dot bad";
-  $("tray-status").textContent = "apagado";
-  $("system").replaceChildren(el("p", "label", "Nido está apagado. Para encenderlo, vuelve a abrirlo (o «sudo systemctl start nido» si lo instalaste como servicio)."));
-  toast("Nido apagado");
+  $("tray-status").textContent = t("apagado");
+  $("system").replaceChildren(el("p", "label", t("Nido está apagado. Para encenderlo, vuelve a abrirlo (o «sudo systemctl start nido» si lo instalaste como servicio).")));
+  toast(t("Nido apagado"));
 }
 
 async function switchStore(on, from) {
   try {
     view.filters = await rpc("setfilterstore", on ? [true, from] : [false]);
-    toast(on ? "Guardando los filtros compactos" : "Filtros borrados");
+    toast(on ? t("Guardando los filtros compactos") : t("Filtros borrados"));
   } catch (e) {
     toast(e.message, true);
   }
@@ -1177,15 +1529,27 @@ function renderBar() {
   const o = overall();
   const c = view.chain;
   $("tray-net").textContent = c ? NETWORKS[c.chain] || c.chain : "";
+  // The app switches network and Tor from the bar; Nido as a service only shows them.
+  const app = view.app || {};
+  $("tray-net").disabled = !app.switchable;
+  $("tray-net").title = app.switchable ? t("cambiar de red") : "";
   $("tray-tip").textContent = c ? num(c.blocks) : "—";
   $("tray-peers").textContent = view.peers ? num(view.peers.connected) : "—";
   $("tray-dot").className = `dot ${o.cls === "ok" ? "" : o.cls}`;
   $("tray-status").textContent = o.label;
-  $("tray-tor").hidden = !view.app?.tor?.enabled;
+  const tor = app.tor;
+  const on = !!tor?.enabled;
+  $("tray-tor").hidden = !on && !(app.switchable && tor && !tor.proxy);
+  $("tray-tor").textContent = on ? "tor" : "clearnet";
+  $("tray-tor").classList.toggle("clear", !on);
+  $("tray-tor").disabled = !app.switchable;
+  $("tray-tor").title = on
+    ? t("Bloques y transacciones solo por Tor") + (app.switchable ? ` · ${t("pulsa para pasar a clearnet")}` : "")
+    : t("Sin Tor: los nodos ven la IP de este ordenador · pulsa para usar Tor");
 }
 
 function tick() {
-  $("clock").textContent = new Date().toLocaleString("es-ES", { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
+  $("clock").textContent = new Date().toLocaleString(LOCALE, { weekday: "short", day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" });
 }
 
 // The app's window has no zoom of its own: the page sizes itself with Ctrl (Cmd on a Mac)
@@ -1198,7 +1562,7 @@ function zoomTo(zoom) {
   zoom = Math.round(Math.min(3, Math.max(0.5, zoom)) * 10) / 10;
   if (zoom === view.zoom) return;
   applyZoom(zoom);
-  toast(`tamaño: ${Math.round(zoom * 100)} %`);
+  toast(t("tamaño: {pct} %", { pct: Math.round(zoom * 100) }));
   rpc("setzoom", [zoom]).catch((e) => toast(e.message, true));
 }
 document.addEventListener("keydown", (e) => {
@@ -1238,13 +1602,18 @@ async function refresh() {
       rpc("getblockchaininfo"), rpc("getscanstatus"), rpc("uptime"), rpc("getpeerstatus"), rpc("getfilterstoreinfo"),
       rpc("getdiskusage"),
     ]);
+    // The language the app keeps wins over this window's own storage.
+    if (app.language && app.language !== lang) {
+      applyLanguage(app.language);
+      store.set("nido.lang", lang);
+    }
     Object.assign(view, { chain, wallets, uptime, peers, filters, disk, app });
     showProtect(app);
     $("change-pass").hidden = !app?.password_changeable;
     refresh.failed = false;
   } catch (e) {
     view.chain = null;
-    if (!refresh.failed) toast(e.message === "Failed to fetch" ? "No se puede hablar con Nido. ¿Sigue encendido?" : e.message, true);
+    if (!refresh.failed) toast(e.message === "Failed to fetch" ? t("No se puede hablar con Nido. ¿Sigue encendido?") : e.message, true);
     refresh.failed = true;
   }
   renderWallets();
@@ -1259,6 +1628,9 @@ document.querySelectorAll(".desk .win").forEach((w) => {
   w.addEventListener("mousedown", () => { view.focus[view.ws] = w.dataset.win; paintFocus(); });
 });
 $("help").onclick = (e) => { if (e.target === $("help")) $("help").classList.remove("on"); };
+$("tray-lang").onclick = () => setLanguage(lang === "en" ? "es" : "en");
+$("tray-net").onclick = pickNetwork;
+$("tray-tor").onclick = () => { if (view.app?.switchable) switchTor(!view.app.tor?.enabled); };
 $("url").textContent = location.origin;
 $("copy-url").onclick = () => copy(location.origin);
 
@@ -1280,7 +1652,7 @@ $("show-pass").onclick = () => { auth.shown = !auth.shown; paintAuth(); };
 $("copy-user").onclick = () => copy(auth.user);
 $("copy-pass").onclick = () => copy(auth.password);
 $("change-pass").onclick = async () => {
-  const next = await ask("Nueva contraseña de Nido. Vale al momento: ponla también en Sparrow.", "cambiarla", true);
+  const next = await ask(t("Nueva contraseña de Nido. Vale al momento: ponla también en Sparrow."), t("cambiarla"), true);
   if (next === null) return;
   try {
     await rpc("setrpcpassword", [next]);
@@ -1290,7 +1662,7 @@ $("change-pass").onclick = async () => {
   }
   auth.password = next;
   paintAuth();
-  toast("Contraseña cambiada: ponla también en Sparrow");
+  toast(t("Contraseña cambiada: ponla también en Sparrow"));
   // A browser tab logged in with the old one: reload so the browser asks for the new one.
   try {
     await rpc("uptime");
@@ -1342,6 +1714,7 @@ document.addEventListener("keydown", (e) => {
 document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
 
 setTheme(THEMES.includes(store.get("nido.theme")) ? store.get("nido.theme") : THEMES[0]);
+applyLanguage(store.get("nido.lang"));
 // #1, #2 or #3 in the URL opens that workspace, so each one can be bookmarked.
 const fromHash = () => Number(location.hash.slice(1));
 window.addEventListener("hashchange", () => { if ([1, 2, 3].includes(fromHash())) setWorkspace(fromHash()); });

@@ -794,6 +794,7 @@ pub async fn dispatch(
                     && state.vault.as_ref().is_some_and(|v| !v.encrypted() && !v.skipped()),
                 "plainwallets": state.vault.as_ref().is_some_and(|v| v.plain_wallets()),
                 "zoom": state.desktop.as_ref().map_or(1.0, |d| crate::desktop::saved_zoom(&d.base)),
+                "language": state.desktop.as_ref().and_then(|d| crate::desktop::saved_language(&d.base)),
                 "tor": tor_info(state),
             }))
         }
@@ -824,6 +825,18 @@ pub async fn dispatch(
             };
             crate::desktop::save_zoom(&desktop.base, zoom).map_err(|e| RpcError::new(-1, &e.to_string()))?;
             Ok(json!(zoom))
+        }
+        // Nido's own: the app keeps the language of its interface for every network.
+        "setlanguage" => {
+            let Some(desktop) = &state.desktop else {
+                return Err(RpcError::new(-8, "Only the desktop app keeps the language of its interface"));
+            };
+            let language = params.get(0).and_then(Value::as_str).filter(|l| crate::desktop::LANGUAGES.contains(l));
+            let Some(language) = language else {
+                return Err(RpcError::new(-8, "The language is es or en"));
+            };
+            crate::desktop::save_language(&desktop.base, language).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            Ok(json!(language))
         }
         // The password of the wallets' files. Wrong is Core's "incorrect passphrase".
         "unlockwallets" => {
@@ -1967,6 +1980,33 @@ mod tests {
 
         let service = dispatch(&state(), None, "setzoom", &json!([1.4])).await.unwrap_err();
         assert_eq!(service.code, -8, "only the desktop app keeps it");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_app_keeps_its_language_for_every_network() {
+        let dir = vault_dir("idioma");
+        let app = |network: &str| {
+            let mut s = AppState::new(network, "u", "p", vec![], None, Some(dir.join(network)), None);
+            s.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: true });
+            s
+        };
+        let info = dispatch(&app("signet"), None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["language"], json!(null), "none until one is chosen");
+        assert_eq!(dispatch(&app("signet"), None, "setlanguage", &json!(["en"])).await.unwrap(), json!("en"));
+        let info = dispatch(&app("bitcoin"), None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["language"], json!("en"), "the same language on another network");
+
+        for wrong in [json!(["fr"]), json!([1]), json!([])] {
+            let e = dispatch(&app("signet"), None, "setlanguage", &wrong).await.unwrap_err();
+            assert_eq!((e.code, e.message.as_str()), (-8, "The language is es or en"), "{wrong}");
+        }
+        let info = dispatch(&app("signet"), None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["language"], json!("en"), "a wrong language changes nothing");
+
+        let service = dispatch(&state(), None, "setlanguage", &json!(["en"])).await.unwrap_err();
+        assert_eq!(service.code, -8, "only the desktop app keeps it");
+        assert_eq!(dispatch(&state(), None, "getappinfo", &json!([])).await.unwrap()["language"], json!(null));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
