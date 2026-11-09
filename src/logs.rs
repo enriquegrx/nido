@@ -5,6 +5,9 @@
 //! heights they start or are filled from, the blocks fetched for them (fetched because they paid
 //! the wallets), their descriptors, ids or names, or an RPC error message. Lines that say nothing
 //! are logged with `target: crate::logs::SAFE`; every other line is dropped.
+//!
+//! The `SAFE` lines also go, with or without a password, to registro.log in the data dir: the
+//! anonymous log the page downloads.
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -16,6 +19,9 @@ use tracing_subscriber::prelude::*;
 
 /// Target of the lines kept with the wallets encrypted.
 pub const SAFE: &str = "nido::safe";
+/// Target of the RPC calls logged with the wallets encrypted: kept in nido.log but not in the
+/// anonymous log, where the time of a `sendrawtransaction` would tell when a transaction was sent.
+pub const RPC: &str = "nido::rpc";
 
 /// The log file, when there is one, and where it is.
 static FILE: Mutex<Option<(PathBuf, File)>> = Mutex::new(None);
@@ -23,6 +29,98 @@ static FILE: Mutex<Option<(PathBuf, File)>> = Mutex::new(None);
 static SAFE_ONLY: AtomicBool = AtomicBool::new(false);
 
 const NAME: &str = "nido.log";
+
+/// The anonymous log in the data dir: the `SAFE` lines only, with or without a password on the
+/// wallets, so it can always be downloaded to report a problem.
+const ANON: &str = "registro.log";
+/// The anonymous log before the last time it filled up.
+const ANON_OLD: &str = "registro.1.log";
+/// Bytes after which the anonymous log starts again, its old lines kept in `ANON_OLD`.
+const ANON_MAX: u64 = 2 * 1024 * 1024;
+
+static ANON_FILE: Mutex<Option<Anon>> = Mutex::new(None);
+
+/// The anonymous log being written, started again in a new file once it holds `max` bytes.
+struct Anon {
+    dir: PathBuf,
+    file: Option<File>,
+    size: u64,
+    max: u64,
+}
+
+impl Anon {
+    fn open(dir: &Path, max: u64) -> Option<Self> {
+        let file = open(&dir.join(ANON))?;
+        let size = file.metadata().map_or(0, |m| m.len());
+        Some(Self { dir: dir.to_path_buf(), file: Some(file), size, max })
+    }
+}
+
+impl std::io::Write for Anon {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.size >= self.max {
+            // Closed before it is renamed: Windows renames no open file.
+            self.file = None;
+            match std::fs::rename(self.dir.join(ANON), self.dir.join(ANON_OLD)) {
+                // Deleted meanwhile: nothing to keep, it starts again.
+                Err(e) if e.kind() != std::io::ErrorKind::NotFound => return Err(e),
+                _ => {}
+            }
+            self.size = 0;
+        }
+        if self.file.is_none() {
+            self.file = open(&self.dir.join(ANON));
+        }
+        let file = self.file.as_mut().ok_or_else(|| std::io::Error::other("registro.log"))?;
+        let n = file.write(buf)?;
+        self.size += n as u64;
+        Ok(n)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.file.as_mut().map_or(Ok(()), |file| file.flush())
+    }
+}
+
+struct AnonWriter;
+
+impl std::io::Write for AnonWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        match ANON_FILE.lock().unwrap().as_mut() {
+            Some(anon) => anon.write(buf),
+            None => Ok(buf.len()),
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        ANON_FILE.lock().unwrap().as_mut().map_or(Ok(()), |anon| anon.flush())
+    }
+}
+
+/// The fmt layer of the anonymous log: only the `SAFE` lines, whatever the password.
+fn anon_layer<S, W>(writer: W) -> impl tracing_subscriber::Layer<S>
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+    W: for<'w> tracing_subscriber::fmt::MakeWriter<'w> + 'static,
+{
+    tracing_subscriber::fmt::layer()
+        .with_target(false)
+        .with_ansi(false)
+        .with_writer(writer)
+        .with_filter(LevelFilter::INFO)
+        .with_filter(tracing_subscriber::filter::filter_fn(|meta| meta.target() == SAFE))
+}
+
+/// The anonymous log of `dir`, oldest line first, with each of the user's folders `homes`
+/// written `~`: a path in a line would otherwise tell the user's name.
+pub fn anonymous(dir: &Path, homes: &[&str]) -> String {
+    let mut text: String = [ANON_OLD, ANON].iter().filter_map(|name| std::fs::read_to_string(dir.join(name)).ok()).collect();
+    for home in homes.iter().filter(|h| h.len() > 1) {
+        // Paths are logged quoted too, where each \ of a Windows folder is doubled.
+        text = text.replace(&home.replace('\\', "\\\\"), "~").replace(home, "~");
+    }
+    text
+}
 
 struct Writer;
 
@@ -59,7 +157,9 @@ where
         .with_writer(writer)
         .with_filter(LevelFilter::INFO)
         // Dynamic: a plain filter_fn keeps each line's first answer, and `safe_only` changes.
-        .with_filter(dynamic_filter_fn(move |meta, _| !safe_only.load(Ordering::Relaxed) || meta.target() == SAFE))
+        .with_filter(dynamic_filter_fn(move |meta, _| {
+            !safe_only.load(Ordering::Relaxed) || meta.target() == SAFE || meta.target() == RPC
+        }))
 }
 
 /// The app has no terminal to log to: it writes nido.log in its data dir instead.
@@ -73,7 +173,9 @@ pub fn init(data_dir: Option<&Path>, app: bool) {
     };
     let ansi = file.is_none();
     *FILE.lock().unwrap() = file;
-    tracing_subscriber::registry().with(layer(|| Writer, ansi, &SAFE_ONLY)).init();
+    *ANON_FILE.lock().unwrap() =
+        data_dir.and_then(|dir| std::fs::create_dir_all(dir).ok().and_then(|_| Anon::open(dir, ANON_MAX)));
+    tracing_subscriber::registry().with(layer(|| Writer, ansi, &SAFE_ONLY)).with(anon_layer(|| AnonWriter)).init();
 }
 
 fn set(flag: &AtomicBool, safe_only: bool) {
@@ -134,6 +236,7 @@ mod tests {
             tracing::info!(target: SAFE, "cabeceras sincronizadas hasta 900000");
             tracing::info!("rellenando las alturas 840000 a 840100");
             tracing::debug!(target: SAFE, "cabeceras: detalle");
+            tracing::info!(target: RPC, "getscanstatus -> ok");
         });
         let out = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
         out
@@ -146,6 +249,7 @@ mod tests {
         assert!(out.contains("cabeceras sincronizadas hasta 900000"), "{out}");
         assert!(!out.contains("840000"), "{out}");
         assert!(!out.contains("nido::safe"), "no targets in the log: {out}");
+        assert!(out.contains("getscanstatus -> ok"), "the RPC calls stay in nido.log: {out}");
     }
 
     fn wallet_line() {
@@ -169,6 +273,70 @@ mod tests {
             wallet_line();
             assert_eq!(count(), 2, "and again once the password is removed");
         });
+    }
+
+    #[test]
+    fn the_anonymous_log_keeps_only_the_safe_lines_with_or_without_a_password() {
+        let buffer = Buffer::default();
+        let writer = buffer.clone();
+        let subscriber = tracing_subscriber::registry().with(anon_layer(move || writer.clone()));
+        tracing::subscriber::with_default(subscriber, || {
+            tracing::info!(target: SAFE, "cabeceras sincronizadas hasta 900000");
+            tracing::info!("rellenando las alturas 840000 a 840100");
+            tracing::debug!(target: SAFE, "cabeceras: detalle");
+            tracing::info!(target: RPC, "sendrawtransaction -> ok");
+        });
+        let out = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
+        assert!(out.contains("cabeceras sincronizadas hasta 900000"), "{out}");
+        assert!(!out.contains("840000") && !out.contains("detalle") && !out.contains("nido::safe"), "{out}");
+        // When a transaction was sent can be told from when it was relayed: not in a shared log.
+        assert!(!out.contains("sendrawtransaction"), "no RPC calls: {out}");
+    }
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nido-registro-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn the_anonymous_log_keeps_the_last_two_files_only() {
+        use std::io::Write;
+        let dir = scratch("rota");
+        let mut anon = Anon::open(&dir, 10).unwrap();
+        anon.write_all(b"primera 12345\n").unwrap();
+        anon.write_all(b"segunda\n").unwrap();
+        anon.write_all(b"tercera 12345\n").unwrap();
+        anon.write_all(b"cuarta\n").unwrap();
+        // Full at 10 bytes: «primera» fills the first file, «segunda» and «tercera» the second.
+        assert_eq!(anonymous(&dir, &[]), "segunda\ntercera 12345\ncuarta\n", "the oldest file goes, the order stays");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_log_deleted_while_nido_runs_starts_again() {
+        use std::io::Write;
+        let dir = scratch("borrado");
+        let mut anon = Anon::open(&dir, 10).unwrap();
+        anon.write_all(b"primera 12345\n").unwrap();
+        std::fs::remove_file(dir.join(ANON)).unwrap();
+        anon.write_all(b"segunda\n").unwrap();
+        assert_eq!(anonymous(&dir, &[]), "segunda\n");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_downloaded_log_names_no_user_folder() {
+        let dir = scratch("casa");
+        std::fs::write(dir.join(ANON_OLD), "almacén de filtros en \"C:\\\\Users\\\\ana\\\\Nido\"\n").unwrap();
+        std::fs::write(dir.join(ANON), "no se pudieron guardar los peers en \"/Users/ana/Nido\"\n").unwrap();
+        assert_eq!(anonymous(&dir, &["/Users/ana"]), "almacén de filtros en \"C:\\\\Users\\\\ana\\\\Nido\"\nno se pudieron guardar los peers en \"~/Nido\"\n");
+        assert_eq!(anonymous(&dir, &["C:\\Users\\ana"]), "almacén de filtros en \"~\\\\Nido\"\nno se pudieron guardar los peers en \"/Users/ana/Nido\"\n");
+        // Windows with HOME set too (Git Bash): both folders are written ~.
+        assert_eq!(anonymous(&dir, &["/c/Users/ana", "/Users/ana", "C:\\Users\\ana"]), "almacén de filtros en \"~\\\\Nido\"\nno se pudieron guardar los peers en \"~/Nido\"\n");
+        assert_eq!(anonymous(&scratch("vacia"), &["/Users/ana"]), "", "nothing logged yet");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]

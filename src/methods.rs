@@ -11,7 +11,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use bdk_kyoto::HashCheckpoint;
-use bdk_wallet::bitcoin::{consensus, BlockHash, Transaction, Txid};
+use bdk_wallet::bitcoin::{consensus, BlockHash, Network, Transaction, Txid};
 use serde_json::{json, Value};
 
 use crate::engine::{Engine, ScanState, TxInfo};
@@ -218,6 +218,45 @@ fn fingerprint_of(desc: &str) -> Option<String> {
     let origin = desc.split_once('[')?.1.split_once(']')?.0;
     let fingerprint = origin.split('/').next()?;
     (fingerprint.len() == 8 && fingerprint.chars().all(|c| c.is_ascii_hexdigit())).then(|| fingerprint.to_ascii_lowercase())
+}
+
+/// The anonymous log of this Nido's data dir, with the user's folder written `~`.
+fn anonymous_log(state: &AppState) -> String {
+    let homes: Vec<String> = ["HOME", "USERPROFILE"].iter().filter_map(|k| std::env::var(k).ok()).collect();
+    let homes: Vec<&str> = homes.iter().map(String::as_str).collect();
+    state.data_dir.as_deref().map_or_else(String::new, |dir| crate::logs::anonymous(dir, &homes))
+}
+
+/// Save `text` in `dir` as `name`, a plain file name, or as `name` with -2, -3… before its
+/// extension if that file exists: nothing is replaced.
+fn save_log(dir: &std::path::Path, name: &str, text: &str) -> std::io::Result<std::path::PathBuf> {
+    let plain = name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+    let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
+    if !plain || stem.is_empty() || name.contains("..") {
+        return Err(std::io::Error::other(format!("not a file name: {name:?}")));
+    }
+    std::fs::create_dir_all(dir)?;
+    for n in 1.. {
+        let file = if n == 1 { name.to_string() } else { format!("{stem}-{n}.{ext}") };
+        let path = dir.join(file);
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
+            Ok(mut out) => return std::io::Write::write_all(&mut out, text.as_bytes()).map(|_| path),
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => return Err(e),
+        }
+    }
+    unreachable!()
+}
+
+/// Where a scan of all the history a wallet can have starts: the height its address type
+/// was activated on mainnet (segwit 481824, taproot 709632), with a timestamp a day before
+/// it to import as its birthday. Legacy addresses and other chains: their start.
+fn full_scan_from(desc: &str, network: Network) -> (u32, i64) {
+    match crate::headers::script_floor(desc, network) {
+        481_824 => (481_824, 1_503_446_400),
+        709_632 => (709_632, 1_636_761_600),
+        _ => (0, 0),
+    }
 }
 
 /// The seed and account of a single-key descriptor's account xpub (depth 3, m/purpose'/coin'/N'):
@@ -577,6 +616,8 @@ pub async fn dispatch(
                 v["blocks_with_txs"] = json!(with_txs);
                 v["wallet"] = json!(id);
                 v["fingerprint"] = json!(fingerprint_of(e.external()));
+                v["start"] = json!(e.start_height());
+                v["full_from"] = json!(full_scan_from(e.external(), state.network_kind).0);
                 // The accounts of one seed share `seed`, so the page shows them as one wallet.
                 if let Some((seed, n)) = account_of(e.external()) {
                     v["seed"] = json!(seed.to_string());
@@ -602,6 +643,37 @@ pub async fn dispatch(
             let name = params.get(1).and_then(Value::as_str).unwrap_or("");
             let kept = state.names.set(id, name).map_err(|e| RpcError::new(-8, &e.to_string()))?;
             Ok(json!({ "wallet": id, "name": kept }))
+        }
+        // Nido's own: scan a wallet (by its id in getscanstatus) again from where its address
+        // type starts, as Sparrow's re-import with an earlier birthday does. Its descriptors
+        // keep that birthday, so a restart or Sparrow's next import do not undo it.
+        "rescanwallet" => {
+            let id = param_str(params, 0);
+            let Some(engine) = engines(state).await.into_iter().find(|e| e.id() == id) else {
+                return Err(RpcError::new(-18, "Unknown wallet: use an id from getscanstatus"));
+            };
+            let external = engine.external().to_string();
+            let (_, birthday) = full_scan_from(&external, state.network_kind);
+            let entries = state.set_birthday(&[&external, &external.replace("/0/*", "/1/*")], birthday);
+            let Some(pair) = descriptor_pairs(&entries).into_iter().next() else {
+                return Err(RpcError::new(-4, "This wallet cannot be scanned again: import it again from Sparrow"));
+            };
+            maybe_start_engine(state, &pair).await;
+            let from = engines(state).await.iter().find(|e| e.id() == id).map(|e| e.start_height());
+            Ok(json!({ "wallet": id, "from": from }))
+        }
+        // Nido's own: the anonymous log, for the page to download.
+        "getlogs" => Ok(json!({ "text": anonymous_log(state) })),
+        // Nido's own: save the anonymous log in Downloads as the given file name. Only for the
+        // app's window, which downloads nothing by itself.
+        "savelogs" => {
+            if !state.desktop.as_ref().is_some_and(|d| d.supervised) {
+                return Err(RpcError::new(-8, "Only Nido's app saves the log: download it from the page"));
+            }
+            let dir = crate::desktop::downloads_dir(|k| std::env::var(k).ok())
+                .ok_or_else(|| RpcError::new(-1, "No Downloads folder"))?;
+            let path = save_log(&dir, param_str(params, 0), &anonymous_log(state)).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            Ok(json!({ "path": path }))
         }
         // Nido's own: forget a wallet (by its id in getscanstatus), its scan, saved state, name
         // and imported descriptors. Sparrow imports it again if it still has it open.
@@ -1170,7 +1242,6 @@ fn chain_progress(tip_time: u32, genesis_time: u32, now: u64) -> f64 {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bdk_wallet::bitcoin::Network;
     use crate::state::AppState;
 
     #[test]
@@ -1528,6 +1599,69 @@ mod tests {
         assert_eq!(fingerprint_of(&format!("wpkh([73c5da0a]{key}")).as_deref(), Some("73c5da0a"));
         assert_eq!(fingerprint_of(DESC_A), None);
         assert_eq!(fingerprint_of("wpkh([zz/84h]xpub)"), None, "not a fingerprint");
+    }
+
+    #[tokio::test]
+    async fn the_page_gets_the_anonymous_log_and_only_the_app_saves_it() {
+        let dir = vault_dir("registro");
+        std::fs::write(dir.join("registro.log"), "cabeceras sincronizadas hasta 900000\n").unwrap();
+        let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        let logs = dispatch(&s, None, "getlogs", &json!([])).await.unwrap();
+        assert_eq!(logs, json!({ "text": "cabeceras sincronizadas hasta 900000\n" }));
+        let refused = dispatch(&s, None, "savelogs", &json!(["nido-registro.log"])).await.unwrap_err();
+        assert_eq!((refused.code, refused.message.as_str()), (-8, "Only Nido's app saves the log: download it from the page"));
+        let none = AppState::new("regtest", "u", "p", vec![], None, None, None);
+        assert_eq!(dispatch(&none, None, "getlogs", &json!([])).await.unwrap(), json!({ "text": "" }));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_saved_log_never_replaces_a_file_nor_leaves_its_folder() {
+        let dir = vault_dir("descargas");
+        let first = save_log(&dir, "nido-registro-2026-11-09.log", "uno").unwrap();
+        let second = save_log(&dir, "nido-registro-2026-11-09.log", "dos").unwrap();
+        assert_eq!(first, dir.join("nido-registro-2026-11-09.log"));
+        assert_eq!(second, dir.join("nido-registro-2026-11-09-2.log"));
+        assert_eq!(std::fs::read_to_string(&first).unwrap(), "uno");
+        assert_eq!(std::fs::read_to_string(&second).unwrap(), "dos");
+        for name in ["../fuera.log", "a/b.log", "", ".log"] {
+            assert!(save_log(&dir, name, "x").is_err(), "{name}");
+        }
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_full_scan_starts_where_the_address_type_could_first_be_paid() {
+        let main = Network::Bitcoin;
+        assert_eq!(full_scan_from("wpkh(X/0/*)", main), (481_824, 1_503_446_400));
+        assert_eq!(full_scan_from("sh(wpkh(X/0/*))", main), (481_824, 1_503_446_400));
+        assert_eq!(full_scan_from("wsh(multi(2,X/0/*,Y/0/*))", main), (481_824, 1_503_446_400));
+        assert_eq!(full_scan_from("tr(X/0/*)", main), (709_632, 1_636_761_600));
+        assert_eq!(full_scan_from("pkh(X/0/*)", main), (0, 0), "legacy: from the start of the chain");
+        assert_eq!(full_scan_from("wpkh(X/0/*)", Network::Signet), (0, 0), "other chains: from their start");
+    }
+
+    #[tokio::test]
+    async fn a_wallet_is_scanned_again_from_where_its_address_type_starts() {
+        let dir = vault_dir("reescanear");
+        let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([account(7, 0, json!("now"))])).await.unwrap();
+        let id = engines(&s).await[0].id();
+        let status = dispatch(&s, None, "getscanstatus", &json!([])).await.unwrap();
+        assert_eq!((&status[0]["start"], &status[0]["full_from"]), (&json!(0), &json!(0)), "{status}");
+
+        let unknown = dispatch(&s, None, "rescanwallet", &json!(["0000000000000000"])).await.unwrap_err();
+        assert_eq!((unknown.code, unknown.message.as_str()), (-18, "Unknown wallet: use an id from getscanstatus"));
+
+        let r = dispatch(&s, None, "rescanwallet", &json!([id])).await.unwrap();
+        assert_eq!(r, json!({ "wallet": id, "from": 0 }));
+        // The earlier birthday is kept with its descriptors, so a restart scans from it too.
+        let descs = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false])).await.unwrap();
+        let stamps: Vec<&Value> = descs["descriptors"].as_array().unwrap().iter().map(|d| &d["timestamp"]).collect();
+        assert_eq!(stamps, vec![&json!(0), &json!(0)]);
+        assert_eq!(engines(&s).await.len(), 1, "still one wallet");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]

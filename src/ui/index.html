@@ -285,6 +285,7 @@ ol li { margin: 0 0 6px; }
       <span>c</span><span>copiar su primera dirección</span>
       <span>o</span><span>ocultar o mostrar la primera dirección</span>
       <span>x</span><span>borrar la wallet de Nido</span>
+      <span>r</span><span>escanear toda la historia de la wallet</span>
       <span>t</span><span>cambiar de tema</span>
       <span id="zoom-keys" hidden>ctrl + · − · 0</span><span id="zoom-help" hidden>más grande, más pequeño, normal</span>
       <span>? · esc</span><span>mostrar u ocultar esta ayuda</span>
@@ -586,6 +587,13 @@ function renderDetail() {
     el("span", "", "huella"), el("span", "", w.fingerprint || "—"));
 
   const parts = [nameRow, big, sats, el("div", "hr"), scan, el("div", "hr"), el("div", "section", "## wallet"), info];
+  if (canScanAll(w)) {
+    const all = el("div", "label");
+    const r = el("button", "key", "r escanear todo");
+    r.onclick = () => scanAll(w);
+    all.append(`¿No encuentras tus fondos? Nido puede escanear esta wallet desde ${since(w.full_from)}. `, r);
+    parts.push(all);
+  }
   const group = groupOf(w);
   if (group.length > 1) {
     const total = group.reduce((s, a) => s + (a.balance_sat || 0), 0);
@@ -806,6 +814,7 @@ function renderNido() {
 
   if (app?.tor) renderTor(box, app);
   if (app?.encryptable) renderEncryption(box, app);
+  renderLogs(box);
 
   box.append(el("div", "hr"), el("div", "section", "## apagar"));
   const stop = el("button", "key", "apagar nido");
@@ -862,6 +871,38 @@ async function switchTor(on) {
   $("system").replaceChildren(el("p", "label", on ? "Reiniciando Nido con Tor…" : "Reiniciando Nido sin Tor…"));
   // The app with its own window opens it again; a browser tab reloads itself.
   if (!view.app.supervised) setTimeout(() => location.reload(), 2500);
+}
+
+// The anonymous log, to report a problem: what it tells and what it never does.
+function renderLogs(box) {
+  box.append(el("div", "hr"), el("div", "section", "## registros"),
+    el("p", "label", "Para contar un problema, descarga el registro de Nido y compártelo. Es anónimo y guarda solo los últimos días de uso."),
+    el("p", "label", "Incluye: cuándo arranca y se apaga Nido, el avance de las cabeceras y los filtros, los nodos de la red a los que se conecta (sus IP públicas), si usa Tor, los reinicios, los errores, cuántas wallets tiene, la dirección local en la que escucha y la del proxy SOCKS5 si le diste uno."),
+    el("p", "label", "No incluye: tus wallets ni sus nombres, direcciones, saldos o transacciones, desde dónde se escanean ni qué bloques se piden para ellas, lo que Sparrow le pide a Nido ni cuándo, la IP pública de este ordenador ni el nombre de tu usuario."));
+  const b = el("button", "key", "descargar registro");
+  b.onclick = downloadLogs;
+  box.append(el("div", "choices"));
+  box.lastChild.append(b);
+}
+
+async function downloadLogs() {
+  const name = `nido-registro-${new Date().toISOString().slice(0, 10)}.log`;
+  try {
+    // The app's window downloads nothing by itself: Nido saves it in Downloads.
+    if (view.app?.supervised) {
+      const r = await rpc("savelogs", [name]);
+      toast(`Registro guardado en ${r.path}`);
+      return;
+    }
+    const { text } = await rpc("getlogs");
+    const a = document.createElement("a");
+    a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
+    a.download = name;
+    a.click();
+    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  } catch (e) {
+    toast(e.message, true);
+  }
 }
 
 function renderEncryption(box, app) {
@@ -1001,6 +1042,30 @@ async function removeWallet(w) {
     return;
   }
   toast(`${w.name || "Wallet"} borrada de Nido`);
+  refresh();
+}
+
+// A wallet scanned from later than the first block its address type could be paid in.
+function canScanAll(w) {
+  return w.start != null && w.full_from != null && w.start > w.full_from;
+}
+
+// Where a full scan starts, in words: the activation of segwit or taproot, or the chain's start.
+function since(height) {
+  const when = { 481824: "agosto de 2017, cuando llegó segwit", 709632: "noviembre de 2021, cuando llegó taproot" }[height];
+  return when ? `el bloque ${num(height)} (${when})` : "el principio de la cadena";
+}
+
+async function scanAll(w) {
+  const name = w.name ? `«${w.name}»` : "esta wallet";
+  if (!(await ask(`Nido escaneará ${name} desde ${since(w.full_from)}, el primer bloque en que su tipo de dirección pudo recibir pagos. Tarda: con la wallet de prueba, unos 10 min sin Tor y más de 30 con Tor, y más si la wallet tiene muchas transacciones. Mientras, Sparrow sigue funcionando y los pagos que aparezcan le llegarán solos.`, "escanear todo"))) return;
+  try {
+    await rpc("rescanwallet", [w.wallet]);
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  toast(`${w.name || "Wallet"}: escaneando desde ${since(w.full_from)}`);
   refresh();
 }
 
@@ -1262,6 +1327,7 @@ document.addEventListener("keydown", (e) => {
     case "c": if (view.ws === 1 && w?.first_address) copy(w.first_address); break;
     case "o": if (view.ws === 1) toggleAddress(); break;
     case "x": if (view.ws === 1 && w) removeWallet(w); break;
+    case "r": if (view.ws === 1 && w && canScanAll(w)) scanAll(w); break;
     case "t": {
       const cur = THEMES.indexOf(document.documentElement.dataset.theme);
       setTheme(THEMES[(cur + 1) % THEMES.length], true);

@@ -10,7 +10,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use bdk_wallet::bitcoin::Network;
-use serde_json::Value;
+use serde_json::{json, Value};
 use tokio::sync::RwLock;
 
 use crate::engine::Engine;
@@ -198,6 +198,23 @@ impl AppState {
             list.retain(|e| !gone.contains(&bare(e.get("desc").and_then(Value::as_str).unwrap_or(""))));
         }
         self.save_wallets(&wallets);
+    }
+
+    /// Give the given descriptors (compared without their checksum) the birthday `timestamp`
+    /// in every Core wallet, and return their entries as they are now.
+    pub fn set_birthday(&self, descs: &[&str], timestamp: i64) -> Vec<Value> {
+        let bare = |d: &str| d.split('#').next().unwrap_or("").to_string();
+        let wanted: Vec<String> = descs.iter().map(|d| bare(d)).collect();
+        let mut wallets = self.wallets.lock().unwrap();
+        let mut changed = Vec::new();
+        for entry in wallets.values_mut().flatten() {
+            if wanted.contains(&bare(entry.get("desc").and_then(Value::as_str).unwrap_or(""))) {
+                entry["timestamp"] = json!(timestamp);
+                changed.push(entry.clone());
+            }
+        }
+        self.save_wallets(&wallets);
+        changed
     }
 
     /// The descriptors imported into every Core wallet.

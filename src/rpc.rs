@@ -84,7 +84,7 @@ async fn handle_one(state: &AppState, wallet: Option<&str>, req: &Value) -> Valu
         Ok(result) => {
             match crate::logs::tells_wallets() {
                 true => tracing::info!(wallet = ?wallet, "{method} -> ok"),
-                false => tracing::info!(target: crate::logs::SAFE, "{method} -> ok"),
+                false => tracing::info!(target: crate::logs::RPC, "{method} -> ok"),
             }
             json!({"result": result, "error": Value::Null, "id": id, "jsonrpc": "2.0"})
         }
@@ -92,7 +92,7 @@ async fn handle_one(state: &AppState, wallet: Option<&str>, req: &Value) -> Valu
             // The message can quote an address or a descriptor: not in a safe log.
             match crate::logs::tells_wallets() {
                 true => tracing::warn!(wallet = ?wallet, "{method} -> error {} {}", e.code, e.message),
-                false => tracing::warn!(target: crate::logs::SAFE, "{method} -> error {}", e.code),
+                false => tracing::warn!(target: crate::logs::RPC, "{method} -> error {}", e.code),
             }
             // Bitcoin Core OMITS "result" on errors (keys: error, id, jsonrpc).
             json!({

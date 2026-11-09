@@ -41,6 +41,13 @@ pub fn base_dir(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     })
 }
 
+/// The user's Downloads folder, where the app saves what the page downloads: the window
+/// downloads nothing by itself. `env` reads an environment variable.
+pub fn downloads_dir(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    let home = if cfg!(windows) { env("USERPROFILE") } else { env("HOME") };
+    Some(PathBuf::from(home?).join("Downloads"))
+}
+
 /// The per-user folder for `network`'s data: each network keeps its own.
 pub fn data_dir(network: &str, env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     Some(base_dir(env)?.join(network))
@@ -216,6 +223,13 @@ mod tests {
         std::fs::write(base.join("red"), "regtest\n").unwrap();
         assert_eq!(saved_network(&base), None, "only the app's networks are taken");
         std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn downloads_go_in_the_users_downloads_folder() {
+        let home = |k: &str| (k == "HOME" || k == "USERPROFILE").then(|| "/home/ana".to_string());
+        assert_eq!(downloads_dir(home), Some(PathBuf::from("/home/ana/Downloads")));
+        assert_eq!(downloads_dir(|_| None), None);
     }
 
     #[test]
