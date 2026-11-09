@@ -440,6 +440,9 @@ const EN = {
   "la he olvidado": "I forgot it",
   "apagar nido": "shut down nido",
   "visita ·": "tour ·",
+  "## visita": "## tour",
+  "ver la visita": "see the tour",
+  "Lo que hay en cada escritorio y dónde ver la contraseña para Sparrow.": "What each desktop holds and where to see the password for Sparrow.",
   "saltar": "skip",
   "siguiente": "next",
   "empezar": "start",
@@ -1234,6 +1237,12 @@ function renderNido() {
   if (app?.tor) renderTor(box, app);
   if (app?.encryptable) renderEncryption(box, app);
   renderLogs(box);
+
+  box.append(el("div", "hr"), el("div", "section", t("## visita")));
+  const again = el("button", "key", t("ver la visita"));
+  again.onclick = () => tour(0);
+  box.append(el("div", "choices"), el("p", "label", t("Lo que hay en cada escritorio y dónde ver la contraseña para Sparrow.")));
+  box.lastChild.previousSibling.append(again);
 
   box.append(el("div", "hr"), el("div", "section", t("## apagar")));
   const stop = el("button", "key", t("apagar nido"));
