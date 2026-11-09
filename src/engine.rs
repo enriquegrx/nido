@@ -140,6 +140,20 @@ pub struct Engine {
     /// transaction of it; the rest were false positives of the filters.
     blocks_fetched: AtomicU64,
     blocks_with_txs: AtomicU64,
+    /// Blocks its filters matched that are still to download and apply, by pass: the
+    /// balance changes only once they are all in.
+    pending_shared: AtomicU64,
+    pending_gap: AtomicU64,
+    /// Of those, the ones already in, by pass, until the pass has them all.
+    done_shared: AtomicU64,
+    done_gap: AtomicU64,
+}
+
+/// The two passes that download blocks for a wallet: the shared scan, and its gap's fill.
+#[derive(Clone, Copy)]
+pub enum Pass {
+    Shared,
+    Gap,
 }
 
 /// History a wallet that joined the shared scan late still lacks: from its start up to
@@ -285,6 +299,10 @@ impl Engine {
             gap: std::sync::Mutex::new(None),
             blocks_fetched: AtomicU64::new(0),
             blocks_with_txs: AtomicU64::new(0),
+            pending_shared: AtomicU64::new(0),
+            pending_gap: AtomicU64::new(0),
+            done_shared: AtomicU64::new(0),
+            done_gap: AtomicU64::new(0),
         })
     }
 
@@ -470,8 +488,9 @@ impl Engine {
     pub async fn scan_state(&self) -> ScanState {
         match self.gap() {
             Some(gap) if gap.running => return ScanState::Filling(gap),
-            Some(gap) if self.synced.load(Ordering::Relaxed) => return ScanState::Queued(gap),
-            _ => {}
+            // Its earlier blocks wait for their turn, whether the shared scan synced it yet or not.
+            Some(gap) => return ScanState::Queued(gap),
+            None => {}
         }
         if self.is_synced() {
             return ScanState::Synced { tip: self.tip().await.0 };
@@ -523,6 +542,53 @@ impl Engine {
         if with_txs {
             self.blocks_with_txs.fetch_add(1, Ordering::Relaxed);
         }
+    }
+
+    fn pending(&self, pass: Pass) -> &AtomicU64 {
+        match pass {
+            Pass::Shared => &self.pending_shared,
+            Pass::Gap => &self.pending_gap,
+        }
+    }
+
+    fn done(&self, pass: Pass) -> &AtomicU64 {
+        match pass {
+            Pass::Shared => &self.done_shared,
+            Pass::Gap => &self.done_gap,
+        }
+    }
+
+    /// A filter of `pass` matched this wallet: its block is to download.
+    pub fn block_matched(&self, pass: Pass) {
+        self.pending(pass).fetch_add(1, Ordering::Relaxed);
+    }
+
+    /// A block `pass` was waiting for is in (or gone with a reorg).
+    pub fn block_done(&self, pass: Pass) {
+        match self.pending(pass).try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)) {
+            // The last one: the pass has its blocks, and the next pass counts from zero.
+            Ok(1) => self.done(pass).store(0, Ordering::Relaxed),
+            Ok(_) => {
+                self.done(pass).fetch_add(1, Ordering::Relaxed);
+            }
+            Err(_) => {}
+        }
+    }
+
+    /// The node of `pass` stopped with blocks still to download: the next one matches them again.
+    pub fn blocks_dropped(&self, pass: Pass) {
+        self.pending(pass).store(0, Ordering::Relaxed);
+        self.done(pass).store(0, Ordering::Relaxed);
+    }
+
+    /// Blocks matched for this wallet that are still to download and apply.
+    pub fn blocks_pending(&self) -> u64 {
+        self.pending_shared.load(Ordering::Relaxed) + self.pending_gap.load(Ordering::Relaxed)
+    }
+
+    /// Blocks of the passes still running that are already in.
+    pub fn blocks_done(&self) -> u64 {
+        self.done_shared.load(Ordering::Relaxed) + self.done_gap.load(Ordering::Relaxed)
     }
 
     /// Blocks downloaded for this wallet since Nido started, and how many held its transactions.
@@ -966,6 +1032,55 @@ mod tests {
         assert!(engine.idle_secs().unwrap() < 500);
         engine.gap.lock().unwrap().as_mut().unwrap().moved_at = old - 100;
         assert!(engine.idle_secs().unwrap() >= 600);
+    }
+
+    fn test_engine() -> Engine {
+        use bdk_wallet::bitcoin::bip32::{Xpriv, Xpub};
+        let secp = bdk_wallet::bitcoin::secp256k1::Secp256k1::new();
+        let xpub = Xpub::from_priv(&secp, &Xpriv::new_master(Network::Regtest, &[7; 32]).unwrap());
+        Engine::open(
+            &format!("wpkh({xpub}/0/*)"),
+            &format!("wpkh({xpub}/1/*)"),
+            Network::Regtest,
+            HashCheckpoint::from_genesis(Network::Regtest),
+            10,
+            None,
+            Arc::new(ScanLink::default()),
+        )
+        .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_wallet_waiting_for_its_gap_is_queued_synced_or_not() {
+        let engine = test_engine();
+        engine.begin_gap(100);
+        // Joined while the shared scan still runs: it waits for its turn all the same.
+        assert!(matches!(engine.scan_state().await, ScanState::Queued(_)));
+        engine.synced.store(true, Ordering::Relaxed);
+        assert!(matches!(engine.scan_state().await, ScanState::Queued(_)));
+        engine.gap_progress(1);
+        assert!(matches!(engine.scan_state().await, ScanState::Filling(_)));
+    }
+
+    #[test]
+    fn a_wallet_counts_the_blocks_it_still_waits_for() {
+        let engine = test_engine();
+        assert_eq!(engine.blocks_pending(), 0);
+        for _ in 0..3 {
+            engine.block_matched(Pass::Shared);
+        }
+        engine.block_matched(Pass::Gap);
+        assert_eq!(engine.blocks_pending(), 4);
+        engine.block_done(Pass::Shared);
+        assert_eq!((engine.blocks_done(), engine.blocks_pending()), (1, 3));
+        // A node that stops drops its blocks: they are matched again by the next one.
+        engine.blocks_dropped(Pass::Shared);
+        assert_eq!((engine.blocks_done(), engine.blocks_pending()), (0, 1));
+        // The last block of a pass: it is done, and the next pass counts from zero.
+        engine.block_done(Pass::Gap);
+        assert_eq!((engine.blocks_done(), engine.blocks_pending()), (0, 0));
+        engine.block_done(Pass::Gap);
+        assert_eq!(engine.blocks_pending(), 0, "never below zero");
     }
 
     #[test]

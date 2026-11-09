@@ -26,7 +26,7 @@ use bip157::{Event, GossipMonitorRequestBuilder, IndexedBlock, IndexedFilter, Sy
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use crate::engine::{Engine, Gap, ScanLink};
+use crate::engine::{Engine, Gap, Pass, ScanLink};
 use crate::filter_store::SharedStore;
 use crate::headers::HeaderChain;
 use crate::peer_book::{self, PeerBook};
@@ -94,6 +94,7 @@ impl Scanner {
             start_at: None,
             gaps: VecDeque::new(),
             filling: None,
+            scanned: false,
         };
         Scanner { tx, link, task: std::sync::Mutex::new(Some(task)) }
     }
@@ -266,8 +267,6 @@ struct Node {
     gossip: bool,
     /// The last time the filters reached the tip, while no filter came after it.
     at_tip: Option<SyncUpdate>,
-    /// Whether the filters reached the tip at least once.
-    reached_tip: bool,
 }
 
 struct Task {
@@ -286,6 +285,10 @@ struct Task {
     gaps: VecDeque<Arc<Engine>>,
     /// The wallet whose gap is being filled.
     filling: Option<Arc<Engine>>,
+    /// Whether the shared scan reached the tip once. The gaps wait for it, and not again
+    /// after a node restart: with Tor, a block that fails restarts the node, and the gap
+    /// queued behind would wait for a whole new pass.
+    scanned: bool,
 }
 
 impl Task {
@@ -294,7 +297,11 @@ impl Task {
         stall_check.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
         loop {
             tokio::select! {
-                _ = stall_check.tick() => self.check_stall().await,
+                _ = stall_check.tick() => {
+                    self.check_stall().await;
+                    // A gap whose turn came while nothing was there to start it.
+                    self.next_gap();
+                }
                 command = self.rx.recv() => match command {
                     Some(command) => self.command(command).await,
                     None => return,
@@ -423,7 +430,6 @@ impl Task {
             union: HashSet::new(),
             gossip: false,
             at_tip: None,
-            reached_tip: false,
         });
         self.rebuild_union();
         let spks = self.slots.iter().flat_map(|s| s.engine.gossip_spks().iter().cloned()).collect();
@@ -445,6 +451,9 @@ impl Task {
     fn stop_node(&mut self) {
         if let Some(node) = self.node.take() {
             let _ = node.requester.shutdown();
+        }
+        for slot in &self.slots {
+            slot.engine.blocks_dropped(Pass::Shared);
         }
         self.events = None;
         self.info = None;
@@ -502,6 +511,9 @@ impl Task {
         if ids.is_empty() {
             return;
         }
+        for slot in self.slots.iter().filter(|s| ids.contains(&s.id)) {
+            slot.engine.block_matched(Pass::Shared);
+        }
         let source = &node.source;
         node.blocks.push(filter.block_hash(), |hash| source.request(hash));
         node.matched.push_back(ids);
@@ -518,7 +530,13 @@ impl Task {
                 break;
             };
             let ids = node.matched.pop_front().unwrap_or_default();
-            let block = match fetch(source, hash, pending).await {
+            let fetched = fetch(source, hash, pending).await;
+            if matches!(fetched, Fetched::Block(_) | Fetched::Reorganized) {
+                for slot in self.slots.iter().filter(|s| ids.contains(&s.id)) {
+                    slot.engine.block_done(Pass::Shared);
+                }
+            }
+            let block = match fetched {
                 Fetched::Block(block) => block,
                 Fetched::Reorganized => continue,
                 // Going on without it would lose the wallets' transactions in it: start the
@@ -544,7 +562,7 @@ impl Task {
         let events = std::mem::take(&mut node.chain_events);
         let node_from = node.from;
         node.at_tip = Some(update.clone());
-        node.reached_tip = true;
+        self.scanned = true;
         for slot in &mut self.slots {
             for event in &events {
                 slot.scan.apply_chain_event(event);
@@ -575,9 +593,10 @@ impl Task {
     }
 
     /// Fill the next gap in the queue, one at a time and once the shared scan reached the
-    /// tip, so the gaps do not slow down the wallets being scanned.
+    /// tip a first time, so the gaps do not slow down the first scan of the wallets. A node
+    /// restarted later (a failed block, a stall) does not hold them back again.
     fn next_gap(&mut self) {
-        if self.filling.is_some() || !self.node.as_ref().is_some_and(|n| n.reached_tip) {
+        if self.filling.is_some() || !self.scanned {
             return;
         }
         let Some(engine) = self.gaps.pop_front() else { return };
@@ -715,6 +734,7 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSe
                 }
                 engine.gap_progress(height);
                 if scan.matches(&filter) {
+                    engine.block_matched(Pass::Gap);
                     blocks.push(filter.block_hash(), |hash| source.request(hash));
                 }
             }
@@ -734,9 +754,10 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSe
             match fetch(&source, hash, pending).await {
                 Fetched::Block(block) => {
                     engine.count_block(scan.apply_block(&block));
+                    engine.block_done(Pass::Gap);
                     engine.gap_progress(gap.from);
                 }
-                Fetched::Reorganized => {}
+                Fetched::Reorganized => engine.block_done(Pass::Gap),
                 // A block of the gap that cannot be had: fill the gap again rather than
                 // without it.
                 Fetched::Failed | Fetched::Stopped => {
@@ -751,6 +772,7 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSe
     }
     let _ = requester.shutdown();
     crate::mem::release_freed_later();
+    engine.blocks_dropped(Pass::Gap);
     let _ = tx.send(Command::GapDone(engine, update));
 }
 
@@ -797,6 +819,7 @@ async fn fill_gap_from_store(config: &NodeConfig, engine: &Arc<Engine>, gap: Gap
         let filter = BlockFilter::new(&content);
         // A filter that cannot be decoded is checked by its block instead.
         if filter.match_any(&hash, scan.scripts().iter().map(|s| s.as_bytes())).unwrap_or(true) {
+            engine.block_matched(Pass::Gap);
             blocks.push(hash, |hash| source.request(hash));
         }
         if height % 1_000 == 0 {
@@ -808,14 +831,16 @@ async fn fill_gap_from_store(config: &NodeConfig, engine: &Arc<Engine>, gap: Gap
         match fetch(&source, hash, pending).await {
             Fetched::Block(block) => {
                 engine.count_block(scan.apply_block(&block));
+                engine.block_done(Pass::Gap);
                 engine.gap_progress(gap.from);
             }
-            Fetched::Reorganized => {}
+            Fetched::Reorganized => engine.block_done(Pass::Gap),
             Fetched::Failed | Fetched::Stopped => complete = false,
         }
     }
     let _ = requester.shutdown();
     crate::mem::release_freed_later();
+    engine.blocks_dropped(Pass::Gap);
     complete.then(|| scan.finish())
 }
 

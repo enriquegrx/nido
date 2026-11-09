@@ -183,6 +183,9 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
   font-size: 11px; line-height: 16px; cursor: pointer; background: transparent;
 }
 .key:hover { border-color: var(--accent); color: var(--accent); }
+.blocks { margin-top: 8px; }
+/* the keyboard shortcut of a button, apart from its word */
+.key kbd { font: inherit; font-weight: 700; color: var(--accent); }
 .tabs { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin-bottom: 12px; }
 .tab {
   padding: 1px 8px; border: 1px solid var(--muted); color: var(--fg-dim); background: transparent;
@@ -363,6 +366,14 @@ const el = (tag, cls, text) => {
   if (text !== undefined) e.textContent = text;
   return e;
 };
+// A button whose label starts with its keyboard shortcut, «e renombrar»: the key shows as a key.
+const shortcut = (label) => {
+  const b = el("button", "key");
+  const [, key, word] = label.match(/^(\S) (.+)$/) || [];
+  if (!key) b.textContent = label;
+  else b.append(el("kbd", "", key), ` ${word}`);
+  return b;
+};
 const bytes = (n) => {
   const units = ["B", "KB", "MB", "GB", "TB"];
   let i = 0;
@@ -446,6 +457,18 @@ const EN = {
   "En cola": "Queued",
   "revisará los bloques {from} a {to}": "will check blocks {from} to {to}",
   "Revisando bloques anteriores · {pct} %": "Checking earlier blocks · {pct} %",
+  "bajando {n}": "downloading {n}",
+  "bloques · {done} de {total}": "blocks · {done} of {total}",
+  "bloques · esperando a los filtros · {n} por bajar hasta ahora": "blocks · waiting for the filters · {n} to download so far",
+  "Esta wallet tiene {n} cuentas. ¿Borras de Nido todas o solo la cuenta {a}?": "This wallet has {n} accounts. Remove all of them from Nido, or only account {a}?",
+  "las {n} cuentas": "all {n} accounts",
+  "solo la cuenta {a}": "only account {a}",
+  "Nido dejará de escanear las {n} cuentas de {name} y borrará lo que sabe de ellas. Tus claves y tus fondos no se tocan: están en Sparrow. Si Sparrow la tiene abierta, la volverá a importar al conectarse: ciérrala antes en Sparrow.": "Nido will stop scanning the {n} accounts of {name} and delete what it knows about them. Your keys and funds are not touched: they are in Sparrow. If Sparrow has it open, it will import it again when it connects: close it in Sparrow first.",
+  "borrarlas": "remove them",
+  "bajando {n} bloques": "downloading {n} blocks",
+  "Bajando bloques · quedan {n}": "Downloading blocks · {n} left",
+  "Los filtros ya están revisados. El saldo se actualizará al llegar todos los bloques, que por Tor tardan más.": "The filters are checked. The balance will update once every block is in, which takes longer over Tor.",
+  "Los filtros ya están revisados. El saldo se actualizará al llegar todos los bloques.": "The filters are checked. The balance will update once every block is in.",
   "sin nombre": "unnamed",
   "{n} cuentas": "{n} accounts",
   "Todavía no hay wallets": "No wallets yet",
@@ -761,6 +784,18 @@ function eta(w) {
 
 const ago = (secs) => (secs < 60 ? t("hace un momento") : t("hace {d}", { d: duration(secs) }));
 
+// The filters are checked, and the blocks they matched still download: the balance changes
+// only once they are all in, so say so rather than sit at 100 %.
+function downloading(w, scan) {
+  if (scan.pct < 100 || !(w.blocks_pending > 0)) return scan;
+  const n = num(w.blocks_pending);
+  return {
+    ...scan, short: t("bajando {n}", { n }), what: t("Bajando bloques · quedan {n}", { n }), blocks: true,
+    when: view.app?.tor?.enabled ? t("Los filtros ya están revisados. El saldo se actualizará al llegar todos los bloques, que por Tor tardan más.")
+      : t("Los filtros ya están revisados. El saldo se actualizará al llegar todos los bloques."),
+  };
+}
+
 function describe(w) {
   switch (w.state) {
     case "synced":
@@ -771,19 +806,20 @@ function describe(w) {
     case "scanning": {
       const left = eta(w);
       const pct = Math.round(w.progress * 100);
-      return {
+      return downloading(w, {
         short: `${pct} %`, what: t("Buscando transacciones · {pct} %", { pct }), cls: "warn",
         when: t("bloque {h} de {tip}", { h: num(w.height), tip: num(w.tip) }) + (left ? ` · ${t("quedan ~{d}", { d: duration(left) })}` : ""), pct,
-      };
+      });
     }
     case "queued":
-      return { short: t("en cola"), what: t("En cola"), cls: "warn", when: t("revisará los bloques {from} a {to}", { from: num(w.from), to: num(w.to) }), pct: 0, kind: "queued" };
+      return { short: t("en cola"), what: t("En cola"), cls: "warn", when: t("revisará los bloques {from} a {to}", { from: num(w.from), to: num(w.to) })
+        + (w.blocks_pending > 0 ? ` · ${t("bajando {n} bloques", { n: num(w.blocks_pending) })}` : ""), pct: 0, kind: "queued" };
     case "filling": {
       const pct = Math.round(w.progress * 100);
-      return {
+      return downloading(w, {
         short: `${pct} %`, what: t("Revisando bloques anteriores · {pct} %", { pct }), cls: "warn",
         when: t("bloque {h} de {tip}", { h: num(w.height ?? w.from), tip: num(w.to) }), pct,
-      };
+      });
     }
     default:
       return { short: w.state, what: w.state, when: "", pct: 0 };
@@ -897,9 +933,9 @@ function renderDetail() {
   const d = describe(w);
   const nameRow = el("div", "name-row");
   nameRow.append(el("h1", w.name ? "" : "unnamed", w.name || t("sin nombre")));
-  const edit = el("button", "key", t("e renombrar"));
+  const edit = shortcut(t("e renombrar"));
   edit.onclick = () => startEdit(w);
-  const remove = el("button", "key", t("x borrar"));
+  const remove = shortcut(t("x borrar"));
   remove.onclick = () => removeWallet(w);
   nameRow.append(edit, remove);
 
@@ -911,6 +947,20 @@ function renderDetail() {
   const line = el("div");
   line.append(el("span", d.cls || "", d.what));
   scan.append(el("div", "section", t("## escaneo")), line, meter(d.pct, d.kind), el("div", "label", d.when));
+  // The blocks the filters matched: how many are in once the filters are all checked, and
+  // until then only that they wait, since more can still match.
+  if (w.blocks_pending > 0 && w.state !== "synced") {
+    const done = w.blocks_done || 0;
+    const total = done + w.blocks_pending;
+    const blocks = el("div", "blocks");
+    if (d.blocks) {
+      blocks.append(meter(Math.floor((100 * done) / total)),
+        el("div", "label", t("bloques · {done} de {total}", { done: num(done), total: num(total) })));
+    } else {
+      blocks.append(el("div", "label", t("bloques · esperando a los filtros · {n} por bajar hasta ahora", { n: num(w.blocks_pending) })));
+    }
+    scan.append(blocks);
+  }
   if (w.blocks_fetched) {
     const falsos = w.blocks_fetched - w.blocks_with_txs;
     const pct = ((100 * falsos) / w.blocks_fetched).toLocaleString(LOCALE, { maximumFractionDigits: 1 });
@@ -923,9 +973,9 @@ function renderDetail() {
   if (w.first_address) {
     const shown = view.hideAddress ? `${w.first_address.slice(0, 4)}••••••••` : w.first_address;
     addr.append(el("code", "", shown), " ");
-    const c = el("button", "key", t("c copiar"));
+    const c = shortcut(t("c copiar"));
     c.onclick = () => copy(w.first_address);
-    const o = el("button", "key", view.hideAddress ? t("o mostrar") : t("o ocultar"));
+    const o = shortcut(view.hideAddress ? t("o mostrar") : t("o ocultar"));
     o.onclick = toggleAddress;
     addr.append(c, " ", o);
   } else addr.textContent = "—";
@@ -935,7 +985,7 @@ function renderDetail() {
   const parts = [nameRow, big, sats, el("div", "hr"), scan, el("div", "hr"), el("div", "section", "## wallet"), info];
   if (canScanAll(w)) {
     const all = el("div", "label");
-    const r = el("button", "key", t("r escanear todo"));
+    const r = shortcut(t("r escanear todo"));
     r.onclick = () => scanAll(w);
     all.append(t("¿No encuentras tus fondos? Nido puede escanear esta wallet desde {since}. ", { since: since(w.full_from) }), r);
     parts.push(all);
@@ -1382,14 +1432,30 @@ async function unlock() {
 }
 
 // Nido forgets one wallet; Sparrow keeps it, and imports it again while it has it open.
+// A wallet of several accounts asks first whether to remove them all or only this one.
 async function removeWallet(w) {
   const name = w.name ? `«${w.name}»` : t("esta wallet");
-  if (!(await ask(t("Nido dejará de escanear {name} y borrará lo que sabe de ella. Tus claves y tus fondos no se tocan: están en Sparrow. Si Sparrow la tiene abierta, la volverá a importar al conectarse: ciérrala antes en Sparrow.", { name }), t("borrarla")))) return;
-  try {
-    await rpc("removewallet", [w.wallet]);
-  } catch (e) {
-    toast(e.message, true);
-    return;
+  const group = groupOf(w);
+  let gone = [w];
+  if (group.length > 1) {
+    const n = group.length;
+    const which = await pick(t("Esta wallet tiene {n} cuentas. ¿Borras de Nido todas o solo la cuenta {a}?", { n, a: w.account ?? 0 }),
+      [["all", t("las {n} cuentas", { n })], ["one", t("solo la cuenta {a}", { a: w.account ?? 0 })]]);
+    if (!which) return;
+    if (which === "all") gone = group;
+  }
+  const warning = gone.length > 1
+    ? t("Nido dejará de escanear las {n} cuentas de {name} y borrará lo que sabe de ellas. Tus claves y tus fondos no se tocan: están en Sparrow. Si Sparrow la tiene abierta, la volverá a importar al conectarse: ciérrala antes en Sparrow.", { n: gone.length, name })
+    : t("Nido dejará de escanear {name} y borrará lo que sabe de ella. Tus claves y tus fondos no se tocan: están en Sparrow. Si Sparrow la tiene abierta, la volverá a importar al conectarse: ciérrala antes en Sparrow.", { name });
+  if (!(await ask(warning, gone.length > 1 ? t("borrarlas") : t("borrarla")))) return;
+  for (const one of gone) {
+    try {
+      await rpc("removewallet", [one.wallet]);
+    } catch (e) {
+      toast(e.message, true);
+      refresh();
+      return;
+    }
   }
   toast(t("{name} borrada de Nido", { name: w.name || "Wallet" }));
   refresh();

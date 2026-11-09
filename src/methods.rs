@@ -614,6 +614,8 @@ pub async fn dispatch(
                 let (fetched, with_txs) = e.block_counts();
                 v["blocks_fetched"] = json!(fetched);
                 v["blocks_with_txs"] = json!(with_txs);
+                v["blocks_pending"] = json!(e.blocks_pending());
+                v["blocks_done"] = json!(e.blocks_done());
                 v["wallet"] = json!(id);
                 v["fingerprint"] = json!(fingerprint_of(e.external()));
                 v["start"] = json!(e.start_height());
