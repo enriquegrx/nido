@@ -218,7 +218,12 @@ ol li { margin: 0 0 6px; }
 }
 .float.on { display: grid; }
 /* nothing of the wallets shows behind the lock */
-#lock, #protect { background: var(--bg-darker); }
+#lock, #protect { background: var(--bg-darker); align-content: center; gap: 24px; }
+/* who makes Nido, under the windows that open it */
+.credit { display: flex; flex-direction: column; align-items: center; gap: 8px; color: var(--fg-dim); }
+.credit img { width: 56px; height: 56px; }
+.credit a, .made a { color: var(--accent); font-weight: 700; text-decoration: none; }
+.credit a:hover, .made a:hover { text-decoration: underline; }
 .float .win { width: min(520px, calc(100% - 32px)); overflow: visible; border-color: var(--accent); }
 
 @media (max-width: 760px) {
@@ -308,6 +313,7 @@ ol li { margin: 0 0 6px; }
       <div class="choices"><button class="key" id="lock-open">abrir</button> <button class="key" id="lock-forget">la he olvidado</button> <button class="key" id="lock-stop">apagar nido</button></div>
     </div>
   </section>
+  <div class="credit"></div>
 </div>
 <div class="float" id="protect">
   <section class="win focus"><div class="title">protege tus wallets</div>
@@ -319,6 +325,7 @@ ol li { margin: 0 0 6px; }
       <div class="choices"><button class="key" id="protect-set">cifrar</button> <button class="key" id="protect-skip">ahora no</button></div>
     </div>
   </section>
+  <div class="credit"></div>
 </div>
 <div class="float" id="ask">
   <section class="win focus"><div class="title">confirmar</div>
@@ -544,6 +551,8 @@ const EN = {
   "ponerla": "set it",
   "Nido ya tenía wallets guardadas sin cifrar. Se cifrarán ahora, pero pueden quedar restos en claro en el espacio libre del disco y en copias de seguridad antiguas (Time Machine, copias de Windows). Para cubrirlo, activa el cifrado del disco: FileVault en Mac, BitLocker en Windows.": "Nido already had wallets kept unencrypted. They will be encrypted now, but unencrypted leftovers may remain in the disk's free space and in old backups (Time Machine, Windows backups). To cover that, turn on disk encryption: FileVault on Mac, BitLocker on Windows.",
   "## registros": "## logs",
+  "por": "by",
+  "Nido está hecho por": "Nido is made by",
   "Para detallar un problema, descarga el registro de Nido y compártelo. Es anónimo y guarda solo los últimos días de uso.": "To describe a problem, download Nido's log and share it. It is anonymous and keeps only the last days of use.",
   "Incluye: cuándo arranca y se apaga Nido, el avance de las cabeceras y los filtros, los nodos de la red a los que se conecta (sus IP públicas), si usa Tor, los reinicios, los errores, cuántas wallets tiene, la dirección local en la que escucha y la del proxy SOCKS5 si le diste uno.": "It includes: when Nido starts and shuts down, the progress of headers and filters, the network nodes it connects to (their public IPs), whether it uses Tor, restarts, errors, how many wallets it has, the local address it listens on, and the SOCKS5 proxy's if you gave it one.",
   "No incluye: tus wallets ni sus nombres, direcciones, saldos o transacciones, desde dónde se escanean ni qué bloques se piden para ellas, lo que Sparrow le pide a Nido ni cuándo, la IP pública de este ordenador ni el nombre de tu usuario.": "It does not include: your wallets or their names, addresses, balances or transactions, where they are scanned from or which blocks are requested for them, what Sparrow asks Nido or when, this computer's public IP, or your user name.",
@@ -599,7 +608,7 @@ function t(es, vars) {
 }
 
 // The page's own HTML: the windows the code renders are translated as they are drawn.
-const DRAWN = "#detail, #list, #summary, #chain, #peers, #system, #toasts, #ask-text, #ask-yes, #pick-title, #pick-options, #tray-lang, #tray-net, #tray-tor, script, style";
+const DRAWN = "#detail, #list, #summary, #chain, #peers, #system, #toasts, #ask-text, #ask-yes, #pick-title, #pick-options, #tray-lang, #tray-net, #tray-tor, .credit, script, style";
 const spanish = new WeakMap();
 const spanishAttrs = new WeakMap();
 function translateStatic(node) {
@@ -636,6 +645,31 @@ function applyLanguage(next) {
   document.documentElement.lang = lang;
   $("tray-lang").innerHTML = lang === "en" ? "ES · <b>EN</b>" : "<b>ES</b> · EN";
   translateStatic(document.body);
+  for (const box of document.querySelectorAll(".credit")) box.replaceChildren(...credit());
+}
+
+// Who makes Nido: its logo and a link to Semilla Bitcoin.
+const MAKER = "https://semillabitcoin.com";
+function makerLink() {
+  const a = el("a", "", "Semilla Bitcoin");
+  a.href = MAKER;
+  a.target = "_blank";
+  a.rel = "noopener";
+  // The app's window opens it in the system's browser when it goes there.
+  a.onclick = (e) => {
+    if (!view.app?.supervised) return;
+    e.preventDefault();
+    location.assign(MAKER);
+  };
+  return a;
+}
+function credit() {
+  const logo = el("img");
+  logo.src = "/logo.png";
+  logo.alt = "Nido";
+  const by = el("div", "", `Nido · ${t("por")} `);
+  by.append(makerLink());
+  return [logo, by];
 }
 
 // Chosen on desktop 2. The app keeps it for every network, a browser in its own storage.
@@ -1134,6 +1168,9 @@ function renderNido() {
   stop.onclick = stopNido;
   box.append(el("div", "choices"));
   box.lastChild.append(stop);
+  const made = el("p", "label made", `${t("Nido está hecho por")} `);
+  made.append(makerLink(), ".");
+  box.append(el("div", "hr"), made);
   $("system").replaceChildren(box);
 }
 

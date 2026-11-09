@@ -222,8 +222,10 @@ jobs:
           cargo build --release --locked
           mkdir -p app/binaries
           cp target/release/neutrino app/binaries/nido-x86_64-unknown-linux-gnu
-      - name: Test the AppImage's menu entry
-        run: rustc --edition 2021 --test app/src/appimage.rs -o appimage-tests && ./appimage-tests
+      - name: Test the AppImage's menu entry and the links that open in the browser
+        run: |
+          rustc --edition 2021 --test app/src/appimage.rs -o appimage-tests && ./appimage-tests
+          rustc --edition 2021 --test app/src/links.rs -o links-tests && ./links-tests
       - name: Build the AppImage and the .deb
         working-directory: app
         env:

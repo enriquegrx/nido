@@ -16,6 +16,7 @@
 
 #[cfg(target_os = "linux")]
 mod appimage;
+mod links;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -170,6 +171,13 @@ fn point_window(app: &AppHandle, url: WebviewUrl) {
             .title("Nido")
             .inner_size(1280.0, 820.0)
             .min_inner_size(720.0, 480.0)
+            .on_navigation(|url| {
+                if links::outside(url.as_str()) {
+                    links::open(url.as_str());
+                    return false;
+                }
+                true
+            })
             .build();
     });
 }
