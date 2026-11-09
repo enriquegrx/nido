@@ -55,7 +55,8 @@ struct Args {
     #[arg(long, default_value = "nido")]
     rpc_user: String,
     /// Also read from NIDO_RPC_PASSWORD, which keeps it out of the process list. Default:
-    /// nido; with --app, the one set in its interface, which can then change it.
+    /// nido; with --app, the one kept by the app (random on a fresh install), which its
+    /// interface can change.
     #[arg(long, env = "NIDO_RPC_PASSWORD", hide_env_values = true)]
     rpc_password: Option<String>,
     /// Do not open the interface in the browser. It only opens when Nido is started from
@@ -167,7 +168,7 @@ fn with_app_defaults(mut args: Args, env: impl Fn(&str) -> Option<String>) -> Ar
         args.data_dir = base.as_ref().map(|b| b.join(args.network()));
     }
     if args.rpc_password.is_none() {
-        args.rpc_password = base.as_deref().and_then(desktop::saved_password);
+        args.rpc_password = base.as_deref().and_then(|b| desktop::saved_password(b).or_else(|| desktop::first_password(b)));
         args.password_dir = base.clone();
     }
     // A proxy given on the command line wins over the app's saved choice.
@@ -428,7 +429,15 @@ mod tests {
         };
         let base = desktop::base_dir(env).unwrap();
         let first = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
-        assert_eq!((first.password(), first.password_dir.clone()), ("nido", Some(base.clone())));
+        assert_eq!(first.password_dir.clone(), Some(base.clone()));
+        assert_ne!(first.password(), "nido", "a first start gets its own password");
+        assert!(first.password().len() >= 20 && first.password().chars().all(|c| c.is_ascii_alphanumeric()));
+        assert_eq!(desktop::saved_password(&base).as_deref(), Some(first.password()), "and keeps it");
+        let again = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
+        assert_eq!(again.password(), first.password(), "the same on the next start");
+        std::fs::remove_dir_all(&root).unwrap();
+        let other = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
+        assert_ne!(other.password(), first.password(), "each install its own");
 
         desktop::save_password(&base, "otra").unwrap();
         let saved = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
@@ -438,6 +447,25 @@ mod tests {
         assert_eq!((given.password(), given.password_dir.clone()), ("dada", None));
         let plain = with_app_defaults(Args::try_parse_from(["nido"]).unwrap(), env);
         assert_eq!((plain.password(), plain.password_dir.clone()), ("nido", None));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn an_app_installed_before_keeps_the_password_sparrow_has() {
+        let root = std::env::temp_dir().join(format!("nido-main-antes-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let env = |k: &str| match k {
+            "HOME" | "LOCALAPPDATA" | "XDG_DATA_HOME" => Some(root.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let base = desktop::base_dir(env).unwrap();
+        for old in ["signet", "regtest"] {
+            std::fs::create_dir_all(base.join(old)).unwrap();
+            let args = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
+            assert_eq!(args.password(), "nido", "{old}");
+            assert_eq!(desktop::saved_password(&base), None, "nothing written for it");
+            std::fs::remove_dir_all(base.join(old)).unwrap();
+        }
         std::fs::remove_dir_all(&root).unwrap();
     }
 

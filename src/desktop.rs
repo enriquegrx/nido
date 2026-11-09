@@ -149,6 +149,35 @@ pub fn save_password(base: &Path, password: &str) -> std::io::Result<()> {
     written
 }
 
+/// A fresh install gets its own random RPC password, kept like one set in the interface. An
+/// install from before, with a network folder already there, keeps the old default: its
+/// Sparrow already uses it. None also when the password cannot be kept, so every start
+/// agrees on one password.
+pub fn first_password(base: &Path) -> Option<String> {
+    // regtest and testnet: early builds of the app kept their data there.
+    if NETWORKS.iter().chain(&["regtest", "testnet"]).any(|n| base.join(n).exists()) {
+        return None;
+    }
+    let password = random_password();
+    save_password(base, &password).ok()?;
+    Some(password)
+}
+
+/// 24 letters and digits, about 143 bits.
+fn random_password() -> String {
+    const CHARS: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789";
+    let mut out = String::new();
+    while out.len() < 24 {
+        let mut byte = [0u8];
+        getrandom::fill(&mut byte).expect("no randomness for a password");
+        // 248 = 4 * 62: drop the rest so every character is equally likely.
+        if byte[0] < 248 {
+            out.push(CHARS[(byte[0] % 62) as usize] as char);
+        }
+    }
+    out
+}
+
 /// The address a browser on this machine reaches Nido at: a wildcard listen host is
 /// reached through loopback, and an IPv6 host needs brackets.
 pub fn url(listen_host: &str, port: u16) -> String {

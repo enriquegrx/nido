@@ -228,6 +228,11 @@ ol li { margin: 0 0 6px; }
 .credit a, .made a { color: var(--accent); font-weight: 700; text-decoration: none; }
 .credit a:hover, .made a:hover { text-decoration: underline; }
 .float .win { width: min(520px, calc(100% - 32px)); overflow: visible; border-color: var(--accent); }
+/* the tour: a card at the bottom, the desktop it explains in sight */
+.tour { position: fixed; left: 0; right: 0; bottom: 24px; z-index: 16; display: none; justify-content: center; }
+.tour.on { display: flex; }
+.tour .win { width: min(520px, calc(100% - 32px)); border-color: var(--accent); }
+.spot { outline: 2px solid var(--accent); outline-offset: 3px; }
 
 @media (max-width: 760px) {
   body { overflow: auto; }
@@ -347,6 +352,14 @@ ol li { margin: 0 0 6px; }
     </div>
   </section>
 </div>
+<div class="tour" id="tour">
+  <section class="win focus"><div class="title">visita · <span id="tour-step"></span></div>
+    <div>
+      <p id="tour-text"></p>
+      <div class="choices"><button class="key" id="tour-next"></button> <button class="key" id="tour-skip">saltar</button></div>
+    </div>
+  </section>
+</div>
 <div class="toasts" id="toasts"></div>
 
 <script>
@@ -426,6 +439,13 @@ const EN = {
   "abrir": "open",
   "la he olvidado": "I forgot it",
   "apagar nido": "shut down nido",
+  "visita ·": "tour ·",
+  "saltar": "skip",
+  "siguiente": "next",
+  "empezar": "start",
+  "Escritorio 1 · wallets. Aquí aparecen las wallets que abras en Sparrow, con su saldo, sus cuentas y cómo va su escaneo. Pulsa ? para ver los atajos de teclado.": "Desktop 1 · wallets. The wallets you open in Sparrow show up here, with their balance, their accounts and how their scan is going. Press ? to see the keyboard shortcuts.",
+  "Escritorio 2 · nido. La cadena de bloques, los peers a los que se conecta Nido y sus ajustes: idioma, red, Tor, la contraseña de las wallets y el registro.": "Desktop 2 · nido. The block chain, the peers Nido connects to and its settings: language, network, Tor, the password of the wallets and the log.",
+  "Escritorio 3 · conectar. Los datos que Sparrow necesita para usar Nido. La contraseña está oculta: pulsa el ojo para verla o «copiar» para pegarla en Sparrow.": "Desktop 3 · connect. The details Sparrow needs to use Nido. The password is hidden: click the eye to see it, or «copy» to paste it into Sparrow.",
   "protege tus wallets": "protect your wallets",
   "Con una contraseña, quien use este ordenador con Nido cerrado no podrá ver tus wallets: Nido te la pedirá cada vez que lo abras. Si la olvidas, solo podrás borrar lo que Nido sabe de ellas y volver a escanearlas; tus claves y tus fondos siguen en Sparrow.": "With a password, whoever uses this computer while Nido is closed cannot see your wallets: Nido will ask for it every time you open it. If you forget it, you can only delete what Nido knows about them and scan them again; your keys and funds stay in Sparrow.",
   "otra vez": "again",
@@ -631,7 +651,7 @@ function t(es, vars) {
 }
 
 // The page's own HTML: the windows the code renders are translated as they are drawn.
-const DRAWN = "#detail, #list, #summary, #chain, #peers, #system, #toasts, #ask-text, #ask-yes, #pick-title, #pick-options, #tray-lang, #tray-net, #tray-tor, .credit, script, style";
+const DRAWN = "#detail, #list, #summary, #chain, #peers, #system, #toasts, #ask-text, #ask-yes, #pick-title, #pick-options, #tray-lang, #tray-net, #tray-tor, .credit, #tour-step, #tour-text, #tour-next, script, style";
 const spanish = new WeakMap();
 const spanishAttrs = new WeakMap();
 function translateStatic(node) {
@@ -669,6 +689,7 @@ function applyLanguage(next) {
   $("tray-lang").innerHTML = lang === "en" ? "ES · <b>EN</b>" : "<b>ES</b> · EN";
   translateStatic(document.body);
   for (const box of document.querySelectorAll(".credit")) box.replaceChildren(...credit());
+  if (view.tour !== null) paintTour();
 }
 
 // Who makes Nido: its logo and a link to Semilla Bitcoin.
@@ -834,6 +855,7 @@ const view = {
   hideAddress: store.get("nido.hideAddress") === "1",
   wallets: [], chain: null, peers: null, filters: null, uptime: 0,
   editing: false,
+  tour: null,
 };
 
 // Hide the first address on screen, for every wallet; copying it still copies it.
@@ -1390,6 +1412,7 @@ async function protect() {
   $("protect-input").value = $("protect-again").value = "";
   toast(t("Wallets cifradas"));
   showProtect({});
+  tour(0);
   refresh();
 }
 
@@ -1402,8 +1425,36 @@ async function skipProtect() {
   }
   $("protect-input").value = $("protect-again").value = "";
   showProtect({});
+  tour(0);
   refresh();
 }
+
+// Once, right after «protege tus wallets»: what each desktop holds, ending where Sparrow's
+// password is. «saltar» or esc ends it at any step.
+const TOUR = [
+  { ws: 1, spot: '[data-win="list"]', text: "Escritorio 1 · wallets. Aquí aparecen las wallets que abras en Sparrow, con su saldo, sus cuentas y cómo va su escaneo. Pulsa ? para ver los atajos de teclado." },
+  { ws: 2, spot: '[data-win="system"]', text: "Escritorio 2 · nido. La cadena de bloques, los peers a los que se conecta Nido y sus ajustes: idioma, red, Tor, la contraseña de las wallets y el registro." },
+  { ws: 3, spot: "#show-pass", text: "Escritorio 3 · conectar. Los datos que Sparrow necesita para usar Nido. La contraseña está oculta: pulsa el ojo para verla o «copiar» para pegarla en Sparrow." },
+];
+function tour(i) {
+  view.tour = i < TOUR.length ? i : null;
+  $("tour").classList.toggle("on", view.tour !== null);
+  paintTour();
+  if (view.tour !== null) $("tour-next").focus();
+}
+function paintTour() {
+  document.querySelectorAll(".spot").forEach((e) => e.classList.remove("spot"));
+  const step = TOUR[view.tour];
+  if (!step) return;
+  setWorkspace(step.ws);
+  document.querySelector(step.spot)?.classList.add("spot");
+  $("tour-step").textContent = `${view.tour + 1} / ${TOUR.length}`;
+  $("tour-text").textContent = t(step.text);
+  $("tour-next").textContent = t(view.tour === TOUR.length - 1 ? "empezar" : "siguiente");
+}
+$("tour-next").onclick = () => tour(view.tour + 1);
+$("tour-skip").onclick = () => tour(TOUR.length);
+document.addEventListener("keydown", (e) => { if (view.tour !== null && e.key === "Escape") tour(TOUR.length); });
 
 $("protect-set").onclick = protect;
 $("protect-skip").onclick = skipProtect;
@@ -1790,7 +1841,7 @@ function moveAccount(step) {
 }
 
 document.addEventListener("keydown", (e) => {
-  if (e.ctrlKey || e.metaKey || e.altKey || view.editing || view.asking || view.locked || view.protecting) return;
+  if (e.ctrlKey || e.metaKey || e.altKey || view.editing || view.asking || view.locked || view.protecting || view.tour !== null) return;
   const w = selectedWallet();
   switch (e.key) {
     case "1": case "2": case "3": setWorkspace(Number(e.key)); break;
