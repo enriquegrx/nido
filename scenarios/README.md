@@ -31,6 +31,25 @@ Por escenario mide:
 Escribe una línea JSON por escenario en `scenarios/results/<marca de tiempo>.jsonl` (los logs
 de cada script quedan en `scenarios/results/<marca de tiempo>/`) e imprime una tabla.
 
+## Escenarios de regtest
+
+| Escenario          | Qué comprueba                                                          |
+| ------------------ | ---------------------------------------------------------------------- |
+| `engine`           | Una wallet watch-only se recupera con filtros compactos y sus pagos aparecen en el RPC |
+| `persistence`      | Con `--data-dir`, al reiniciar se carga la wallet de disco y sigue desde su checkpoint, sin recuperar de nuevo |
+| `reconnect`        | Una wallet vuelve otro día, tras minarse bloques con Nido parado, y ve el pago nuevo |
+| `send-change`      | Un gasto con cambio sale por salida, como en Bitcoin Core, y Sparrow reconoce el cambio |
+| `multiwallet`      | Dos pares de descriptores en una wallet: se encuentran y suman los dos  |
+| `wallet-states`    | B llega con un nacimiento por debajo del checkpoint de A, ya sincronizada, y se bajan filtros desde B |
+| `late-wallet`      | B llega tarde: el nodo compartido no se reinicia y su hueco lo rellena un nodo propio; el gasto de B se ve |
+| `store-gap`        | Como `late-wallet`, pero el hueco se lee del almacén de filtros y solo los bloques vienen de la red |
+| `gap-resume`       | `late-wallet` con un bloque del relleno que falla: el siguiente intento sigue donde iba, no desde el inicio |
+| `store-gap-resume` | `store-gap` con un bloque del relleno que falla: igual, leyendo el almacén desde donde iba |
+| `headers-retry`    | Sin cadena de cabeceras al importar, la wallet empieza en su tipo de dirección; la cadena se reintenta hasta tenerla |
+| `resume`           | El nodo compartido se reinicia o falla un bloque a mitad de escaneo: sigue donde iba, sin perder pagos, también con una reorganización entre nodos y sin nodo aparte |
+| `send-no-engine`   | Sin wallets (sin nodo), `sendrawtransaction` da el -9 de Core en lugar de un txid nunca emitido |
+| `mempool`          | Un pago sin confirmar aparece en la wallet (fallo conocido)             |
+
 ## Escenarios con Sparrow
 
 Los escenarios `sparrow-*` manejan un Sparrow Server real en modo terminal dentro de una sesión
