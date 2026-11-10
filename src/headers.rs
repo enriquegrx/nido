@@ -118,7 +118,7 @@ fn tip_is_fresh(tip_time: u32, now: u64, network: Network) -> bool {
 const STALE_GRACE: Duration = Duration::from_secs(5 * 60);
 /// Nodes started with fresh peers before a stale tip is accepted as it is.
 const STALE_RESTARTS: u32 = 3;
-/// Pause before replacing a headers node that stopped after the chain was synced.
+/// Pause before replacing a headers node that stopped, synced or not.
 const RESTART_DELAY: Duration = Duration::from_secs(30);
 /// Peers the headers node keeps once its first download is done, so a peer that is
 /// behind is overtaken by the others.
@@ -405,8 +405,13 @@ async fn follow(
             tokio::time::sleep(RESTART_DELAY).await;
             continue;
         }
-        let _ = tx.send(SyncState::Failed);
-        return;
+        // Not synced yet (no peer reachable, say): the wallets waiting for the chain go on
+        // without it, from where their address type begins, and a new node keeps trying.
+        if *tx.borrow() != SyncState::Failed {
+            let _ = tx.send(SyncState::Failed);
+        }
+        tracing::warn!(target: crate::logs::SAFE, "la cadena de cabeceras no se sincronizó; lo intento de nuevo en {} s", RESTART_DELAY.as_secs());
+        tokio::time::sleep(RESTART_DELAY).await;
     }
 }
 
