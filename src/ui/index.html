@@ -304,7 +304,7 @@ ol li { margin: 0 0 6px; }
       <span>h · l · ← · →</span><span>elegir cuenta de la wallet</span>
       <span>e</span><span>cambiar el nombre de la wallet</span>
       <span>c</span><span>copiar su primera dirección</span>
-      <span>o</span><span>ocultar o mostrar la primera dirección</span>
+      <span>o</span><span>ocultar o mostrar saldos, direcciones y huellas (para compartir la pantalla)</span>
       <span>x</span><span>borrar la wallet de Nido</span>
       <span>r</span><span>escanear toda la historia de la wallet</span>
       <span>t</span><span>cambiar de tema</span>
@@ -394,6 +394,8 @@ const bytes = (n) => {
   return `${n.toLocaleString(LOCALE, { maximumFractionDigits: i ? 1 : 0 })} ${units[i]}`;
 };
 const btc = (sat) => (sat / 1e8).toLocaleString(LOCALE, { minimumFractionDigits: 8, maximumFractionDigits: 8 });
+// In private view, what could tell who the user is or what they hold is masked on screen.
+const secret = (text) => (view.private ? "••••••" : text);
 
 // Per-viewer conveniences only; the page works the same without storage.
 const store = {
@@ -427,7 +429,7 @@ const EN = {
   "elegir cuenta de la wallet": "select an account of the wallet",
   "cambiar el nombre de la wallet": "rename the wallet",
   "copiar su primera dirección": "copy its first address",
-  "ocultar o mostrar la primera dirección": "hide or show the first address",
+  "ocultar o mostrar saldos, direcciones y huellas (para compartir la pantalla)": "hide or show balances, addresses and fingerprints (to share the screen)",
   "borrar la wallet de Nido": "remove the wallet from Nido",
   "escanear toda la historia de la wallet": "scan the wallet's whole history",
   "cambiar de tema": "switch theme",
@@ -857,17 +859,18 @@ const view = {
   ws: Number(store.get("nido.ws")) || 1,
   focus: { 1: "detail", 2: "chain", 3: "connect" },
   selected: store.get("nido.wallet"),
-  hideAddress: store.get("nido.hideAddress") === "1",
+  private: store.get("nido.hideAddress") === "1",
   wallets: [], chain: null, peers: null, filters: null, uptime: 0,
   editing: false,
   tour: null,
 };
 
-// Hide the first address on screen, for every wallet; copying it still copies it.
-function toggleAddress() {
-  view.hideAddress = !view.hideAddress;
-  store.set("nido.hideAddress", view.hideAddress ? "1" : "0");
-  renderDetail();
+// Private view: balances, transaction counts, addresses and fingerprints are masked on every
+// screen, so it can be shared; copying the address still copies it.
+function togglePrivate() {
+  view.private = !view.private;
+  store.set("nido.hideAddress", view.private ? "1" : "0");
+  renderWallets();
 }
 
 function setWorkspace(n) {
@@ -937,7 +940,7 @@ function renderList() {
     tr.append(
       el("td", "", on ? "▸" : " "),
       name,
-      el("td", "r", btc(g.reduce((s, w) => s + (w.balance_sat || 0), 0))),
+      el("td", "r", secret(btc(g.reduce((s, w) => s + (w.balance_sat || 0), 0)))),
       el("td", `r ${d.cls || ""}`, d.short),
     );
     tr.onclick = () => { view.focus[1] = "list"; paintFocus(); select((on ? sel : g[0]).wallet); };
@@ -966,9 +969,9 @@ function renderDetail() {
   remove.onclick = () => removeWallet(w);
   nameRow.append(edit, remove);
 
-  const big = el("div", "big", btc(w.balance_sat));
+  const big = el("div", "big", secret(btc(w.balance_sat)));
   big.append(el("small", "", " BTC"));
-  const sats = el("div", "sats", `${num(w.balance_sat)} sats · ${num(w.txs)} ${w.txs === 1 ? t("transacción") : t("transacciones")}`);
+  const sats = el("div", "sats", `${secret(num(w.balance_sat))} sats · ${secret(num(w.txs))} ${w.txs === 1 ? t("transacción") : t("transacciones")}`);
 
   const scan = el("div");
   const line = el("div");
@@ -997,22 +1000,22 @@ function renderDetail() {
     const falsos = w.blocks_fetched - w.blocks_with_txs;
     const pct = ((100 * falsos) / w.blocks_fetched).toLocaleString(LOCALE, { maximumFractionDigits: 1 });
     scan.append(el("div", "label",
-      t("{n} bloques bajados desde que arrancó Nido · {m} con txs tuyas · {pct} % falsos positivos", { n: num(w.blocks_fetched), m: num(w.blocks_with_txs), pct })));
+      t("{n} bloques bajados desde que arrancó Nido · {m} con txs tuyas · {pct} % falsos positivos", { n: num(w.blocks_fetched), m: secret(num(w.blocks_with_txs)), pct: secret(pct) })));
   }
 
   const info = el("div", "kv");
   const addr = el("span");
   if (w.first_address) {
-    const shown = view.hideAddress ? `${w.first_address.slice(0, 4)}••••••••` : w.first_address;
+    const shown = view.private ? `${w.first_address.slice(0, 4)}••••••••` : w.first_address;
     addr.append(el("code", "", shown), " ");
     const c = shortcut(t("c copiar"));
     c.onclick = () => copy(w.first_address);
-    const o = shortcut(view.hideAddress ? t("o mostrar") : t("o ocultar"));
-    o.onclick = toggleAddress;
+    const o = shortcut(view.private ? t("o mostrar") : t("o ocultar"));
+    o.onclick = togglePrivate;
     addr.append(c, " ", o);
   } else addr.textContent = "—";
   info.append(el("span", "", t("tipo")), el("span", "", w.type), el("span", "", t("1ª dirección")), addr,
-    el("span", "", t("huella")), el("span", "", w.fingerprint || "—"));
+    el("span", "", t("huella")), el("span", "", w.fingerprint ? secret(w.fingerprint) : "—"));
 
   const parts = [nameRow, big, sats, el("div", "hr"), scan, el("div", "hr"), el("div", "section", "## wallet"), info];
   if (canScanAll(w)) {
@@ -1027,11 +1030,11 @@ function renderDetail() {
     const total = group.reduce((s, a) => s + (a.balance_sat || 0), 0);
     const tabs = el("div", "tabs");
     for (const a of group) {
-      const tab = el("button", a === w ? "tab on" : "tab", t("cuenta {n} · {btc}", { n: a.account, btc: btc(a.balance_sat) }));
+      const tab = el("button", a === w ? "tab on" : "tab", t("cuenta {n} · {btc}", { n: a.account, btc: secret(btc(a.balance_sat)) }));
       tab.onclick = () => select(a.wallet);
       tabs.append(tab);
     }
-    tabs.append(el("span", "label", t("total {btc} BTC · h/l cambiar", { btc: btc(total) })));
+    tabs.append(el("span", "label", t("total {btc} BTC · h/l cambiar", { btc: secret(btc(total)) })));
     parts.unshift(tabs);
   }
   if (w.idle_secs >= 60) {
@@ -1102,7 +1105,7 @@ function renderSummary() {
   head.append(el("span", o.cls, `● ${o.label}`));
   const kv = el("div", "kv");
   kv.append(
-    el("span", "", t("saldo total")), el("span", "", `${btc(total)} BTC`),
+    el("span", "", t("saldo total")), el("span", "", `${secret(btc(total))} BTC`),
     el("span", "", "wallets"), el("span", "", num(groups().length)),
     el("span", "", t("bloque")), el("span", "", view.chain ? num(view.chain.blocks) : "—"),
     el("span", "", "peers"), el("span", "", view.peers ? num(view.peers.connected) : "—"),
@@ -1867,7 +1870,7 @@ document.addEventListener("keydown", (e) => {
     case "l": case "ArrowRight": if (view.ws === 1) moveAccount(1); break;
     case "e": if (view.ws === 1 && w) { e.preventDefault(); startEdit(w); } break;
     case "c": if (view.ws === 1 && w?.first_address) copy(w.first_address); break;
-    case "o": if (view.ws === 1) toggleAddress(); break;
+    case "o": if (view.ws === 1) togglePrivate(); break;
     case "x": if (view.ws === 1 && w) removeWallet(w); break;
     case "r": if (view.ws === 1 && w && canScanAll(w)) scanAll(w); break;
     case "t": {
