@@ -443,6 +443,28 @@ impl Task {
             Some(carry) => self.resume(carry).await,
             None => None,
         };
+        let mut resumed = resumed.map(|r| {
+            let blocks: Vec<_> = r
+                .blocks
+                .into_iter()
+                .map(|(height, hash, ids)| (height, hash, ids.into_iter().filter(|id| self.slots.iter().any(|s| s.id == *id)).collect::<Vec<u64>>()))
+                .filter(|(_, _, ids)| !ids.is_empty())
+                .collect();
+            Resumed { blocks, ..r }
+        });
+        // The carried blocks lie below the new node's headers: without a node that holds them
+        // they would never come, so the scan starts over and finds them again.
+        let fetcher = match resumed.as_ref().and_then(|r| r.blocks.first()) {
+            Some((lowest, _, _)) => {
+                let fetcher = self.start_fetcher(*lowest).await;
+                if fetcher.is_none() {
+                    tracing::info!("no se pudo arrancar un nodo para los bloques pendientes; el escaneo vuelve a empezar");
+                    resumed = None;
+                }
+                fetcher
+            }
+            None => None,
+        };
         let (start, checked_below, carried) = match resumed {
             Some(r) => (r.start, r.checked_below, r.blocks),
             None => (lowest, 0, Vec::new()),
@@ -461,15 +483,6 @@ impl Task {
         self.link.set_requester(Some(started.requester.clone()));
         self.events = Some(started.events);
         self.info = Some(started.info);
-        let carried: Vec<_> = carried
-            .into_iter()
-            .map(|(height, hash, ids)| (height, hash, ids.into_iter().filter(|id| self.slots.iter().any(|s| s.id == *id)).collect::<Vec<u64>>()))
-            .filter(|(_, _, ids)| !ids.is_empty())
-            .collect();
-        let fetcher = match carried.first() {
-            Some((lowest, _, _)) => self.start_fetcher(*lowest).await,
-            None => None,
-        };
         let mut blocks = started.source.prefetch();
         let mut matched = VecDeque::new();
         let mut kept = HashSet::new();
@@ -535,12 +548,20 @@ impl Task {
         };
         let hash = headers.block_hash(height).await?;
         let mut blocks = Vec::new();
+        let mut gone = 0;
         for (hash, ids) in carry.blocks {
-            if let Some((h, _, _)) = headers.header(hash).await {
-                if h < next {
-                    blocks.push((h, hash, ids));
-                }
+            match headers.header(hash).await {
+                Some((h, _, _)) if h < next => blocks.push((h, hash, ids)),
+                Some(_) => {}
+                None => gone += 1,
             }
+        }
+        // Reorganized away: a payment in one comes back in the block that replaces it, which
+        // the margin checks again only if the reorg is no deeper.
+        if gone > 0 {
+            tracing::warn!(
+                "{gone} bloques pendientes ya no están en la cadena (reorganización); se descartan y se miran de nuevo los últimos {RESUME_MARGIN}"
+            );
         }
         blocks.sort_by_key(|(h, _, _)| *h);
         Some(Resumed { start: HashCheckpoint::new(height, hash), checked_below: next, blocks })
@@ -549,6 +570,10 @@ impl Task {
     /// A headers-only node started from Nido's headers just below `height`, to ask for blocks
     /// from there up. None if the headers do not hold that block.
     async fn start_fetcher(&self, height: u32) -> Option<BlockSource> {
+        if crate::test_hooks::no_fetcher() {
+            tracing::warn!(target: crate::logs::SAFE, "prueba: el nodo aparte no arranca");
+            return None;
+        }
         let below = height.saturating_sub(1);
         let hash = self.config.headers.as_ref()?.block_hash(below).await?;
         let started = self.config.start(HashCheckpoint::new(below, hash), true, true).await;

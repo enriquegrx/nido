@@ -7,6 +7,8 @@
 //! - `NIDO_TEST_EXACT_SNAPSHOT=1`: a node started from Nido's headers holds them from its
 //!   start up only, as on mainnet, where an old start is far below the snapshot root; on
 //!   regtest the root is genesis and every node would hold every header.
+//! - `NIDO_TEST_NO_FETCHER=1`: the node that asks for blocks carried past a restart does not
+//!   start, as when Nido's headers lack the block below them.
 
 #[cfg(debug_assertions)]
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -60,6 +62,19 @@ pub fn exact_snapshot() -> bool {
     {
         static VALUE: OnceLock<Option<String>> = OnceLock::new();
         value(&VALUE, "NIDO_TEST_EXACT_SNAPSHOT") == Some("1")
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        false
+    }
+}
+
+/// Whether the node for carried blocks fails to start.
+pub fn no_fetcher() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        static VALUE: OnceLock<Option<String>> = OnceLock::new();
+        value(&VALUE, "NIDO_TEST_NO_FETCHER") == Some("1")
     }
     #[cfg(not(debug_assertions))]
     {

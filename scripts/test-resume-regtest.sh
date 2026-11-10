@@ -96,7 +96,16 @@ read -r _ AFTER_FAIL _ <<< "$(node_starts "$LOG2")"
 [ -n "${AFTER_FAIL:-}" ] || fail "no arrancó un segundo nodo tras el fallo"
 [ "$AFTER_FAIL" -ge $((TIP - 6)) ] && [ "$AFTER_FAIL" -le "$TIP" ] || fail "tras el fallo el nodo arrancó desde $AFTER_FAIL; esperaba la punta $TIP menos el margen de 6 (los filtros ya estaban mirados)"
 
-echo "### 4. ya sincronizada, el bloque de un pago nuevo falla y se reorganiza antes del nodo siguiente"
+echo "### 4. un bloque de A falla y el nodo aparte para los bloques pendientes no arranca"
+LOG4="$TDIR/neutrino-no-fetcher.log"
+run_nido "$LOG4" NIDO_TEST_EXACT_SNAPSHOT=1 NIDO_TEST_FAIL_BLOCK=first NIDO_TEST_NO_FETCHER=1 || fail "A perdió un pago cuando el nodo aparte no arrancó (estado '$(state)')"
+stop_nido
+grep -q "prueba: el nodo aparte no arranca" "$LOG4" || fail "el fallo de prueba del nodo aparte no ocurrió"
+grep -q "el escaneo vuelve a empezar" "$LOG4" || fail "sin nodo aparte el escaneo no volvió a empezar"
+read -r FIRST4 AGAIN4 _ <<< "$(node_starts "$LOG4")"
+[ "${AGAIN4:-}" = "$FIRST4" ] || fail "sin nodo aparte el nodo arrancó desde ${AGAIN4:-nada}; esperaba el inicio de la wallet, $FIRST4"
+
+echo "### 5. ya sincronizada, el bloque de un pago nuevo falla y se reorganiza antes del nodo siguiente"
 LOG3="$TDIR/neutrino-reorg.log"
 run_nido "$LOG3" NIDO_TEST_EXACT_SNAPSHOT=1 NIDO_TEST_FAIL_BLOCK=after-sync || fail "A no sincronizó antes del pago nuevo (estado '$(state)')"
 PAY3=$(BCLI -rpcwallet=miner sendtoaddress "$(addr "$A_EXT" 2)" 0.2); BCLI generatetoaddress 1 "$MADDR" >/dev/null
@@ -110,8 +119,9 @@ BCLI generatetoaddress 2 "$(BCLI -rpcwallet=miner getnewaddress)" >/dev/null
 [ "$(BCLI -rpcwallet=miner gettransaction "$PAY3" | python3 -I -c "import sys,json;print(json.load(sys.stdin).get('confirmations',0))")" -ge 1 ] || fail "el pago no se volvió a minar"
 for i in $(seq 1 90); do [[ "$(received)" == *"$PAY3"* ]] && break; sleep 1; done
 [[ "$(received)" == *"$PAY3"* ]] || fail "A perdió el pago cuyo bloque se reorganizó entre un nodo y el siguiente"
+grep -q "1 bloques pendientes ya no están en la cadena" "$LOG3" || fail "no se avisó del bloque pendiente que la reorganización quitó"
 stop_nido
 
 echo
-echo "PASS reanudación: tras el reinicio el nodo siguió desde $SECOND (empezó en $FIRST); tras el bloque fallido, desde $AFTER_FAIL (punta $TIP); A vio sus pagos, también el de un bloque reorganizado entre dos nodos"
+echo "PASS reanudación: tras el reinicio el nodo siguió desde $SECOND (empezó en $FIRST); tras el bloque fallido, desde $AFTER_FAIL (punta $TIP); sin nodo aparte, de nuevo desde $AGAIN4; A vio sus pagos, también el de un bloque reorganizado entre dos nodos"
 exit 0
