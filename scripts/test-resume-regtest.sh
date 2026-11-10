@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+#
+# Scenario "resume": the shared node is restarted halfway through a scan, as a stall restarts
+# it, and later a matched block fails, as one that never comes does. Each time, the next node
+# goes on from where the scan was, not from the wallet's start, and the blocks that matched
+# before the restart are still applied: no payment is lost.
+# Needs a debug build: the faults come from NIDO_TEST_RESTART_AT and NIDO_TEST_FAIL_BLOCK.
+# Exit 0 = pass, non-zero = fail.
+set -uo pipefail
+
+ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
+BD="bin/bitcoin-31.1/bin/bitcoind"; BCLI_BIN="bin/bitcoin-31.1/bin/bitcoin-cli"
+NEUTRINO="target/debug/neutrino"; TDIR="$ROOT/test-regtest"; SRV_PORT=18562
+RPC_USER=test RPC_PASS=test
+TPUB="tpubDDMzuftV5wjCfAa9hgkVbqMDeFNiaqF2XGEdMkSak6Cis2PtB6Dsuz9LmzcixXgm7bDaeazF1t6SVaLQb2aeNVr9ZzHe1yRt9e4SLojDu4G"
+A_EXT="wpkh([a59e0e76/84h/1h/0h]${TPUB}/0/*)"
+A_INT="wpkh([a59e0e76/84h/1h/0h]${TPUB}/1/*)"
+RESTART_AT=180
+
+BCLI(){ $BCLI_BIN -datadir="$TDIR" "$@"; }
+SRV(){ curl -s --max-time 10 --user "$RPC_USER:$RPC_PASS" -H Content-Type:application/json --data-binary "$2" "http://127.0.0.1:$SRV_PORT$1"; }
+SRV_PID=""; stop_nido(){ [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null && wait "$SRV_PID" 2>/dev/null; SRV_PID=""; }
+cleanup(){ stop_nido; BCLI stop >/dev/null 2>&1; sleep 1; }
+trap cleanup EXIT
+fail(){ echo "FAIL: $1"; exit 1; }
+cks(){ BCLI getdescriptorinfo "$1" | python3 -I -c "import sys,json;print(json.load(sys.stdin)['checksum'])"; }
+addr(){ BCLI deriveaddresses "$1#$(cks "$1")" "[$2,$2]" | python3 -I -c "import sys,json;print(json.load(sys.stdin)[0])"; }
+import(){ # $1 = external descriptor, $2 = change descriptor
+  SRV /wallet/cormorant '{"id":1,"method":"createwallet","params":["cormorant"]}' >/dev/null
+  SRV /wallet/cormorant "{\"id\":1,\"method\":\"importdescriptors\",\"params\":[[{\"desc\":\"$1\",\"active\":true,\"internal\":false,\"timestamp\":0,\"range\":1000},{\"desc\":\"$2\",\"active\":false,\"internal\":true,\"timestamp\":0,\"range\":1000}]]}" >/dev/null
+}
+received(){ SRV /wallet/cormorant '{"id":1,"method":"listsinceblock","params":[null,1,true,true,true]}' | python3 -I -c "
+import sys,json
+try: print(' '.join(t['txid'] for t in json.load(sys.stdin)['result']['transactions'] if t['category']=='receive'))
+except: print('')"; }
+state(){ SRV / '{"id":1,"method":"getscanstatus","params":[]}' | python3 -I -c "import sys,json;print(' '.join(w['state'] for w in json.load(sys.stdin)['result']))" 2>/dev/null; }
+# Start Nido with the given environment, import A and wait until it has both payments.
+run_nido(){ # $1 = log, then VAR=value pairs
+  local log=$1; shift
+  env "$@" $NEUTRINO --listen-port $SRV_PORT --rpc-user "$RPC_USER" --rpc-password "$RPC_PASS" --network regtest --peers 127.0.0.1 > "$log" 2>&1 & SRV_PID=$!
+  for i in $(seq 1 20); do SRV / '{"id":1,"method":"getnetworkinfo","params":[]}' | grep -q result && break; sleep 0.5; done
+  import "$A_EXT" "$A_INT"
+  for i in $(seq 1 90); do
+    R=$(received); [[ "$R" == *"$PAY1"* ]] && [[ "$R" == *"$PAY2"* ]] && [ "$(state)" = "synced" ] && return 0
+    sleep 1
+  done
+  return 1
+}
+# Heights the shared nodes started from, in order.
+node_starts(){ sed -n 's/.*nodo Kyoto compartido arrancado desde la altura \([0-9]*\).*/\1/p' "$1" | tr '\n' ' '; }
+
+echo "### 1. regtest: A cobra en la altura 102 y por encima de $RESTART_AT"
+rm -rf "$TDIR"; mkdir -p "$TDIR"
+cat > "$TDIR/bitcoin.conf" <<CONF
+regtest=1
+server=1
+txindex=1
+blockfilterindex=1
+peerblockfilters=1
+fallbackfee=0.0001
+[regtest]
+bind=127.0.0.1
+rpcbind=127.0.0.1
+rpcallowip=127.0.0.1
+rpcport=18443
+rpcuser=$RPC_USER
+rpcpassword=$RPC_PASS
+CONF
+$BD -datadir="$TDIR" -daemon >/dev/null 2>&1
+for i in $(seq 1 30); do BCLI getblockchaininfo >/dev/null 2>&1 && break; sleep 1; done
+BCLI -named createwallet wallet_name=miner descriptors=true >/dev/null 2>&1
+MADDR=$(BCLI -rpcwallet=miner getnewaddress); BCLI generatetoaddress 101 "$MADDR" >/dev/null
+PAY1=$(BCLI -rpcwallet=miner sendtoaddress "$(addr "$A_EXT" 0)" 0.5); BCLI generatetoaddress 150 "$MADDR" >/dev/null
+PAY2=$(BCLI -rpcwallet=miner sendtoaddress "$(addr "$A_EXT" 1)" 0.3); BCLI generatetoaddress 6 "$MADDR" >/dev/null
+TIP=$(BCLI getblockcount)
+[ -n "$PAY1" ] && [ -n "$PAY2" ] || fail "no se pudo pagar a A"
+
+echo "### 2. el nodo compartido se reinicia en la altura $RESTART_AT"
+LOG1="$TDIR/neutrino-restart.log"
+run_nido "$LOG1" NIDO_TEST_RESTART_AT=$RESTART_AT || fail "A no encontró sus dos pagos tras el reinicio (estado '$(state)')"
+stop_nido
+grep -q "prueba: reinicio el nodo compartido en la altura $RESTART_AT" "$LOG1" || fail "el reinicio de prueba no ocurrió"
+read -r FIRST SECOND _ <<< "$(node_starts "$LOG1")"
+[ -n "${SECOND:-}" ] || fail "no arrancó un segundo nodo"
+[ "$SECOND" -eq "$RESTART_AT" ] || fail "el segundo nodo arrancó desde $SECOND; esperaba $RESTART_AT (donde iba el escaneo)"
+
+echo "### 3. un bloque de A falla al aplicarlo"
+LOG2="$TDIR/neutrino-fail.log"
+run_nido "$LOG2" NIDO_TEST_FAIL_BLOCK=1 || fail "A no encontró sus dos pagos tras el bloque fallido (estado '$(state)')"
+stop_nido
+grep -q "prueba: el bloque falla" "$LOG2" || fail "el fallo de prueba no ocurrió"
+read -r _ AFTER_FAIL _ <<< "$(node_starts "$LOG2")"
+[ -n "${AFTER_FAIL:-}" ] || fail "no arrancó un segundo nodo tras el fallo"
+[ "$AFTER_FAIL" -eq "$TIP" ] || fail "tras el fallo el nodo arrancó desde $AFTER_FAIL; esperaba la punta $TIP (los filtros ya estaban mirados)"
+
+echo
+echo "PASS reanudación: tras el reinicio el nodo siguió desde $SECOND (empezó en $FIRST); tras el bloque fallido, desde la punta $TIP; A vio sus dos pagos las dos veces"
+exit 0

@@ -95,6 +95,7 @@ impl Scanner {
             gaps: VecDeque::new(),
             filling: None,
             scanned: false,
+            carry: None,
         };
         Scanner { tx, link, task: std::sync::Mutex::new(Some(task)) }
     }
@@ -267,6 +268,19 @@ struct Node {
     gossip: bool,
     /// The last time the filters reached the tip, while no filter came after it.
     at_tip: Option<SyncUpdate>,
+    /// The wallets in this node's pass: checked from their start, or from where they joined.
+    slots: Vec<u64>,
+    /// Filters below this height were checked by the node before this one.
+    checked_below: u32,
+}
+
+/// A pass stopped before the tip, for the next node to go on with: the filters below `next`
+/// were checked for the wallets in `slots`, and `blocks` matched (with the wallets each
+/// matched) but were not applied yet.
+struct Carry {
+    next: u32,
+    slots: Vec<u64>,
+    blocks: Vec<(BlockHash, Vec<u64>)>,
 }
 
 struct Task {
@@ -289,6 +303,8 @@ struct Task {
     /// after a node restart: with Tor, a block that fails restarts the node, and the gap
     /// queued behind would wait for a whole new pass.
     scanned: bool,
+    /// Where the next node goes on, after one stopped on its way to the tip.
+    carry: Option<Carry>,
 }
 
 impl Task {
@@ -361,7 +377,8 @@ impl Task {
             self.slots.push(slot);
             return;
         };
-        match node.next_filter {
+        // Below `checked_below` a node that went on checks nothing, even for a new wallet.
+        match node.next_filter.map(|next| next.max(node.checked_below)) {
             // Nothing scanned yet: starting the node lower costs nothing.
             None if start.height < node.from => {
                 tracing::info!("una wallet empieza en la altura {}, por debajo del nodo; lo arranco desde ahí", start.height);
@@ -396,6 +413,7 @@ impl Task {
                 }
             }
         }
+        node.slots.push(slot.id);
         self.slots.push(slot);
         self.subscribe_gossip(engine.gossip_spks().to_vec());
         self.rebuild_union();
@@ -403,13 +421,23 @@ impl Task {
     }
 
     async fn start_node(&mut self) {
-        let Some(start) = lowest_start(self.slots.iter().map(|s| s.start)) else {
+        let Some(lowest) = lowest_start(self.slots.iter().map(|s| s.start)) else {
             return;
         };
-        // A recovery starts from Nido's headers. A wallet synced before resumes from its
-        // last checkpoint, a few blocks below the tip, and needs none.
-        let recovering = self.slots.iter().any(|s| s.start.height == start.height && s.engine.is_recovering());
-        let started = self.config.start(start, recovering, false).await;
+        let resumed = match self.carry.take() {
+            Some(carry) => self.resume(carry).await,
+            None => None,
+        };
+        let (start, checked_below, carried) = match resumed {
+            Some((start, carry)) => (start, carry.next, carry.blocks),
+            None => (lowest, 0, Vec::new()),
+        };
+        // A recovery starts from Nido's headers, and so does a pass that goes on. A wallet
+        // synced before resumes from its last checkpoint, a few blocks below the tip, and
+        // needs none.
+        let from_headers = checked_below > 0
+            || self.slots.iter().any(|s| s.start.height == start.height && s.engine.is_recovering());
+        let started = self.config.start(start, from_headers, false).await;
         // A node started from Nido's headers reports no new chain height for them: the
         // header chain gives the tip the progress is measured against.
         if let Some(headers) = &self.config.headers {
@@ -418,18 +446,39 @@ impl Task {
         self.link.set_requester(Some(started.requester.clone()));
         self.events = Some(started.events);
         self.info = Some(started.info);
-        let blocks = started.source.prefetch();
+        let mut blocks = started.source.prefetch();
+        let mut matched = VecDeque::new();
+        // The blocks the stopped node matched and did not apply, asked for again.
+        for (hash, ids) in carried {
+            let ids: Vec<u64> = ids.into_iter().filter(|id| self.slots.iter().any(|s| s.id == *id)).collect();
+            if ids.is_empty() {
+                continue;
+            }
+            for slot in self.slots.iter().filter(|s| ids.contains(&s.id)) {
+                slot.engine.block_matched(Pass::Shared);
+            }
+            blocks.push(hash, |hash| started.source.request(hash));
+            matched.push_back(ids);
+        }
+        if checked_below > 0 {
+            tracing::info!(
+                "el escaneo sigue desde la altura {checked_below}, con {} bloques por aplicar",
+                matched.len()
+            );
+        }
         self.node = Some(Node {
             requester: started.requester,
             source: started.source,
             from: start.height,
             next_filter: None,
             blocks,
-            matched: VecDeque::new(),
+            matched,
             chain_events: Vec::new(),
             union: HashSet::new(),
             gossip: false,
             at_tip: None,
+            slots: self.slots.iter().map(|s| s.id).collect(),
+            checked_below,
         });
         self.rebuild_union();
         let spks = self.slots.iter().flat_map(|s| s.engine.gossip_spks().iter().cloned()).collect();
@@ -441,7 +490,22 @@ impl Task {
         );
     }
 
-    /// Stop the node and start another from the wallets' current start heights.
+    /// Where a node goes on after one stopped: the checkpoint below the first filter not
+    /// checked yet, if every wallet's start allows it and the headers know that block.
+    async fn resume(&self, carry: Carry) -> Option<(HashCheckpoint, Carry)> {
+        let slots = self.slots.iter().map(|s| (s.id, s.start.height));
+        let Some(height) = resume_height(slots, carry.next, &carry.slots) else {
+            tracing::info!("una wallet necesita filtros por debajo de {}; el escaneo vuelve a empezar", carry.next);
+            return None;
+        };
+        let hash = match self.slots.iter().find(|s| s.start.height == height) {
+            Some(slot) => slot.start.hash,
+            None => self.config.headers.as_ref()?.block_hash(height).await?,
+        };
+        Some((HashCheckpoint::new(height, hash), carry))
+    }
+
+    /// Stop the node and start another, from where its scan was or the wallets' starts.
     async fn restart(&mut self) {
         self.stop_node();
         self.start_node().await;
@@ -451,6 +515,13 @@ impl Task {
     fn stop_node(&mut self) {
         if let Some(node) = self.node.take() {
             let _ = node.requester.shutdown();
+            // Stopped on its way to the tip: the next node goes on from here. One at the tip
+            // has nothing pending, and the wallets' starts are near it.
+            self.carry = node.at_tip.is_none().then(|| Carry {
+                next: node.next_filter.unwrap_or(node.from + 1).max(node.checked_below),
+                slots: node.slots,
+                blocks: node.blocks.hashes().zip(node.matched.iter().cloned()).collect(),
+            });
         }
         for slot in &self.slots {
             slot.engine.blocks_dropped(Pass::Shared);
@@ -479,7 +550,14 @@ impl Task {
 
     async fn event(&mut self, event: Event) {
         match event {
-            Event::IndexedFilter(filter) => self.filter(filter),
+            Event::IndexedFilter(filter) => {
+                let height = filter.height();
+                self.filter(filter);
+                if test_hook("NIDO_TEST_RESTART_AT", Some(height)) {
+                    tracing::warn!(target: crate::logs::SAFE, "prueba: reinicio el nodo compartido en la altura {height}");
+                    self.restart().await;
+                }
+            }
             Event::ChainUpdate(change) => {
                 if let Some(node) = &mut self.node {
                     node.chain_events.push(change);
@@ -499,7 +577,8 @@ impl Task {
         node.next_filter = Some(height + 1);
         node.at_tip = None;
         self.link.set_filter_height(height);
-        if !filter.contains_any(node.union.iter()) {
+        // Checked before the restart: what it matched is already waiting to be applied.
+        if height < node.checked_below || !filter.contains_any(node.union.iter()) {
             return;
         }
         let ids: Vec<u64> = self
@@ -530,7 +609,12 @@ impl Task {
                 break;
             };
             let ids = node.matched.pop_front().unwrap_or_default();
-            let fetched = fetch(source, hash, pending).await;
+            let fetched = if test_hook("NIDO_TEST_FAIL_BLOCK", None) {
+                tracing::warn!(target: crate::logs::SAFE, "prueba: el bloque falla");
+                Fetched::Failed
+            } else {
+                fetch(source, hash, pending).await
+            };
             if matches!(fetched, Fetched::Block(_) | Fetched::Reorganized) {
                 for slot in self.slots.iter().filter(|s| ids.contains(&s.id)) {
                     slot.engine.block_done(Pass::Shared);
@@ -540,13 +624,17 @@ impl Task {
                 Fetched::Block(block) => block,
                 Fetched::Reorganized => continue,
                 // Going on without it would lose the wallets' transactions in it: start the
-                // node again, from where the wallets that have not synced start.
+                // node again, which asks for it and the blocks after it once more.
                 Fetched::Failed => {
                     tracing::warn!("no se pudo bajar el bloque {hash}; arranco el nodo de nuevo para no seguir sin él");
+                    node.blocks.push_front(hash);
+                    node.matched.push_front(ids);
                     self.node_stopped();
                     return;
                 }
                 Fetched::Stopped => {
+                    node.blocks.push_front(hash);
+                    node.matched.push_front(ids);
                     self.node_stopped();
                     return;
                 }
@@ -980,6 +1068,40 @@ fn stalled(at_tip: bool, idle_secs: Option<u64>) -> bool {
     !at_tip && idle_secs.is_some_and(|idle| idle >= STALL_AFTER.as_secs())
 }
 
+/// Faults the scenarios cause, once each, in debug builds only: `NIDO_TEST_RESTART_AT=<h>`
+/// restarts the shared node when its filters reach height h, as a stall does;
+/// `NIDO_TEST_FAIL_BLOCK=1` makes the first matched block fail, as one that never comes does.
+fn test_hook(var: &'static str, height: Option<u32>) -> bool {
+    #[cfg(debug_assertions)]
+    {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        use std::sync::OnceLock;
+        static RESTART: (OnceLock<Option<u32>>, AtomicBool) = (OnceLock::new(), AtomicBool::new(false));
+        static FAIL: (OnceLock<Option<u32>>, AtomicBool) = (OnceLock::new(), AtomicBool::new(false));
+        let (value, fired) = if var == "NIDO_TEST_RESTART_AT" { &RESTART } else { &FAIL };
+        let set = *value.get_or_init(|| std::env::var(var).ok().and_then(|v| v.parse().ok()));
+        let due = match height {
+            Some(h) => set == Some(h),
+            None => set.is_some(),
+        };
+        due && !fired.swap(true, Ordering::SeqCst)
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        let _ = (var, height);
+        false
+    }
+}
+
+/// The height a node starts at to go on with a pass that stopped: below `next`, the first
+/// filter not checked for the wallets in the pass (`in_pass`). A wallet that came meanwhile
+/// from lower down needs those filters again: then there is no going on (None).
+fn resume_height(slots: impl Iterator<Item = (u64, u32)>, next: u32, in_pass: &[u64]) -> Option<u32> {
+    let floor = next.saturating_sub(1);
+    let height = slots.map(|(id, start)| if in_pass.contains(&id) { start.max(floor) } else { start }).min()?;
+    (height >= floor).then_some(height)
+}
+
 /// The lowest of the wallets' start checkpoints.
 fn lowest_start(starts: impl Iterator<Item = HashCheckpoint>) -> Option<HashCheckpoint> {
     starts.min_by_key(|cp| cp.height)
@@ -1028,6 +1150,19 @@ mod tests {
         assert!(!stalled(false, Some(limit - 1)));
         assert!(stalled(false, Some(limit)));
         assert!(!stalled(true, Some(limit * 10)), "at the tip it waits for the next block");
+    }
+
+    #[test]
+    fn after_a_restart_the_node_goes_on_from_where_the_scan_was() {
+        // Wallets 1 and 2 were in the pass, checked below 500.
+        assert_eq!(resume_height([(1, 100), (2, 300)].into_iter(), 500, &[1, 2]), Some(499));
+        // One already started higher keeps nothing lower.
+        assert_eq!(resume_height([(1, 100), (2, 800)].into_iter(), 500, &[1, 2]), Some(499));
+        // A wallet that came meanwhile, from higher up: no need to go lower.
+        assert_eq!(resume_height([(1, 100), (3, 700)].into_iter(), 500, &[1]), Some(499));
+        // One from lower down needs the filters again: no resume.
+        assert_eq!(resume_height([(1, 100), (3, 50)].into_iter(), 500, &[1]), None);
+        assert_eq!(resume_height(std::iter::empty(), 500, &[1]), None);
     }
 
     #[test]
