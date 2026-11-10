@@ -59,6 +59,11 @@ const STALL_CHECK: Duration = Duration::from_secs(30);
 /// reorganized before the next node started.
 const RESUME_MARGIN: u32 = 6;
 
+/// Rounds a block that did not come is asked for in Tor mode, through other nodes and
+/// circuits each time, before the node is restarted for it: with Tor, the circuit failed,
+/// not the node, and a restart would drop every download in flight.
+const TOR_ROUNDS: u32 = 3;
+
 type BlockReceiver = oneshot::Receiver<Result<IndexedBlock, FetchBlockError>>;
 
 enum Command {
@@ -806,7 +811,7 @@ impl Task {
                 tracing::warn!(target: crate::logs::SAFE, "prueba: el bloque falla");
                 Fetched::Failed
             } else {
-                fetch(&source, hash, pending).await
+                fetch_block(&source, hash, pending).await
             };
             if !self.take_block(hash, ids, fetched) {
                 return;
@@ -1042,7 +1047,7 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, carry: Option<GapCarr
                 tracing::warn!(target: crate::logs::SAFE, "prueba: el bloque del relleno falla");
                 Fetched::Failed
             } else {
-                fetch(&source, hash, pending).await
+                fetch_block(&source, hash, pending).await
             };
             match fetched {
                 Fetched::Block(block) => {
@@ -1186,7 +1191,7 @@ async fn fill_gap_from_store(
             tracing::warn!(target: crate::logs::SAFE, "prueba: el bloque del relleno falla");
             Fetched::Failed
         } else {
-            fetch(&source, hash, pending).await
+            fetch_block(&source, hash, pending).await
         };
         match fetched {
             Fetched::Block(block) => {
@@ -1266,6 +1271,31 @@ fn log_applied_early(node: &mut Node) {
         tracing::info!("{} bloques se aplicaron mientras se miraban los filtros", node.applied_early);
         node.applied_early = 0;
     }
+}
+
+/// Fetch a matched block and, in Tor mode, ask for it again while it fails, up to
+/// [`TOR_ROUNDS`] in all.
+async fn fetch_block(source: &BlockSource, hash: BlockHash, pending: Option<BlockReceiver>) -> Fetched {
+    let first = fetch(source, hash, pending).await;
+    let rounds = if source.tor.is_some() { TOR_ROUNDS } else { 1 };
+    ask_again(rounds, first, || fetch(source, hash, None)).await
+}
+
+/// Ask again while `fetched` failed, up to `rounds` in all counting the first. A stopped
+/// node is not asked again.
+async fn ask_again<F, Fut>(rounds: u32, mut fetched: Fetched, mut again: F) -> Fetched
+where
+    F: FnMut() -> Fut,
+    Fut: std::future::Future<Output = Fetched>,
+{
+    for round in 2..=rounds {
+        if !matches!(fetched, Fetched::Failed) {
+            break;
+        }
+        tracing::warn!(target: crate::logs::SAFE, "un bloque no llegó por Tor; lo pido por otros nodos y circuitos ({round} de {rounds})");
+        fetched = again().await;
+    }
+    fetched
 }
 
 /// What came for a block request, without waiting: none while it is on its way.
@@ -1457,6 +1487,32 @@ mod tests {
         assert!(!stalled(false, Some(limit - 1)));
         assert!(stalled(false, Some(limit)));
         assert!(!stalled(true, Some(limit * 10)), "at the tip it waits for the next block");
+    }
+
+    #[tokio::test]
+    async fn a_block_that_did_not_come_is_asked_again_up_to_the_rounds_and_no_more() {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        let tries = AtomicU32::new(0);
+        // Fails twice, then comes (Reorganized stands for any answer that is not a failure).
+        let flaky = || async {
+            if tries.fetch_add(1, Ordering::SeqCst) < 1 { Fetched::Failed } else { Fetched::Reorganized }
+        };
+        assert!(matches!(ask_again(3, Fetched::Failed, flaky).await, Fetched::Reorganized));
+        assert_eq!(tries.load(Ordering::SeqCst), 2, "the first failure, then two more tries");
+
+        tries.store(0, Ordering::SeqCst);
+        let never = || async {
+            tries.fetch_add(1, Ordering::SeqCst);
+            Fetched::Failed
+        };
+        assert!(matches!(ask_again(3, Fetched::Failed, never).await, Fetched::Failed));
+        assert_eq!(tries.load(Ordering::SeqCst), 2, "three rounds in all, counting the first");
+
+        // A stopped node is not asked again, and one round means no retry at all.
+        tries.store(0, Ordering::SeqCst);
+        assert!(matches!(ask_again(3, Fetched::Stopped, never).await, Fetched::Stopped));
+        assert!(matches!(ask_again(1, Fetched::Failed, never).await, Fetched::Failed));
+        assert_eq!(tries.load(Ordering::SeqCst), 0);
     }
 
     #[test]
