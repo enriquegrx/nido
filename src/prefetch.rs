@@ -61,6 +61,22 @@ impl<R> Prefetch<R> {
         next
     }
 
+    /// The next block to apply, if its download already came: `poll` tells, without waiting,
+    /// and gives what came. Blocks are applied in order, so only the first one is looked at.
+    /// Requests the next block beyond the window, so the window moves on while the filters
+    /// are still being checked.
+    pub fn pop_ready<T>(
+        &mut self,
+        mut poll: impl FnMut(&mut R) -> Option<T>,
+        request: impl FnMut(BlockHash) -> Option<R>,
+    ) -> Option<(BlockHash, T)> {
+        let (_, pending) = self.blocks.front_mut()?;
+        let came = poll(pending.as_mut()?)?;
+        let (hash, _) = self.blocks.pop_front()?;
+        self.fill(request);
+        Some((hash, came))
+    }
+
     /// Put back a block taken out but not applied, to come out first. Its request was used up.
     pub fn push_front(&mut self, hash: BlockHash) {
         self.blocks.push_front((hash, None));
@@ -139,5 +155,29 @@ mod tests {
         let mut prefetch = Prefetch::with_window(2);
         prefetch.push(hash(1), |_| None);
         assert_eq!(prefetch.pop(|h| Some(h)), Some((hash(1), None)));
+    }
+
+    #[test]
+    fn only_a_first_block_that_already_came_is_taken_without_waiting_and_the_window_moves_on() {
+        // A request is the hash and whether its block came.
+        let mut prefetch = Prefetch::with_window(2);
+        for n in 1..=3 {
+            prefetch.push(hash(n), |h| Some((h, n == 2)));
+        }
+        let came = |r: &mut (BlockHash, bool)| r.1.then_some(r.0);
+        // The second came, but the first did not: blocks are applied in order.
+        assert_eq!(prefetch.pop_ready(came, |h| Some((h, true))), None);
+        assert_eq!(prefetch.hashes().count(), 3, "nothing taken");
+        let mut requested = Vec::new();
+        prefetch.push_front(hash(0));
+        // A block put back has no request: it is not ready, and asked for again on the next push.
+        assert_eq!(prefetch.pop_ready(came, |h| Some((h, true))), None);
+        prefetch.push(hash(4), |h| {
+            requested.push(h);
+            Some((h, true))
+        });
+        assert_eq!(requested, vec![hash(0)], "the window holds the first two");
+        assert_eq!(prefetch.pop_ready(came, |h| Some((h, false))), Some((hash(0), hash(0))));
+        assert_eq!(prefetch.hashes().collect::<Vec<_>>(), vec![hash(1), hash(2), hash(3), hash(4)]);
     }
 }

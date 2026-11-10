@@ -83,6 +83,8 @@ LOG1="$TDIR/neutrino-restart.log"
 run_nido "$LOG1" NIDO_TEST_EXACT_SNAPSHOT=1 NIDO_TEST_RESTART_AT=$RESTART_AT || fail "A no encontró sus dos pagos tras el reinicio (estado '$(state)')"
 stop_nido
 grep -q "prueba: reinicio el nodo compartido en la altura $RESTART_AT" "$LOG1" || fail "el reinicio de prueba no ocurrió"
+# A's first payment, at 102, comes and is applied while the filters go on to the tip.
+grep -q "bloques se aplicaron mientras se miraban los filtros" "$LOG1" || fail "ningún bloque se aplicó mientras se miraban los filtros"
 read -r FIRST SECOND _ <<< "$(node_starts "$LOG1")"
 [ -n "${SECOND:-}" ] || fail "no arrancó un segundo nodo"
 [ "$SECOND" -ge $((RESTART_AT - 6)) ] && [ "$SECOND" -le "$RESTART_AT" ] || fail "el segundo nodo arrancó desde $SECOND; esperaba $RESTART_AT menos el margen de 6 (donde iba el escaneo)"
@@ -92,9 +94,11 @@ LOG2="$TDIR/neutrino-fail.log"
 run_nido "$LOG2" NIDO_TEST_EXACT_SNAPSHOT=1 NIDO_TEST_FAIL_BLOCK=first || fail "A no encontró sus dos pagos tras el bloque fallido (estado '$(state)')"
 stop_nido
 grep -q "prueba: el bloque falla" "$LOG2" || fail "el fallo de prueba no ocurrió"
-read -r _ AFTER_FAIL _ <<< "$(node_starts "$LOG2")"
+read -r FIRST2 AFTER_FAIL _ <<< "$(node_starts "$LOG2")"
 [ -n "${AFTER_FAIL:-}" ] || fail "no arrancó un segundo nodo tras el fallo"
-[ "$AFTER_FAIL" -ge $((TIP - 6)) ] && [ "$AFTER_FAIL" -le "$TIP" ] || fail "tras el fallo el nodo arrancó desde $AFTER_FAIL; esperaba la punta $TIP menos el margen de 6 (los filtros ya estaban mirados)"
+# The block fails when it comes, during the filters or at their end: the next node goes on
+# from where the filters were, less the margin, never from the wallet's start.
+[ "$AFTER_FAIL" -gt "$FIRST2" ] && [ "$AFTER_FAIL" -le "$TIP" ] || fail "tras el fallo el nodo arrancó desde $AFTER_FAIL; esperaba seguir donde iban los filtros (empezó en $FIRST2, punta $TIP)"
 
 echo "### 4. un bloque de A falla y el nodo aparte para los bloques pendientes no arranca"
 LOG4="$TDIR/neutrino-no-fetcher.log"

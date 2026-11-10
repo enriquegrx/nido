@@ -481,8 +481,8 @@ const EN = {
   "revisará los bloques {from} a {to}": "will check blocks {from} to {to}",
   "Revisando bloques anteriores · {pct} %": "Checking earlier blocks · {pct} %",
   "bajando {n}": "downloading {n}",
-  "bloques · {done} de {total}": "blocks · {done} of {total}",
-  "bloques · esperando a los filtros · {n} por bajar hasta ahora": "blocks · waiting for the filters · {n} to download so far",
+  "bloques · {done} de {total} · al terminar, la wallet estará al día": "blocks · {done} of {total} · when done, the wallet is up to date",
+  "bloques · se revisan mientras avanzan los filtros · {n} en cola": "blocks · checked as the filters go on · {n} queued",
   "Esta wallet tiene {n} cuentas. ¿Borras de Nido todas o solo la cuenta {a}?": "This wallet has {n} accounts. Remove all of them from Nido, or only account {a}?",
   "las {n} cuentas": "all {n} accounts",
   "solo la cuenta {a}": "only account {a}",
@@ -972,17 +972,17 @@ function renderDetail() {
   const line = el("div");
   line.append(el("span", d.cls || "", d.what));
   scan.append(el("div", "section", t("## escaneo")), line, meter(d.pct, d.kind), el("div", "label", d.when));
-  // The blocks the filters matched: how many are in once the filters are all checked, and
-  // until then only that they wait, since more can still match.
+  // The blocks the filters matched: while the filters go on, they are applied as they come
+  // and only the queue is shown, since more can still match; then how many are in.
   if (w.blocks_pending > 0 && w.state !== "synced") {
     const done = w.blocks_done || 0;
     const total = done + w.blocks_pending;
     const blocks = el("div", "blocks");
     if (d.blocks) {
       blocks.append(meter(Math.floor((100 * done) / total)),
-        el("div", "label", t("bloques · {done} de {total}", { done: num(done), total: num(total) })));
+        el("div", "label", t("bloques · {done} de {total} · al terminar, la wallet estará al día", { done: num(done), total: num(total) })));
     } else {
-      blocks.append(el("div", "label", t("bloques · esperando a los filtros · {n} por bajar hasta ahora", { n: num(w.blocks_pending) })));
+      blocks.append(el("div", "label", t("bloques · se revisan mientras avanzan los filtros · {n} en cola", { n: num(w.blocks_pending) })));
     }
     scan.append(blocks);
   }

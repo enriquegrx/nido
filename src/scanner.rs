@@ -279,6 +279,9 @@ struct Node {
     /// for them: a node of their own, started below them, serves them until all are applied.
     fetcher: Option<BlockSource>,
     carried: HashSet<BlockHash>,
+    /// Blocks applied while the filters were being checked, logged when they reach the tip
+    /// or the node stops.
+    applied_early: usize,
 }
 
 /// A pass stopped before the tip, for the next node to go on with: the filters below `next`
@@ -516,6 +519,7 @@ impl Task {
             checked_below,
             fetcher,
             carried: kept,
+            applied_early: 0,
         });
         self.rebuild_union();
         let spks = self.slots.iter().flat_map(|s| s.engine.gossip_spks().iter().cloned()).collect();
@@ -592,7 +596,8 @@ impl Task {
     }
 
     fn stop_node(&mut self) {
-        if let Some(node) = self.node.take() {
+        if let Some(mut node) = self.node.take() {
+            log_applied_early(&mut node);
             let _ = node.requester.shutdown();
             if let Some(fetcher) = &node.fetcher {
                 let _ = fetcher.requester.shutdown();
@@ -635,6 +640,7 @@ impl Task {
             Event::IndexedFilter(filter) => {
                 let height = filter.height();
                 self.filter(filter);
+                self.apply_ready();
                 if crate::test_hooks::restart_at(height) {
                     tracing::warn!(target: crate::logs::SAFE, "prueba: reinicio el nodo compartido en la altura {height}");
                     self.restart().await;
@@ -680,62 +686,112 @@ impl Task {
         node.matched.push_back(ids);
     }
 
-    /// The filters reached the tip: apply the matched blocks in ascending height (a
-    /// receive before the spend of it), then give every wallet its update.
-    async fn synced(&mut self, update: SyncUpdate) {
-        let Some(node) = &mut self.node else { return };
+    /// What a matched block came to: its transactions applied to the wallets that matched
+    /// it. False when it failed and the node was stopped, to go on with another one.
+    fn take_block(&mut self, hash: BlockHash, ids: Vec<u64>, fetched: Fetched) -> bool {
+        let Some(node) = &mut self.node else { return false };
+        if matches!(fetched, Fetched::Block(_) | Fetched::Reorganized) {
+            for slot in self.slots.iter().filter(|s| ids.contains(&s.id)) {
+                slot.engine.block_done(Pass::Shared);
+            }
+            // The last carried block: the node that served them is not needed any more.
+            if node.carried.remove(&hash) && node.carried.is_empty() {
+                if let Some(fetcher) = node.fetcher.take() {
+                    let _ = fetcher.requester.shutdown();
+                }
+            }
+        }
+        let block = match fetched {
+            Fetched::Block(block) => block,
+            Fetched::Reorganized => return true,
+            // Going on without it would lose the wallets' transactions in it: start the
+            // node again, which asks for it and the blocks after it once more.
+            Fetched::Failed => {
+                tracing::warn!("no se pudo bajar el bloque {hash}; arranco el nodo de nuevo para no seguir sin él");
+                node.blocks.push_front(hash);
+                node.matched.push_front(ids);
+                self.node_stopped();
+                return false;
+            }
+            Fetched::Stopped => {
+                node.blocks.push_front(hash);
+                node.matched.push_front(ids);
+                self.node_stopped();
+                return false;
+            }
+        };
+        self.link.moved();
+        for slot in self.slots.iter_mut().filter(|s| ids.contains(&s.id)) {
+            slot.engine.count_block(slot.scan.apply_block(&block));
+            if let Some(replay) = &mut slot.replay {
+                replay.push(hash);
+            }
+        }
+        true
+    }
+
+    /// Apply the matched blocks at the front of the queue whose downloads already came, in
+    /// order, without waiting for the others: the window moves on while the filters are
+    /// checked, and only the blocks still on their way wait for the end of the pass.
+    fn apply_ready(&mut self) {
         loop {
+            let Some(node) = &mut self.node else { return };
             let (source, fetcher, carried) = (&node.source, &node.fetcher, &node.carried);
-            let Some((hash, pending)) = node.blocks.pop(|hash| source_for(source, fetcher, carried, hash).request(hash))
+            let Some((hash, came)) =
+                node.blocks.pop_ready(poll_block, |hash| source_for(source, fetcher, carried, hash).request(hash))
             else {
-                break;
+                return;
             };
-            let source = source_for(source, fetcher, carried, hash);
             let ids = node.matched.pop_front().unwrap_or_default();
             let fetched = if crate::test_hooks::fail_block(self.scanned) {
                 tracing::warn!(target: crate::logs::SAFE, "prueba: el bloque falla");
                 Fetched::Failed
             } else {
-                fetch(source, hash, pending).await
-            };
-            if matches!(fetched, Fetched::Block(_) | Fetched::Reorganized) {
-                for slot in self.slots.iter().filter(|s| ids.contains(&s.id)) {
-                    slot.engine.block_done(Pass::Shared);
-                }
-                // The last carried block: the node that served them is not needed any more.
-                if node.carried.remove(&hash) && node.carried.is_empty() {
-                    if let Some(fetcher) = node.fetcher.take() {
-                        let _ = fetcher.requester.shutdown();
+                match came {
+                    Ok(block) => Fetched::Block(block),
+                    Err(FetchBlockError::UnknownHash) => Fetched::Reorganized,
+                    // Asked for again on the next match, or fetched with its retry at the end
+                    // of the pass.
+                    Err(_) => {
+                        node.blocks.push_front(hash);
+                        node.matched.push_front(ids);
+                        return;
                     }
                 }
-            }
-            let block = match fetched {
-                Fetched::Block(block) => block,
-                Fetched::Reorganized => continue,
-                // Going on without it would lose the wallets' transactions in it: start the
-                // node again, which asks for it and the blocks after it once more.
-                Fetched::Failed => {
-                    tracing::warn!("no se pudo bajar el bloque {hash}; arranco el nodo de nuevo para no seguir sin él");
-                    node.blocks.push_front(hash);
-                    node.matched.push_front(ids);
-                    self.node_stopped();
-                    return;
-                }
-                Fetched::Stopped => {
-                    node.blocks.push_front(hash);
-                    node.matched.push_front(ids);
-                    self.node_stopped();
-                    return;
-                }
             };
-            self.link.moved();
-            for slot in self.slots.iter_mut().filter(|s| ids.contains(&s.id)) {
-                slot.engine.count_block(slot.scan.apply_block(&block));
-                if let Some(replay) = &mut slot.replay {
-                    replay.push(hash);
-                }
+            if !self.take_block(hash, ids, fetched) {
+                return;
+            }
+            if let Some(node) = &mut self.node {
+                node.applied_early += 1;
             }
         }
+    }
+
+    /// The filters reached the tip: apply the matched blocks still waiting in ascending
+    /// height (a receive before the spend of it), then give every wallet its update.
+    async fn synced(&mut self, update: SyncUpdate) {
+        loop {
+            let Some(node) = &mut self.node else { return };
+            let (source, fetcher, carried) = (&node.source, &node.fetcher, &node.carried);
+            let Some((hash, pending)) = node.blocks.pop(|hash| source_for(source, fetcher, carried, hash).request(hash))
+            else {
+                break;
+            };
+            let source = source_for(source, fetcher, carried, hash).clone();
+            let ids = node.matched.pop_front().unwrap_or_default();
+            let fetched = if crate::test_hooks::fail_block(self.scanned) {
+                tracing::warn!(target: crate::logs::SAFE, "prueba: el bloque falla");
+                Fetched::Failed
+            } else {
+                fetch(&source, hash, pending).await
+            };
+            if !self.take_block(hash, ids, fetched) {
+                return;
+            }
+        }
+        let Some(node) = &mut self.node else { return };
+        log_applied_early(node);
         let events = std::mem::take(&mut node.chain_events);
         let node_from = node.from;
         node.at_tip = Some(update.clone());
@@ -914,6 +970,7 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSe
                     engine.block_matched(Pass::Gap);
                     blocks.push(filter.block_hash(), |hash| source.request(hash));
                 }
+                apply_ready_gap(&mut blocks, &source, &mut scan, &engine);
             }
             // The gap ends at the tip.
             Some(Event::FiltersSynced(_)) => break true,
@@ -999,6 +1056,7 @@ async fn fill_gap_from_store(config: &NodeConfig, engine: &Arc<Engine>, gap: Gap
             engine.block_matched(Pass::Gap);
             blocks.push(hash, |hash| source.request(hash));
         }
+        apply_ready_gap(&mut blocks, &source, &mut scan, engine);
         if height % 1_000 == 0 {
             engine.gap_progress(height);
         }
@@ -1019,6 +1077,25 @@ async fn fill_gap_from_store(config: &NodeConfig, engine: &Arc<Engine>, gap: Gap
     crate::mem::release_freed_later();
     engine.blocks_dropped(Pass::Gap);
     complete.then(|| scan.finish())
+}
+
+/// Apply the gap's matched blocks whose downloads already came, in order, without waiting
+/// for the others, as the shared pass does.
+fn apply_ready_gap(blocks: &mut Prefetch<BlockReceiver>, source: &BlockSource, scan: &mut WalletScan, engine: &Engine) {
+    while let Some((hash, came)) = blocks.pop_ready(poll_block, |hash| source.request(hash)) {
+        match came {
+            Ok(block) => {
+                engine.count_block(scan.apply_block(&block));
+                engine.block_done(Pass::Gap);
+            }
+            Err(FetchBlockError::UnknownHash) => engine.block_done(Pass::Gap),
+            // Fetched with its retry once the gap's filters are checked.
+            Err(_) => {
+                blocks.push_front(hash);
+                return;
+            }
+        }
+    }
 }
 
 /// The first height with a filter from `from` on: there is none for genesis, whose outputs
@@ -1043,6 +1120,24 @@ enum Fetched {
 /// request was dropped (e.g. its peer disconnected) or the block did not come in
 /// `BLOCK_TIMEOUT`. A node that stops serving blocks fails the fetch instead of holding
 /// the scan forever.
+/// How many blocks the node applied while its filters were checked, once its pass reaches
+/// the tip or it stops.
+fn log_applied_early(node: &mut Node) {
+    if node.applied_early > 0 {
+        tracing::info!("{} bloques se aplicaron mientras se miraban los filtros", node.applied_early);
+        node.applied_early = 0;
+    }
+}
+
+/// What came for a block request, without waiting: none while it is on its way.
+fn poll_block(receiver: &mut BlockReceiver) -> Option<Result<IndexedBlock, FetchBlockError>> {
+    match receiver.try_recv() {
+        Ok(came) => Some(came),
+        Err(oneshot::error::TryRecvError::Empty) => None,
+        Err(oneshot::error::TryRecvError::Closed) => Some(Err(FetchBlockError::RecvError)),
+    }
+}
+
 async fn fetch(source: &BlockSource, hash: BlockHash, pending: Option<BlockReceiver>) -> Fetched {
     fetch_within(source, hash, pending, BLOCK_TIMEOUT).await
 }
