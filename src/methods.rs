@@ -470,8 +470,16 @@ const ALLOWED_WHILE_LOCKED: [&str; 5] = ["getappinfo", "unlockwallets", "forgetw
 /// and how far it is.
 fn tor_info(state: &AppState) -> Value {
     let saved = state.desktop.as_ref().is_some_and(|d| crate::desktop::saved_tor(&d.base));
+    let level = tor_level(state);
+    let saved_level = match &state.desktop {
+        Some(d) if crate::desktop::saved_tor(&d.base) => "all",
+        Some(d) if crate::desktop::saved_tx_tor(&d.base) => "tx",
+        Some(_) => "clearnet",
+        None => level,
+    };
     let Some(tor) = &state.tor else {
-        let mut info = json!({"enabled": false, "saved": saved, "proxy": state.socks5.is_some()});
+        let mut info = json!({"enabled": false, "saved": saved, "proxy": state.socks5.is_some(),
+            "level": level, "saved_level": saved_level});
         // Outside Tor mode: whether the transactions sent go through Tor, and how far it is.
         // With the user's own proxy, it carries them: there is nothing to choose.
         if state.tx_tor.is_some() || (state.socks5.is_none() && state.network_kind != Network::Regtest) {
@@ -489,13 +497,27 @@ fn tor_info(state: &AppState) -> Value {
     };
     let n = |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed);
     let opened = json!({"onion": n(&tor.opened.onion), "ip": n(&tor.opened.ip), "name": n(&tor.opened.name)});
-    let mut info = json!({"enabled": true, "saved": saved, "opened": opened});
+    let mut info = json!({"enabled": true, "saved": saved, "opened": opened, "level": level, "saved_level": saved_level});
     // Where the transactions will go if Tor mode is turned off: the app's saved choice.
     if let Some(d) = &state.desktop {
         info["tx_saved"] = json!(crate::desktop::saved_tx_tor(&d.base));
     }
     add_status(&mut info, tor);
     info
+}
+
+/// What goes through Tor in this run: "all" (blocks and transactions), "tx" (transactions
+/// only), "clearnet" (nothing), or "proxy" (everything through the user's --socks5).
+fn tor_level(state: &AppState) -> &'static str {
+    if state.tor.is_some() {
+        "all"
+    } else if state.tx_tor.is_some() {
+        "tx"
+    } else if state.socks5.is_some() {
+        "proxy"
+    } else {
+        "clearnet"
+    }
 }
 
 /// How far Nido's own Tor is: starting (with its progress), ready or failed (with why).
@@ -842,6 +864,32 @@ pub async fn dispatch(
                 state.shutdown.notify_one();
             }
             Ok(json!({"tor": on, "restarting": restarting}))
+        }
+        // The app's Tor level, kept for every network: clearnet, transactions through Tor
+        // (the default), or blocks and transactions through Tor. Nido starts again with it.
+        "settorlevel" => {
+            let Some(desktop) = &state.desktop else {
+                return Err(RpcError::new(
+                    -8,
+                    "Only the desktop app keeps the Tor level between starts: start Nido with --tor or --tx-clearnet",
+                ));
+            };
+            let level = match params.get(0).and_then(Value::as_str) {
+                Some(l @ ("clearnet" | "tx" | "all")) => l,
+                _ => return Err(RpcError::new(-8, "The Tor level is clearnet, tx or all")),
+            };
+            let saved = crate::desktop::save_tor(&desktop.base, level == "all")
+                .and_then(|_| crate::desktop::save_tx_tor(&desktop.base, level != "clearnet"));
+            saved.map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            // What this start will run: regtest has no Tor for transactions (local nodes),
+            // and the user's proxy wins over any level.
+            let next = if level == "tx" && state.network_kind == Network::Regtest { "clearnet" } else { level };
+            let restarting = state.socks5.is_none() && next != tor_level(state);
+            if restarting {
+                state.restart.store(true, std::sync::atomic::Ordering::SeqCst);
+                state.shutdown.notify_one();
+            }
+            Ok(json!({"level": level, "restarting": restarting}))
         }
         // Outside Tor mode, whether the transactions sent go through Tor, kept for every
         // network: Nido starts again to start or stop its Tor.
@@ -2101,7 +2149,7 @@ mod tests {
             s
         };
         let info = dispatch(&app("signet", None), None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"], json!({"enabled": false, "saved": false, "proxy": false, "tx": {"tor": false, "saved": true}}));
+        assert_eq!(info["tor"], json!({"enabled": false, "saved": false, "proxy": false, "level": "clearnet", "saved_level": "tx", "tx": {"tor": false, "saved": true}}));
 
         let off = app("signet", None);
         let on = dispatch(&off, None, "settor", &json!([true])).await.unwrap();
@@ -2117,12 +2165,12 @@ mod tests {
 
         let starting = app("signet", Some(crate::tor::Status::Starting(0.25)));
         let info = dispatch(&starting, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "tx_saved": true, "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "starting", "progress": 0.25}));
+        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "tx_saved": true, "level": "all", "saved_level": "all", "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "starting", "progress": 0.25}));
         let same = dispatch(&starting, None, "settor", &json!([true])).await.unwrap();
         assert_eq!(same, json!({"tor": true, "restarting": false}), "already with Tor: no restart");
         let failed = app("signet", Some(crate::tor::Status::Failed("sin red".into())));
         let info = dispatch(&failed, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "tx_saved": true, "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "failed", "error": "sin red"}));
+        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "tx_saved": true, "level": "all", "saved_level": "all", "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "failed", "error": "sin red"}));
         let ready = app("signet", Some(crate::tor::Status::Ready));
         let info = dispatch(&ready, None, "getappinfo", &json!([])).await.unwrap();
         assert_eq!(info["tor"]["state"], json!("ready"));
@@ -2157,7 +2205,7 @@ mod tests {
         let info = dispatch(&starting, None, "getappinfo", &json!([])).await.unwrap();
         assert_eq!(
             info["tor"],
-            json!({"enabled": false, "saved": false, "proxy": false, "tx": {"tor": true, "saved": true, "state": "starting", "progress": 0.5}})
+            json!({"enabled": false, "saved": false, "proxy": false, "level": "tx", "saved_level": "tx", "tx": {"tor": true, "saved": true, "state": "starting", "progress": 0.5}})
         );
         let failed = app(Some(crate::tor::Status::Failed("sin red".into())));
         let info = dispatch(&failed, None, "getappinfo", &json!([])).await.unwrap();
@@ -2217,6 +2265,62 @@ mod tests {
         assert_eq!(
             (service.code, service.message.as_str()),
             (-8, "Only the desktop app keeps this choice between starts: start Nido with --tx-clearnet")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_app_chooses_one_of_three_tor_levels_and_starts_in_the_middle_one() {
+        let dir = vault_dir("tor-level");
+        let app = |tor: bool, tx_tor: bool| {
+            let mut s = AppState::new("signet", "u", "p", vec![], None, Some(dir.join("signet")), None);
+            s.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: true });
+            let fake = || Arc::new(crate::tor::Tor::fake(crate::tor::Status::Ready));
+            s.tor = tor.then(fake);
+            s.tx_tor = tx_tor.then(fake);
+            s
+        };
+        let level = |info: &Value| (info["tor"]["level"].clone(), info["tor"]["saved_level"].clone());
+        let middle = app(false, true);
+        let info = dispatch(&middle, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(level(&info), (json!("tx"), json!("tx")), "nothing chosen: transactions through Tor");
+
+        let r = dispatch(&middle, None, "settorlevel", &json!(["all"])).await.unwrap();
+        assert_eq!(r, json!({"level": "all", "restarting": true}));
+        assert!(middle.restart.load(std::sync::atomic::Ordering::SeqCst));
+        assert!(crate::desktop::saved_tor(&dir), "blocks and transactions through Tor");
+        let all = app(true, false);
+        let info = dispatch(&all, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(level(&info), (json!("all"), json!("all")));
+
+        let r = dispatch(&all, None, "settorlevel", &json!(["clearnet"])).await.unwrap();
+        assert_eq!(r, json!({"level": "clearnet", "restarting": true}));
+        assert!(!crate::desktop::saved_tor(&dir) && !crate::desktop::saved_tx_tor(&dir), "nothing through Tor");
+        let clear = app(false, false);
+        let info = dispatch(&clear, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(level(&info), (json!("clearnet"), json!("clearnet")));
+        let same = dispatch(&clear, None, "settorlevel", &json!(["clearnet"])).await.unwrap();
+        assert_eq!(same, json!({"level": "clearnet", "restarting": false}));
+
+        let r = dispatch(&clear, None, "settorlevel", &json!(["tx"])).await.unwrap();
+        assert_eq!(r, json!({"level": "tx", "restarting": true}));
+        assert!(!crate::desktop::saved_tor(&dir) && crate::desktop::saved_tx_tor(&dir), "back in the middle");
+
+        let mut proxied = app(false, false);
+        proxied.socks5 = Some("127.0.0.1:9050".parse().unwrap());
+        let info = dispatch(&proxied, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["tor"]["level"], json!("proxy"), "--socks5: the proxy carries everything");
+        let r = dispatch(&proxied, None, "settorlevel", &json!(["all"])).await.unwrap();
+        assert_eq!(r, json!({"level": "all", "restarting": false}), "kept for a start without the proxy");
+
+        for wrong in [json!(["tor"]), json!([2]), json!([])] {
+            let e = dispatch(&clear, None, "settorlevel", &wrong).await.unwrap_err();
+            assert_eq!((e.code, e.message.as_str()), (-8, "The Tor level is clearnet, tx or all"), "{wrong}");
+        }
+        let service = dispatch(&state(), None, "settorlevel", &json!(["all"])).await.unwrap_err();
+        assert_eq!(
+            (service.code, service.message.as_str()),
+            (-8, "Only the desktop app keeps the Tor level between starts: start Nido with --tor or --tx-clearnet")
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

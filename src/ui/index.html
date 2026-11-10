@@ -304,7 +304,7 @@ ol li { margin: 0 0 6px; }
       <span>h · l · ← · →</span><span>elegir cuenta de la wallet</span>
       <span>e</span><span>cambiar el nombre de la wallet</span>
       <span>c</span><span>copiar su primera dirección</span>
-      <span>o</span><span>ocultar o mostrar saldos, direcciones y huellas (para compartir la pantalla)</span>
+      <span>o</span><span>ocultar o mostrar nombres, saldos, direcciones y huellas (para compartir la pantalla)</span>
       <span>x</span><span>borrar la wallet de Nido</span>
       <span>r</span><span>escanear toda la historia de la wallet</span>
       <span>t</span><span>cambiar de tema</span>
@@ -396,6 +396,8 @@ const bytes = (n) => {
 const btc = (sat) => (sat / 1e8).toLocaleString(LOCALE, { minimumFractionDigits: 8, maximumFractionDigits: 8 });
 // In private view, what could tell who the user is or what they hold is masked on screen.
 const secret = (text) => (view.private ? "••••••" : text);
+// A wallet's name as the screen shows it: masked in private view too.
+const walletName = (w, none) => (w?.name ? secret(w.name) : none);
 
 // Per-viewer conveniences only; the page works the same without storage.
 const store = {
@@ -429,7 +431,8 @@ const EN = {
   "elegir cuenta de la wallet": "select an account of the wallet",
   "cambiar el nombre de la wallet": "rename the wallet",
   "copiar su primera dirección": "copy its first address",
-  "ocultar o mostrar saldos, direcciones y huellas (para compartir la pantalla)": "hide or show balances, addresses and fingerprints (to share the screen)",
+  "ocultar o mostrar nombres, saldos, direcciones y huellas (para compartir la pantalla)": "hide or show names, balances, addresses and fingerprints (to share the screen)",
+  "Pulsa «o» para mostrar los datos y renombrar la wallet": "Press «o» to show the data and rename the wallet",
   "borrar la wallet de Nido": "remove the wallet from Nido",
   "escanear toda la historia de la wallet": "scan the wallet's whole history",
   "cambiar de tema": "switch theme",
@@ -460,8 +463,6 @@ const EN = {
   "confirmar": "confirm",
   "cancelar": "cancel",
   "Bloques y transacciones solo por Tor": "Blocks and transactions only through Tor",
-  "pulsa para pasar a clearnet": "click to switch to clearnet",
-  "Sin Tor: los nodos ven la IP de este ordenador · pulsa para usar Tor": "No Tor: nodes see this computer's IP · click to use Tor",
   "cambiar de red": "switch network",
   // the code's texts
   "La sesión ha caducado: recarga la página para entrar otra vez.": "Your session has expired: reload the page to log in again.",
@@ -584,12 +585,8 @@ const EN = {
   "● Bloques y transacciones solo por Tor": "● Blocks and transactions only through Tor",
   "Las cabeceras y los filtros llegan por la red normal: son los mismos para todos y no dicen nada de tus wallets. Los bloques de tus wallets y las transacciones que envías van por Tor, cada uno por su circuito: ningún nodo los relaciona con la IP de este ordenador.": "Headers and filters come over the normal network: they are the same for everyone and say nothing about your wallets. Your wallets' blocks and the transactions you send go through Tor, each on its own circuit: no node links them to this computer's IP.",
   "Conexiones por Tor: {onion} a nodos .onion · {ip} por un relé de salida.": "Tor connections: {onion} to .onion nodes · {ip} through an exit relay.",
-  "dejar de usar Tor": "stop using Tor",
-  "usar Tor siempre": "always use Tor",
   "Nido se reiniciará y desde entonces los bloques de tus wallets y las transacciones que envíes irán solo por Tor, que va dentro de Nido: ningún nodo podrá relacionarlos con la IP de este ordenador. Las cabeceras y los filtros, iguales para todos, seguirán llegando por la red normal.": "Nido will restart, and from then on your wallets' blocks and the transactions you send will go only through Tor, which runs inside Nido: no node will be able to link them to this computer's IP. Headers and filters, the same for everyone, will keep coming over the normal network.",
-  "Nido se reiniciará y se conectará a la red directamente: los nodos verán la IP de este ordenador y qué bloques pide.": "Nido will restart and connect to the network directly: nodes will see this computer's IP and which blocks it requests.",
   "usar Tor": "use Tor",
-  "dejar Tor": "stop Tor",
   "Tor no ha podido arrancar: sin él, Nido no envía transacciones. Los bloques siguen llegando por la red normal.": "Tor could not start: without it, Nido sends no transactions. Blocks still arrive over the normal network.",
   "⚠ Las transacciones salen sin Tor": "⚠ Transactions go out without Tor",
   "● Transacciones solo por Tor": "● Transactions only through Tor",
@@ -598,19 +595,20 @@ const EN = {
   "Hasta que Tor esté listo, Nido no envía transacciones: nunca sin Tor.": "Until Tor is ready, Nido sends no transactions: never without Tor.",
   "Sin Tor, Nido no envía transacciones. Revisa la conexión a internet y reinicia Nido, o elige enviarlas sin Tor.": "Without Tor, Nido sends no transactions. Check the internet connection and restart Nido, or choose to send them without Tor.",
   "Los nodos que reciben tus transacciones ven la IP de este ordenador: pueden saber que salieron de aquí y relacionarlas con tus wallets.": "The nodes that receive your transactions see this computer's IP: they can tell they came from here and tie them to your wallets.",
-  "enviar transacciones sin Tor": "send transactions without Tor",
-  "enviar transacciones por Tor": "send transactions through Tor",
-  "las transacciones salen por Tor": "transactions go out through Tor",
-  "⚠ las transacciones salen sin Tor": "⚠ transactions go out without Tor",
-  "Las transacciones seguirán saliendo por Tor.": "Transactions will still go out through Tor.",
-  "⚠ Las transacciones saldrán sin Tor, como elegiste.": "⚠ Transactions will go out without Tor, as you chose.",
-  "Nido se reiniciará y desde entonces las transacciones que envíes saldrán solo por Tor, que va dentro de Nido: ningún nodo podrá relacionarlas con la IP de este ordenador. Si Tor no está listo, no saldrán hasta que lo esté.": "Nido will restart, and from then on the transactions you send will go out only through Tor, which runs inside Nido: no node will be able to tie them to this computer's IP. If Tor is not ready, they will not go out until it is.",
-  "⚠ Tus transacciones saldrán sin Tor. Los nodos que las reciban verán la IP de este ordenador como la que las envió: podrán relacionarla con tus wallets y con tu ubicación aproximada, igual que quien vigile la red. Hazlo solo si Tor no funciona en tu conexión. Nido se reiniciará.": "⚠ Your transactions will go out without Tor. The nodes that receive them will see this computer's IP as the one that sent them: they will be able to tie it to your wallets and your approximate location, as will anyone watching the network. Do it only if Tor does not work on your connection. Nido will restart.",
-  "enviar sin Tor": "send without Tor",
   "Reiniciando Nido…": "Restarting Nido…",
+  "Nivel de Tor:": "Tor level:",
+  "Nivel de Tor": "Tor level",
+  "tx por Tor": "tx through Tor",
+  "bloques y tx por Tor": "blocks and tx through Tor",
+  "⚠ Nido se reiniciará sin Tor: los nodos verán la IP de este ordenador, qué bloques pide y las transacciones que envías. Podrán relacionarlas con tus wallets y con tu ubicación aproximada, igual que quien vigile la red. Hazlo solo si Tor no funciona en tu conexión.": "⚠ Nido will restart without Tor: nodes will see this computer's IP, which blocks it requests and the transactions you send. They will be able to tie them to your wallets and your approximate location, as will anyone watching the network. Do it only if Tor does not work on your connection.",
+  "Nido se reiniciará. Las transacciones que envíes saldrán solo por Tor, que va dentro de Nido: ningún nodo podrá relacionarlas con la IP de este ordenador. Las cabeceras, los filtros y los bloques llegarán por la red normal: los nodos verán qué bloques pide.": "Nido will restart. The transactions you send will go out only through Tor, which runs inside Nido: no node will be able to tie them to this computer's IP. Headers, filters and blocks will arrive over the normal network: nodes will see which blocks it requests.",
+  "Nido se reiniciará y desde entonces los bloques de tus wallets y las transacciones que envíes irán solo por Tor, que va dentro de Nido: ningún nodo podrá relacionarlos con la IP de este ordenador. Las cabeceras y los filtros, iguales para todos, seguirán llegando por la red normal. La primera sincronización de cada wallet tarda más.": "Nido will restart, and from then on your wallets' blocks and the transactions you send will go only through Tor, which runs inside Nido: no node will be able to tie them to this computer's IP. Headers and filters, the same for everyone, will still arrive over the normal network. Each wallet's first sync takes longer.",
+  "pasar a clearnet": "switch to clearnet",
+  "usar tx por Tor": "use tx through Tor",
+  "Transacciones por Tor · cabeceras, filtros y bloques por la red normal": "Transactions through Tor · headers, filters and blocks over the normal network",
+  "⚠ Sin Tor: los nodos ven la IP de este ordenador y las transacciones que envías": "⚠ No Tor: nodes see this computer's IP and the transactions you send",
+  "pulsa para cambiar el nivel de Tor": "click to change the Tor level",
   "reiniciando": "restarting",
-  "Reiniciando Nido con Tor…": "Restarting Nido with Tor…",
-  "Reiniciando Nido sin Tor…": "Restarting Nido without Tor…",
   "## contraseña de las wallets": "## password of the wallets",
   "Las wallets están cifradas: Nido pide la contraseña cada vez que lo abres. Si la olvidas, solo podrás borrar lo que Nido sabe de ellas y volver a escanearlas.": "The wallets are encrypted: Nido asks for the password every time you open it. If you forget it, you can only delete what Nido knows about them and scan them again.",
   "cambiarla": "change it",
@@ -883,7 +881,7 @@ const view = {
   tour: null,
 };
 
-// Private view: balances, transaction counts, addresses and fingerprints are masked on every
+// Private view: names, balances, transaction counts, addresses and fingerprints are masked on every
 // screen, so it can be shared; copying the address still copies it.
 function togglePrivate() {
   view.private = !view.private;
@@ -952,7 +950,7 @@ function renderList() {
     const d = describe(g.find((w) => w.state !== "synced") || g[0]);
     const named = g.find((w) => w.name);
     const tr = el("tr", on ? "sel" : "");
-    const name = el("td", "ellip", named?.name || t("sin nombre"));
+    const name = el("td", "ellip", walletName(named, t("sin nombre")));
     if (!named) name.classList.add("label");
     if (g.length > 1) name.append(el("span", "label", ` · ${t("{n} cuentas", { n: g.length })}`));
     tr.append(
@@ -980,7 +978,7 @@ function renderDetail() {
   }
   const d = describe(w);
   const nameRow = el("div", "name-row");
-  nameRow.append(el("h1", w.name ? "" : "unnamed", w.name || t("sin nombre")));
+  nameRow.append(el("h1", w.name ? "" : "unnamed", walletName(w, t("sin nombre"))));
   const edit = shortcut(t("e renombrar"));
   edit.onclick = () => startEdit(w);
   const remove = shortcut(t("x borrar"));
@@ -1063,6 +1061,11 @@ function renderDetail() {
 }
 
 function startEdit(w) {
+  // Renaming would show the name: first show the data again.
+  if (view.private) {
+    toast(t("Pulsa «o» para mostrar los datos y renombrar la wallet"));
+    return;
+  }
   view.editing = true;
   const row = $("detail").querySelector(".name-row");
   const input = el("input");
@@ -1311,16 +1314,56 @@ function renderTor(box, app) {
       el("p", "label", t("Conexiones por Tor: {onion} a nodos .onion · {ip} por un relé de salida.", { onion: num(o.onion || 0), ip: num(o.ip || 0) })));
   }
   if (tor.tx) renderTxTor(box, tor.tx);
-  if (!app.switchable) return;
-  const b = el("button", "key", tor.saved ? t("dejar de usar Tor") : t("usar Tor siempre"));
-  b.onclick = () => switchTor(!tor.saved);
-  box.append(el("div", "choices"));
-  box.lastChild.append(b);
-  if (tor.tx) {
-    const x = el("button", "key", tor.tx.saved ? t("enviar transacciones sin Tor") : t("enviar transacciones por Tor"));
-    x.onclick = () => switchTxTor(!tor.tx.saved);
-    box.lastChild.append(" ", x);
+  if (!app.switchable || tor.level === "proxy") return;
+  // Three levels, kept for every network: clearnet, transactions through Tor (the
+  // default), blocks and transactions through Tor.
+  const levels = el("div", "choices levels");
+  for (const [level, label] of TOR_LEVELS) {
+    const b = el("button", level === tor.saved_level ? "tab on" : "tab", t(label));
+    b.dataset.level = level;
+    b.onclick = () => switchTorLevel(level);
+    levels.append(b);
   }
+  box.append(el("p", "label", t("Nivel de Tor:")), levels);
+}
+
+const TOR_LEVELS = [["clearnet", "clearnet"], ["tx", "tx por Tor"], ["all", "bloques y tx por Tor"]];
+
+async function pickTorLevel() {
+  const tor = view.app?.tor;
+  if (!view.app?.switchable || !tor || tor.level === "proxy") return;
+  const options = TOR_LEVELS.map(([level, label]) => [level, (level === tor.saved_level ? "▸ " : "") + t(label)]);
+  const level = await pick(t("Nivel de Tor"), options);
+  if (level) switchTorLevel(level);
+}
+
+async function switchTorLevel(level) {
+  const tor = view.app?.tor;
+  if (!tor || level === tor.saved_level) return;
+  const question = {
+    clearnet: t("⚠ Nido se reiniciará sin Tor: los nodos verán la IP de este ordenador, qué bloques pide y las transacciones que envías. Podrán relacionarlas con tus wallets y con tu ubicación aproximada, igual que quien vigile la red. Hazlo solo si Tor no funciona en tu conexión."),
+    tx: t("Nido se reiniciará. Las transacciones que envíes saldrán solo por Tor, que va dentro de Nido: ningún nodo podrá relacionarlas con la IP de este ordenador. Las cabeceras, los filtros y los bloques llegarán por la red normal: los nodos verán qué bloques pide."),
+    all: t("Nido se reiniciará y desde entonces los bloques de tus wallets y las transacciones que envíes irán solo por Tor, que va dentro de Nido: ningún nodo podrá relacionarlos con la IP de este ordenador. Las cabeceras y los filtros, iguales para todos, seguirán llegando por la red normal. La primera sincronización de cada wallet tarda más."),
+  }[level];
+  const yes = { clearnet: t("pasar a clearnet"), tx: t("usar tx por Tor"), all: t("usar Tor") }[level];
+  if (!(await ask(question, yes))) return;
+  let r;
+  try {
+    r = await rpc("settorlevel", [level]);
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  if (!r.restarting) {
+    refresh();
+    return;
+  }
+  view.stopped = true;
+  clearTimeout(refresh.timer);
+  $("tray-status").textContent = t("reiniciando");
+  $("system").replaceChildren(el("p", "label", t("Reiniciando Nido…")));
+  // The app with its own window opens it again; a browser tab reloads itself.
+  if (!view.app.supervised) setTimeout(() => location.reload(), 2500);
 }
 
 // Outside Tor mode, the transactions sent still go out through Nido's Tor, unless the user
@@ -1342,49 +1385,6 @@ function renderTxTor(box, tx) {
   }
 }
 
-async function switchTxTor(on) {
-  const question = on
-    ? t("Nido se reiniciará y desde entonces las transacciones que envíes saldrán solo por Tor, que va dentro de Nido: ningún nodo podrá relacionarlas con la IP de este ordenador. Si Tor no está listo, no saldrán hasta que lo esté.")
-    : t("⚠ Tus transacciones saldrán sin Tor. Los nodos que las reciban verán la IP de este ordenador como la que las envió: podrán relacionarla con tus wallets y con tu ubicación aproximada, igual que quien vigile la red. Hazlo solo si Tor no funciona en tu conexión. Nido se reiniciará.");
-  if (!(await ask(question, on ? t("usar Tor") : t("enviar sin Tor")))) return;
-  let r;
-  try {
-    r = await rpc("settxtor", [on]);
-  } catch (e) {
-    toast(e.message, true);
-    return;
-  }
-  if (!r.restarting) return;
-  view.stopped = true;
-  clearTimeout(refresh.timer);
-  $("tray-status").textContent = t("reiniciando");
-  $("system").replaceChildren(el("p", "label", t("Reiniciando Nido…")));
-  if (!view.app.supervised) setTimeout(() => location.reload(), 2500);
-}
-
-async function switchTor(on) {
-  const question = on
-    ? t("Nido se reiniciará y desde entonces los bloques de tus wallets y las transacciones que envíes irán solo por Tor, que va dentro de Nido: ningún nodo podrá relacionarlos con la IP de este ordenador. Las cabeceras y los filtros, iguales para todos, seguirán llegando por la red normal.")
-    : t("Nido se reiniciará y se conectará a la red directamente: los nodos verán la IP de este ordenador y qué bloques pide.")
-      + ((view.app?.tor?.tx_saved ?? view.app?.tor?.tx?.saved) === false
-        ? ` ${t("⚠ Las transacciones saldrán sin Tor, como elegiste.")}`
-        : ` ${t("Las transacciones seguirán saliendo por Tor.")}`);
-  if (!(await ask(question, on ? t("usar Tor") : t("dejar Tor")))) return;
-  let r;
-  try {
-    r = await rpc("settor", [on]);
-  } catch (e) {
-    toast(e.message, true);
-    return;
-  }
-  if (!r.restarting) return;
-  view.stopped = true;
-  clearTimeout(refresh.timer);
-  $("tray-status").textContent = t("reiniciando");
-  $("system").replaceChildren(el("p", "label", on ? t("Reiniciando Nido con Tor…") : t("Reiniciando Nido sin Tor…")));
-  // The app with its own window opens it again; a browser tab reloads itself.
-  if (!view.app.supervised) setTimeout(() => location.reload(), 2500);
-}
 
 // The anonymous log, to report a problem: what it tells and what it never does.
 function renderLogs(box) {
@@ -1576,7 +1576,7 @@ async function unlock() {
 // Nido forgets one wallet; Sparrow keeps it, and imports it again while it has it open.
 // A wallet of several accounts asks first whether to remove them all or only this one.
 async function removeWallet(w) {
-  const name = w.name ? `«${w.name}»` : t("esta wallet");
+  const name = w.name ? `«${walletName(w)}»` : t("esta wallet");
   const group = groupOf(w);
   let gone = [w];
   if (group.length > 1) {
@@ -1599,7 +1599,7 @@ async function removeWallet(w) {
       return;
     }
   }
-  toast(t("{name} borrada de Nido", { name: w.name || "Wallet" }));
+  toast(t("{name} borrada de Nido", { name: walletName(w, "Wallet") }));
   refresh();
 }
 
@@ -1615,7 +1615,7 @@ function since(height) {
 }
 
 async function scanAll(w) {
-  const name = w.name ? `«${w.name}»` : t("esta wallet");
+  const name = w.name ? `«${walletName(w)}»` : t("esta wallet");
   if (!(await ask(t("Nido escaneará {name} desde {since}, el primer bloque en que su tipo de dirección pudo recibir pagos. Tarda: con la wallet de prueba, unos 10 min sin Tor y más de 30 con Tor, y más si la wallet tiene muchas transacciones. Mientras, Sparrow sigue funcionando y los pagos que aparezcan le llegarán solos.", { name, since: since(w.full_from) }), t("escanear todo")))) return;
   try {
     await rpc("rescanwallet", [w.wallet]);
@@ -1623,7 +1623,7 @@ async function scanAll(w) {
     toast(e.message, true);
     return;
   }
-  toast(t("{name}: escaneando desde {since}", { name: w.name || "Wallet", since: since(w.full_from) }));
+  toast(t("{name}: escaneando desde {since}", { name: walletName(w, "Wallet"), since: since(w.full_from) }));
   refresh();
 }
 
@@ -1783,15 +1783,16 @@ function renderBar() {
   $("tray-dot").className = `dot ${o.cls === "ok" ? "" : o.cls}`;
   $("tray-status").textContent = o.label;
   const tor = app.tor;
-  const on = !!tor?.enabled;
-  $("tray-tor").hidden = !on && !(app.switchable && tor && !tor.proxy);
-  $("tray-tor").textContent = on ? "tor" : "clearnet";
-  $("tray-tor").classList.toggle("clear", !on);
+  const level = tor?.level;
+  $("tray-tor").hidden = !tor || (level === "proxy") || (level === "clearnet" && !app.switchable && !tor.tx);
+  $("tray-tor").textContent = { all: "tor", tx: "tx·tor", clearnet: "clearnet" }[level] || "clearnet";
+  $("tray-tor").classList.toggle("clear", level === "clearnet");
   $("tray-tor").disabled = !app.switchable;
-  $("tray-tor").title = on
-    ? t("Bloques y transacciones solo por Tor") + (app.switchable ? ` · ${t("pulsa para pasar a clearnet")}` : "")
-    : t("Sin Tor: los nodos ven la IP de este ordenador · pulsa para usar Tor")
-      + (tor?.tx ? ` · ${tor.tx.tor ? t("las transacciones salen por Tor") : t("⚠ las transacciones salen sin Tor")}` : "");
+  $("tray-tor").title = ({
+    all: t("Bloques y transacciones solo por Tor"),
+    tx: t("Transacciones por Tor · cabeceras, filtros y bloques por la red normal"),
+    clearnet: t("⚠ Sin Tor: los nodos ven la IP de este ordenador y las transacciones que envías"),
+  }[level] || "") + (app.switchable ? ` · ${t("pulsa para cambiar el nivel de Tor")}` : "");
 }
 
 function tick() {
@@ -1876,7 +1877,7 @@ document.querySelectorAll(".desk .win").forEach((w) => {
 $("help").onclick = (e) => { if (e.target === $("help")) $("help").classList.remove("on"); };
 $("tray-lang").onclick = () => setLanguage(lang === "en" ? "es" : "en");
 $("tray-net").onclick = pickNetwork;
-$("tray-tor").onclick = () => { if (view.app?.switchable) switchTor(!view.app.tor?.enabled); };
+$("tray-tor").onclick = pickTorLevel;
 $("url").textContent = location.origin;
 $("copy-url").onclick = () => copy(location.origin);
 
