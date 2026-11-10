@@ -116,12 +116,26 @@ pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
 /// the two, and a stop between them leaves the old file whole.
 pub fn write_atomically(tmp: &Path, path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     let locks = LOCKS.read().unwrap();
-    match path.parent().and_then(|dir| locks.get(dir)) {
-        Some(Lock::Open(key)) => std::fs::write(tmp, seal(key, contents.as_ref()))?,
+    let sealed;
+    let bytes = match path.parent().and_then(|dir| locks.get(dir)) {
+        Some(Lock::Open(key)) => {
+            sealed = seal(key, contents.as_ref());
+            &sealed[..]
+        }
         Some(Lock::Shut) => return Err(locked()),
-        None => std::fs::write(tmp, contents)?,
+        None => contents.as_ref(),
+    };
+    let mut file = std::fs::File::create(tmp)?;
+    io::Write::write_all(&mut file, bytes)?;
+    // On disk before the rename, and the rename before the next write: a power cut keeps the
+    // order of the writes, as it does a stop.
+    file.sync_all()?;
+    std::fs::rename(tmp, path)?;
+    #[cfg(unix)]
+    if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+        std::fs::File::open(dir)?.sync_all()?;
     }
-    std::fs::rename(tmp, path)
+    Ok(())
 }
 
 fn seal(key: &Key, plain: &[u8]) -> Vec<u8> {

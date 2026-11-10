@@ -102,7 +102,10 @@ read -r FIRST2 AFTER_FAIL _ <<< "$(node_starts "$LOG2")"
 
 echo "### 4. un bloque de A falla y el nodo aparte para los bloques pendientes no arranca"
 LOG4="$TDIR/neutrino-no-fetcher.log"
-run_nido "$LOG4" NIDO_TEST_EXACT_SNAPSHOT=1 NIDO_TEST_FAIL_BLOCK=first NIDO_TEST_NO_FETCHER=1 || fail "A perdió un pago cuando el nodo aparte no arrancó (estado '$(state)')"
+# Blocks applied only at the tip, so the failed one (102) is still pending far below the
+# resume point and only a separate node could fetch it; applied early, it would fail near the
+# filters and be matched again by its own filter, with nothing carried.
+run_nido "$LOG4" NIDO_TEST_EXACT_SNAPSHOT=1 NIDO_TEST_FAIL_BLOCK=first NIDO_TEST_NO_FETCHER=1 NIDO_TEST_LATE_APPLY=1 || fail "A perdió un pago cuando el nodo aparte no arrancó (estado '$(state)')"
 stop_nido
 grep -q "prueba: el nodo aparte no arranca" "$LOG4" || fail "el fallo de prueba del nodo aparte no ocurrió"
 grep -q "el escaneo vuelve a empezar" "$LOG4" || fail "sin nodo aparte el escaneo no volvió a empezar"

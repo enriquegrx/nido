@@ -242,6 +242,11 @@ impl Engine {
         // A pass stopped halfway: the saved wallet holds what it applied, the checkpoint
         // where it was. Dropped with the state it belongs to.
         let checkpoint = if resume { persist_path.as_deref().and_then(read_checkpoint) } else { None };
+        // One that cannot be read says the wallet was in a pass without saying where: recover it.
+        if resume && checkpoint.is_none() && persist_path.as_deref().is_some_and(has_checkpoint) {
+            tracing::info!("punto de control ilegible en el estado guardado; recupero de cero");
+            resume = false;
+        }
         // A wallet saved while filling its stretch below the shared scan lacks part of
         // that stretch, and spends in later blocks of outputs from it: recover it again, or go
         // on from the fill's checkpoint, checking every filter from there up to the tip.
@@ -276,7 +281,17 @@ impl Engine {
         // A loaded state keeps its original start; a state from before start heights were
         // recorded is assumed to cover the requested start.
         let start_height = if loaded { persisted_start.unwrap_or(requested) } else { requested };
-        let saved = saved.filter(|_| loaded);
+        // A wallet that starts a recovery is marked as in a pass from the start, with nothing
+        // checked yet: stopped before its first checkpoint, it recovers again, rather than
+        // being loaded as a wallet synced before.
+        let saved = match saved.filter(|_| loaded) {
+            None if !loaded && persist_path.is_some() => {
+                Some(SavedScan { next: start_cp.height, blocks: Vec::new(), from: start_cp, recovering: true })
+            }
+            saved => saved,
+        };
+        // Only a checkpoint that checked something is gone on from.
+        let resume_from = saved.clone().filter(|s| s.next > s.from.height || !s.blocks.is_empty());
         // Write the base state immediately so the file exists from the start.
         if let Some(p) = &persist_path {
             if let Some(dir) = p.parent() {
@@ -292,10 +307,15 @@ impl Engine {
         // A loaded wallet catches up from its last checkpoint; a fresh one recovers.
         // A wallet saved halfway through a pass goes on with it, as it was scanned.
         let scan_from = match &saved {
-            Some(s) => {
+            Some(s) if loaded && resume_from.is_some() => {
                 tracing::info!("estado cargado de disco, con un punto de control del escaneo que iba por la mitad");
                 s.from
             }
+            Some(s) if loaded => {
+                tracing::info!("estado cargado de disco; su recuperación no llegó a la punta y empieza de nuevo");
+                s.from
+            }
+            Some(s) => s.from,
             None if loaded => {
                 tracing::info!("estado cargado de disco; sync incremental desde el último checkpoint");
                 walk_back(&wallet)
@@ -333,7 +353,7 @@ impl Engine {
             gossip_spks,
             descriptors: (ext, chg),
             saved: std::sync::Mutex::new(saved.clone()),
-            resume: std::sync::Mutex::new(saved),
+            resume: std::sync::Mutex::new(resume_from),
             gap: std::sync::Mutex::new(None),
             blocks_fetched: AtomicU64::new(0),
             blocks_with_txs: AtomicU64::new(0),
@@ -355,9 +375,11 @@ impl Engine {
     }
 
     /// The files that keep this wallet's state in `data_dir`.
-    pub fn files(&self, data_dir: &Path) -> [PathBuf; 2] {
+    pub fn files(&self, data_dir: &Path) -> [PathBuf; 4] {
         let path = data_dir.join(format!("{}.json", self.id()));
-        [meta_path(&path), path]
+        let meta = meta_path(&path);
+        // Half-written ones, left by a stop between a write and its rename, too.
+        [tmp_path(&meta), tmp_path(&path), meta, path]
     }
 
     /// The kind of script the wallet pays to, named as Sparrow names it.
@@ -1068,6 +1090,11 @@ fn read_checkpoint(path: &Path) -> Option<SavedScan> {
     })
 }
 
+/// Whether the meta holds a checkpoint, readable or not.
+fn has_checkpoint(path: &Path) -> bool {
+    read_meta(path).is_some_and(|m| m.get("checkpoint").is_some())
+}
+
 /// Write the meta whole: its start height, whether its gap is pending, and its checkpoint.
 fn write_meta(path: &Path, start_height: u32, gap_pending: bool, checkpoint: Option<&SavedScan>) -> Result<()> {
     let mut meta = serde_json::json!({ "start_height": start_height, "gap_pending": gap_pending });
@@ -1453,9 +1480,12 @@ mod tests {
         drop(engine);
 
         let engine = saved_engine(&dir);
-        let resume = engine.take_resume().expect("the pass was marked before the wallet was written");
-        assert_eq!(resume.next, resume.from.height, "nothing counts as checked");
-        assert!(resume.blocks.is_empty());
+        let path = dir.join(format!("{}.json", engine.id()));
+        let marker = read_checkpoint(&path).expect("the pass was marked before the wallet was written");
+        assert_eq!(marker.next, marker.from.height, "nothing counts as checked");
+        assert!(marker.blocks.is_empty());
+        assert!(engine.take_resume().is_none(), "nothing to go on from: the pass starts over");
+        assert_eq!(engine.scan_from(), marker.from);
         assert!(engine.is_recovering(), "never loaded as a synced wallet that checks its lookahead only");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1507,6 +1537,55 @@ mod tests {
         let path = dir.join(format!("{}.json", engine.id()));
         assert!(read_checkpoint(&path).is_none());
         assert!(!read_gap_pending(&path));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_new_wallet_stopped_before_its_first_checkpoint_recovers_from_its_start_again() {
+        let dir = temp_dir("fresh-kill");
+        let engine = saved_engine(&dir);
+        let start = engine.scan_from();
+        drop(engine);
+
+        let engine = saved_engine(&dir);
+        assert!(engine.is_recovering(), "never loaded as a synced wallet that checks its lookahead only");
+        assert_eq!(engine.scan_from(), start);
+        assert!(engine.take_resume().is_none(), "nothing checked yet: no checkpoint to go on from");
+        // Its pass reaches the tip: from then on it is a wallet synced before.
+        engine.apply_update(payment_at(&engine, 0, 50).await).await;
+        drop(engine);
+        let engine = saved_engine(&dir);
+        assert!(!engine.is_recovering());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_checkpoint_that_cannot_be_read_recovers_the_wallet_from_its_start() {
+        let dir = temp_dir("garbled-checkpoint");
+        let engine = saved_engine(&dir);
+        engine.apply_update(payment_at(&engine, 0, 50).await).await;
+        let path = dir.join(format!("{}.json", engine.id()));
+        drop(engine);
+        let meta = serde_json::json!({ "start_height": 0, "gap_pending": false, "checkpoint": { "next": "x" } });
+        std::fs::write(meta_path(&path), meta.to_string()).unwrap();
+
+        let engine = saved_engine(&dir);
+        assert!(engine.is_recovering(), "not loaded as synced with its lookahead only");
+        assert_eq!(engine.scan_from(), HashCheckpoint::from_genesis(Network::Regtest), "from its start");
+        assert!(engine.take_resume().is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn removing_a_wallet_takes_its_half_written_files_too() {
+        let dir = temp_dir("files");
+        let engine = saved_engine(&dir);
+        let names: Vec<String> =
+            engine.files(&dir).iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let id = engine.id();
+        for name in [format!("{id}.json"), format!("{id}.meta.json"), format!("{id}.json.tmp"), format!("{id}.meta.json.tmp")] {
+            assert!(names.contains(&name), "{name} in {names:?}");
+        }
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

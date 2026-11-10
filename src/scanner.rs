@@ -294,6 +294,10 @@ struct Slot {
     /// The checkpoint the wallet was saved with halfway through a pass, until the first node
     /// goes on from it.
     saved: Option<SavedScan>,
+    /// The scan went on from the wallet's checkpoint and has not reached the tip yet: filters
+    /// below `from` count as checked only while a node goes on with this pass, which holds the
+    /// checkpoint's pending blocks.
+    went_on: bool,
 }
 
 /// The running node and the scan in progress.
@@ -481,6 +485,7 @@ impl Task {
             replay: None,
             replayed: 0,
             saved: None,
+            went_on: false,
         };
         let Some(node) = &mut self.node else {
             slot.saved = saved;
@@ -544,10 +549,11 @@ impl Task {
             }
         }
         self.headers_wait = None;
+        let earlier: Vec<u64> = self.slots.iter().filter(|s| s.went_on).map(|s| s.id).collect();
         let checkpointed = self.go_on_from_checkpoints().await;
-        let Some(lowest) = lowest_start(self.slots.iter().map(|s| s.start)) else {
+        if self.slots.is_empty() {
             return;
-        };
+        }
         let resumed = match self.carry.take() {
             Some(carry) => self.resume(carry).await,
             None => None,
@@ -576,7 +582,11 @@ impl Task {
         };
         let (start, checked_below, carried) = match resumed {
             Some(r) => (r.start, r.checked_below, r.blocks),
-            None => (lowest, 0, Vec::new()),
+            None => {
+                self.start_over_from_checkpoints(&earlier);
+                let Some(lowest) = lowest_start(self.slots.iter().map(|s| s.start)) else { return };
+                (lowest, 0, Vec::new())
+            }
         };
         // A recovery starts from Nido's headers, and so does a pass that goes on. A wallet
         // synced before resumes from its last checkpoint, a few blocks below the tip, and
@@ -692,9 +702,25 @@ impl Task {
             let slot = &mut self.slots[i];
             slot.start = start;
             slot.from = from;
+            slot.went_on = true;
             pending.extend(blocks.into_iter().map(|(_, hash, ())| (hash, slot.id)));
         }
         pending
+    }
+
+    /// A pass starting over drops the blocks carried from the node before, among them those of
+    /// the checkpoints wallets went on from: each wallet in `went_on` (of an earlier node) checks
+    /// every filter again from where its pass started, so none of those blocks is lost.
+    fn start_over_from_checkpoints(&mut self, went_on: &[u64]) {
+        for slot in self.slots.iter_mut().filter(|s| s.went_on && went_on.contains(&s.id)) {
+            slot.start = slot.engine.scan_from();
+            slot.from = slot.start.height;
+            slot.went_on = false;
+            tracing::info!(
+                "la wallet vuelve a mirar sus filtros desde la altura {}: el escaneo empieza de nuevo sin los bloques de su punto de control",
+                slot.start.height
+            );
+        }
     }
 
     /// Where a wallet's scan goes on from its checkpoint, as `resume` does for a pass the
@@ -975,6 +1001,7 @@ impl Task {
         node.at_tip = Some(update.clone());
         self.scanned = true;
         for slot in &mut self.slots {
+            slot.went_on = false;
             for event in &events {
                 slot.scan.apply_chain_event(event);
             }

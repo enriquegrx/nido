@@ -15,6 +15,10 @@
 #      payment in the gap and the spend of it mined after it joined.
 #   6. B, removed, joins late again, and a graceful stop halfway through its fill saves the
 #      fill's checkpoint: the same.
+#   7. A goes on from a checkpoint with block 102 pending, and its node restarts and cannot go on
+#      (no node for the pending blocks): the scan starts over and A checks every filter again
+#      from its start, so the payment at 102 is not lost.
+#   8. The same when block 102 fails and wallet B is opened while the node waits to start again.
 # Needs a debug build: NIDO_TEST_CHECKPOINT_AT saves a checkpoint when the filters reach a
 # height, NIDO_TEST_HOLD_AT holds the scan there, NIDO_TEST_LATE_APPLY leaves the matched blocks
 # for the end of the pass; NIDO_TEST_GAP_CHECKPOINT_AT and NIDO_TEST_GAP_HOLD_AT do the same for
@@ -72,12 +76,17 @@ wait_log(){ # $1 = log, $2 = text
 }
 # Heights the shared nodes started from, in order.
 node_starts(){ sed -n 's/.*nodo Kyoto compartido arrancado desde la altura \([0-9]*\).*/\1/p' "$1" | tr '\n' ' '; }
-# The checkpoint saved in A's meta file, as "next blocks", or nothing.
+# The checkpoint saved in a wallet's meta file, as "next blocks", or nothing. A new wallet's
+# meta marks it as in a pass from its start, with nothing checked: not a checkpoint saved yet.
 saved(){ python3 -I -c "
 import sys,json,glob
 for p in glob.glob(sys.argv[1]+'/*.meta.json'):
   c=json.load(open(p)).get('checkpoint')
-  if c: print(c['next'], len(c['blocks']))" "$DATADIR"; }
+  if c and (c['next']>c['from'] or c['blocks']): print(c['next'], len(c['blocks']))" "$DATADIR"; }
+# Whether any wallet's meta still holds a checkpoint, even the mark of a new wallet.
+any_checkpoint(){ python3 -I -c "
+import sys,json,glob
+print(any('checkpoint' in json.load(open(p)) for p in glob.glob(sys.argv[1]+'/*.meta.json')))" "$DATADIR"; }
 # Where the next node must start for the saved checkpoint, and how many of its pending blocks
 # it asks for again: those below the first filter checked again (6 below "next"); the node
 # starts just below the lowest of them, to hold its header.
@@ -85,7 +94,7 @@ expected_resume(){ python3 -I -c "
 import sys,json,glob,subprocess
 for p in glob.glob(sys.argv[1]+'/*.meta.json'):
   c=json.load(open(p)).get('checkpoint')
-  if not c: continue
+  if not c or (c['next']<=c['from'] and not c['blocks']): continue
   again=max(c['next']-6, c['from'])
   heights=[json.loads(subprocess.check_output(sys.argv[2:]+['getblockheader',b]))['height'] for b in c['blocks']]
   below=[h for h in heights if h<again]
@@ -107,7 +116,7 @@ resume_from_checkpoint(){
   grep -q "la wallet sigue desde su punto de control en la altura $((NEXT_SAVED - 6)), con $want_blocks bloques por aplicar" "$log" || fail "$case: la wallet no siguió desde su punto de control en $((NEXT_SAVED - 6)) con $want_blocks bloques por aplicar"
   read -r RESTART _ <<< "$(node_starts "$log")"
   [ "${RESTART:-}" = "$want_start" ] && [ "$RESTART" -gt "$WALLET_START" ] || fail "$case: el nodo arrancó desde ${RESTART:-nada}; esperaba $want_start (el punto de control), por encima del inicio de la wallet ($WALLET_START)"
-  [ -z "$(saved)" ] || fail "$case: el punto de control sigue guardado tras llegar a la punta"
+  [ "$(any_checkpoint)" = "False" ] || fail "$case: el punto de control sigue guardado tras llegar a la punta"
 }
 
 echo "### 1. regtest: A cobra en la altura 102 y, por encima de $HOLD, en su dirección $FAR_INDEX; B cobra en la 102"
@@ -218,7 +227,7 @@ resume_gap_from_checkpoint(){
   grep -q "la wallet sigue desde su punto de control en la altura $((next - 6)), con $want_blocks bloques por aplicar" "$log" || fail "$case: B no siguió desde el punto de control de su relleno en $((next - 6))"
   read -r GAP_RESTART _ <<< "$(node_starts "$log")"
   [ "${GAP_RESTART:-}" = "$want_start" ] || fail "$case: el nodo arrancó desde ${GAP_RESTART:-nada}; esperaba $want_start, el punto de control del relleno"
-  [ -z "$(saved)" ] && [ "$(gap_pending)" = "False" ] || fail "$case: el punto de control o el relleno pendiente siguen guardados tras sincronizar B"
+  [ "$(any_checkpoint)" = "False" ] && [ "$(gap_pending)" = "False" ] || fail "$case: el punto de control o el relleno pendiente siguen guardados tras sincronizar B"
 }
 
 echo "### 5. B llega tarde; Nido muere (SIGKILL) a mitad de su relleno"
@@ -262,6 +271,48 @@ read -r NEXT8 BLOCKS8 <<< "$(saved)"
 resume_gap_from_checkpoint "$TDIR/neutrino-after-gap-stop.log" "$NEXT8" "tras el RPC stop en el relleno"
 GAP_STOP_RESTART=$GAP_RESTART
 
+# Kill Nido halfway through A's recovery with block 102 pending, in a new data dir: A has a
+# checkpoint to go on from, as in step 2.
+kill_with_pending(){
+  rm -rf "$DATADIR"; mkdir -p "$DATADIR"
+  until_hold "$TDIR/neutrino-kill-again.log" NIDO_TEST_CHECKPOINT_AT=$HOLD NIDO_TEST_LATE_APPLY=1
+  read -r _ BLOCKS_AGAIN <<< "$(saved)"
+  [ "${BLOCKS_AGAIN:-0}" -ge 1 ] || fail "no quedó ningún bloque pendiente en el punto de control"
+  kill -9 "$SRV_PID"; wait "$SRV_PID" 2>/dev/null; SRV_PID=""
+}
+# After a start over, A must have checked its filters again from its start and found everything;
+# $1 = log, $2 = case, $3 = expected state.
+check_started_over(){
+  local log=$1 case=$2 want=$3 r st
+  for i in $(seq 1 90); do
+    r=$(received); [[ "$r" == *"$PAY1"* ]] && [[ "$r" == *"$PAY2"* ]] && [ "$(state)" = "$want" ] && break
+    sleep 1
+  done
+  r=$(received); st=$(state)
+  stop_nido
+  grep -q "la wallet sigue desde su punto de control" "$log" || fail "$case: A no siguió desde su punto de control"
+  grep -q "la wallet vuelve a mirar sus filtros desde la altura $WALLET_START" "$log" || fail "$case: al empezar de nuevo, A no volvió a mirar sus filtros desde su inicio"
+  [[ "$r" == *"$PAY1"* ]] || fail "$case: A perdió el pago de la altura 102, pendiente en su punto de control"
+  [[ "$r" == *"$PAY2"* ]] || fail "$case: A perdió su pago de la dirección $FAR_INDEX"
+  [ "$st" = "$want" ] || fail "$case: estado '$st'; esperaba '$want'"
+  [ "$(any_checkpoint)" = "False" ] || fail "$case: el punto de control sigue guardado tras llegar a la punta"
+}
+
+echo "### 7. A sigue desde su punto de control y su nodo se reinicia sin poder seguir (sin nodo aparte)"
+kill_with_pending
+LOG10="$TDIR/neutrino-start-over.log"
+launch "$LOG10" NIDO_TEST_EXACT_SNAPSHOT=1 NIDO_TEST_LATE_APPLY=1 NIDO_TEST_RESTART_AT=200 NIDO_TEST_NO_FETCHER=1
+check_started_over "$LOG10" "reinicio sin nodo aparte" "synced"
+grep -q "el escaneo vuelve a empezar" "$LOG10" || fail "reinicio sin nodo aparte: el escaneo no volvió a empezar"
+
+echo "### 8. A sigue desde su punto de control, falla el bloque 102 y llega B mientras el nodo espera"
+kill_with_pending
+LOG11="$TDIR/neutrino-start-over-join.log"
+launch "$LOG11" NIDO_TEST_EXACT_SNAPSHOT=1 NIDO_TEST_LATE_APPLY=1 NIDO_TEST_FAIL_BLOCK=first
+wait_log "$LOG11" "prueba: el bloque falla" || fail "el fallo de prueba del bloque no ocurrió"
+import "$B_EXT" "$B_INT"
+check_started_over "$LOG11" "bloque fallido y B llega" "synced synced"
+
 echo
-echo "PASS punto de control: tras SIGKILL el nodo siguió desde $KILL_RESTART y tras el RPC stop desde $STOP_RESTART (la wallet empieza en $WALLET_START); A vio sus dos pagos, también el de su dirección $FAR_INDEX; en el relleno de B, tras SIGKILL siguió desde $GAP_KILL_RESTART y tras el RPC stop desde $GAP_STOP_RESTART, y B vio su pago y su gasto"
+echo "PASS punto de control: tras SIGKILL el nodo siguió desde $KILL_RESTART y tras el RPC stop desde $STOP_RESTART (la wallet empieza en $WALLET_START); A vio sus dos pagos, también el de su dirección $FAR_INDEX; en el relleno de B, tras SIGKILL siguió desde $GAP_KILL_RESTART y tras el RPC stop desde $GAP_STOP_RESTART, y B vio su pago y su gasto; si el escaneo empieza de nuevo tras seguir desde el punto de control, A vuelve a mirar desde su inicio y no pierde el pago pendiente"
 exit 0
