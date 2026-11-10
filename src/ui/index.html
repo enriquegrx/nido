@@ -247,7 +247,7 @@ ol li { margin: 0 0 6px; }
 </head>
 <body>
 <nav class="bar">
-  <img src="/logo.png" alt="Nido">
+  <img id="bar-logo" src="/logo-vacio.png" alt="Nido">
   <div class="ws" id="ws">
     <button data-ws="1"><span class="n">1</span><span class="t">wallets</span></button>
     <button data-ws="2"><span class="n">2</span><span class="t">nido</span></button>
@@ -1137,6 +1137,9 @@ function renderSummary() {
 }
 
 function renderWallets() {
+  // An empty nest until the first wallet arrives; then the bird is in it.
+  const logo = view.wallets.length ? "/logo.png" : "/logo-vacio.png";
+  if ($("bar-logo").getAttribute("src") !== logo) $("bar-logo").src = logo;
   renderList();
   renderDetail();
   renderSummary();

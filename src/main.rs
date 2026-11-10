@@ -362,6 +362,7 @@ async fn main() {
     let app = Router::new()
         .route("/", post(rpc::handle_root).get(ui::index))
         .route("/logo.png", get(ui::logo))
+        .route("/logo-vacio.png", get(ui::empty_logo))
         .route("/favicon.png", get(ui::favicon))
         .route("/wallet/{wallet}", post(rpc::handle_wallet))
         .with_state(state.clone());

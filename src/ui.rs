@@ -16,6 +16,8 @@ use crate::state::AppState;
 
 const PAGE: &str = include_str!("ui/index.html");
 const LOGO: &[u8] = include_bytes!("ui/logo.png");
+/// The nest with no bird yet: the bar shows it until the first wallet arrives.
+const EMPTY_LOGO: &[u8] = include_bytes!("ui/logo-vacio.png");
 const FAVICON: &[u8] = include_bytes!("ui/favicon.png");
 
 /// Nido's logo, open to anyone: the browser asks for it before and outside the page's auth.
@@ -23,12 +25,17 @@ pub async fn logo() -> Response {
     png(LOGO)
 }
 
+pub async fn empty_logo() -> Response {
+    png(EMPTY_LOGO)
+}
+
 pub async fn favicon() -> Response {
     png(FAVICON)
 }
 
+// No cache: a new version's logo shows at once instead of a day later.
 fn png(bytes: &'static [u8]) -> Response {
-    ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "max-age=86400")], bytes).into_response()
+    ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-cache")], bytes).into_response()
 }
 
 pub async fn index(State(state): State<Arc<AppState>>, RawQuery(query): RawQuery, headers: HeaderMap) -> Response {
@@ -153,9 +160,10 @@ mod tests {
 
     #[tokio::test]
     async fn the_logo_and_favicon_are_png() {
-        for r in [logo().await, favicon().await] {
+        for r in [logo().await, empty_logo().await, favicon().await] {
             assert_eq!(r.status(), StatusCode::OK);
             assert_eq!(r.headers()[header::CONTENT_TYPE], "image/png");
+            assert_eq!(r.headers()[header::CACHE_CONTROL], "no-cache", "a new version's logo shows at once");
             let body = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
             assert_eq!(&body[..4], b"\x89PNG");
         }
