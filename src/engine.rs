@@ -69,6 +69,8 @@ pub struct ScanLink {
     moved_at: AtomicU64,
     /// Tor mode: transactions go out through Tor, never through the node's peers.
     tor: std::sync::OnceLock<Arc<TorP2p>>,
+    /// Without Tor mode, the Tor that only sends transactions: blocks still come in the clear.
+    tx_tor: std::sync::OnceLock<Arc<TorP2p>>,
 }
 
 impl ScanLink {
@@ -78,6 +80,16 @@ impl ScanLink {
 
     pub fn set_tor(&self, tor: Arc<TorP2p>) {
         let _ = self.tor.set(tor);
+    }
+
+    pub fn set_tx_tor(&self, tor: Arc<TorP2p>) {
+        let _ = self.tx_tor.set(tor);
+    }
+
+    /// The Tor a transaction goes out through: Tor mode's, or the one kept for sending.
+    /// None only when the user chose clearnet (or a proxy of their own, or regtest).
+    pub fn sender(&self) -> Option<&Arc<TorP2p>> {
+        self.tor.get().or_else(|| self.tx_tor.get())
     }
 
     pub fn requester(&self) -> Option<Requester> {
@@ -854,7 +866,7 @@ impl Engine {
 
     pub async fn broadcast(&self, tx: Transaction) -> Result<Txid> {
         let txid = tx.compute_txid();
-        if let Some(tor) = self.link.tor() {
+        if let Some(tor) = self.link.sender() {
             tor.send(&tx).await.map_err(|e| anyhow!("no se pudo enviar por Tor: {e}"))?;
             return Ok(txid);
         }
@@ -1233,6 +1245,22 @@ mod tests {
     }
 
     use super::*;
+
+    #[test]
+    fn a_transaction_goes_out_through_the_tor_of_tor_mode_or_the_one_kept_for_sending() {
+        let tor_p2p = || Arc::new(TorP2p::new("127.0.0.1:9".parse().unwrap(), Network::Signet, Arc::new(crate::peer_book::PeerBook::open(None, vec![]))));
+        let clear = ScanLink::default();
+        assert!(clear.sender().is_none(), "clearnet chosen: through the node's peers");
+        let sending = ScanLink::default();
+        let only_tx = tor_p2p();
+        sending.set_tx_tor(only_tx.clone());
+        assert!(sending.tor().is_none(), "blocks still come over the normal network");
+        assert!(Arc::ptr_eq(sending.sender().unwrap(), &only_tx), "transactions go through Tor");
+        let tor_mode = ScanLink::default();
+        let all = tor_p2p();
+        tor_mode.set_tor(all.clone());
+        assert!(Arc::ptr_eq(tor_mode.sender().unwrap(), &all));
+    }
 
     #[test]
     fn the_idle_time_counts_from_the_last_move() {

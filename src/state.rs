@@ -42,6 +42,9 @@ pub struct AppState {
     pub socks5: Option<SocketAddr>,
     /// Nido's own Tor, in Tor mode (`--tor`, or the app's choice).
     pub tor: Option<Arc<crate::tor::Tor>>,
+    /// Without Tor mode, Nido's own Tor for the transactions sent only (unless the user
+    /// chose clearnet with `--tx-clearnet` or in the app, gave a proxy, or is on regtest).
+    pub tx_tor: Option<Arc<crate::tor::Tor>>,
     /// Headers-only node that turns birthdays into start checkpoints. None in unit
     /// tests (no network), where every wallet recovers from genesis.
     pub headers: Option<HeaderChain>,
@@ -120,6 +123,7 @@ impl AppState {
             desktop: None,
             restart: std::sync::atomic::AtomicBool::new(false),
             tor: None,
+            tx_tor: None,
             vault: None,
             unlocked: tokio::sync::Notify::new(),
             names: crate::wallet_names::WalletNames::open(data_dir.as_deref()),

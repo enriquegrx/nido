@@ -105,6 +105,13 @@ struct Args {
     /// from its interface (settor) and keeps the choice for every network.
     #[arg(long)]
     tor: bool,
+    /// Without Tor mode, transactions still go out only through Nido's own Tor (without it
+    /// ready, they do not go at all). With this flag they go to the node's peers in the
+    /// clear instead, and those peers see this computer's IP as the one that sent them.
+    /// The app chooses it in its interface (settxtor). Ignored with --socks5 (the proxy
+    /// carries them) and on regtest (local nodes, out of reach of a Tor exit).
+    #[arg(long, conflicts_with = "tor")]
+    tx_clearnet: bool,
     /// Keep the compact block filters and their headers on disk (in <data-dir>/filtros),
     /// from --filter-store-from up to the tip, so a wallet that joins later scans them
     /// there and only downloads its blocks. Needs --data-dir; mainnet takes about 13 GB
@@ -127,6 +134,14 @@ struct Args {
 }
 
 impl Args {
+    /// Whether Nido runs its own Tor just to send transactions, outside Tor mode.
+    fn tx_tor(&self) -> bool {
+        !self.tor
+            && self.socks5.is_none()
+            && !self.tx_clearnet
+            && state::network_kind(self.network()) != bdk_wallet::bitcoin::Network::Regtest
+    }
+
     fn network(&self) -> &str {
         self.network.as_deref().unwrap_or("regtest")
     }
@@ -174,6 +189,7 @@ fn with_app_defaults(mut args: Args, env: impl Fn(&str) -> Option<String>) -> Ar
     }
     // A proxy given on the command line wins over the app's saved choice.
     args.tor |= args.socks5.is_none() && base.as_deref().is_some_and(desktop::saved_tor);
+    args.tx_clearnet |= !args.tor && base.as_deref().is_some_and(|b| !desktop::saved_tx_tor(b));
     args.base = base;
     args
 }
@@ -234,16 +250,25 @@ async fn main() {
 
     // Tor mode: Nido's own Tor and its proxy, up before any wallet scans, so the blocks a
     // wallet asks for and the transactions it sends go through it from the first one on.
-    let tor = match args.tor {
+    // Outside Tor mode, the same Tor carries only the transactions sent, unless the user
+    // chose clearnet for them.
+    let own_tor = match args.tor || args.tx_tor() {
         true => {
             let home = args.base.clone().or_else(|| args.data_dir.clone());
             let dir = desktop::tor_dir(&home.unwrap_or_else(std::env::temp_dir));
             let tor = tor::Tor::start(&dir).await.unwrap_or_else(|e| panic!("cannot serve Tor's proxy: {e}"));
-            tracing::info!(target: crate::logs::SAFE, "modo Tor: los bloques de las wallets y las transacciones salen solo por Tor");
             Some(Arc::new(tor))
         }
         false => None,
     };
+    if args.tor {
+        tracing::info!(target: crate::logs::SAFE, "modo Tor: los bloques de las wallets y las transacciones salen solo por Tor");
+    } else if args.tx_tor() {
+        tracing::info!(target: crate::logs::SAFE, "las transacciones salen solo por Tor; los bloques, por la red normal");
+    } else if args.tx_clearnet && args.socks5.is_none() && args.network() != "regtest" {
+        tracing::warn!(target: crate::logs::SAFE, "transacciones sin Tor: los nodos que las reciben ven la IP de este ordenador");
+    }
+    let (tor, tx_tor) = if args.tor { (own_tor, None) } else { (None, own_tor) };
     let mut state = AppState::new(
         args.network(),
         &args.rpc_user,
@@ -259,7 +284,11 @@ async fn main() {
     if let Some(tor_p2p) = &tor_p2p {
         state.scanner.set_tor(tor_p2p.clone());
     }
+    if let Some(t) = &tx_tor {
+        state.scanner.set_tx_tor(Arc::new(tor_p2p::TorP2p::new(t.proxy, state.network_kind, state.peer_book.clone())));
+    }
     state.tor = tor;
+    state.tx_tor = tx_tor;
     state.ui_token = args.ui_token.clone();
     state.password_dir = args.password_dir.clone();
     let supervised = std::env::var_os("NIDO_SUPERVISED").is_some();
@@ -493,6 +522,34 @@ mod tests {
         std::fs::write(base.join("tor"), [0xff, 0xfe]).unwrap();
         assert!(tor(&["nido", "--app"]));
         assert!(Args::try_parse_from(["nido", "--tor", "--socks5", "127.0.0.1:9050"]).is_err(), "one proxy or the other");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn transactions_go_out_through_tor_unless_the_user_chose_clearnet() {
+        let root = std::env::temp_dir().join(format!("nido-main-tx-tor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let env = |k: &str| match k {
+            "HOME" | "LOCALAPPDATA" | "XDG_DATA_HOME" => Some(root.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let base = desktop::base_dir(env).unwrap();
+        let tx_tor = |argv: &[&str]| with_app_defaults(Args::try_parse_from(argv).unwrap(), env).tx_tor();
+        assert!(tx_tor(&["nido", "--network", "signet"]), "in clearnet, transactions still go out through Tor");
+        assert!(!tx_tor(&["nido", "--network", "signet", "--tx-clearnet"]), "unless asked for clearnet");
+        assert!(!tx_tor(&["nido", "--network", "signet", "--tor"]), "Tor mode sends them through its own Tor");
+        assert!(!tx_tor(&["nido", "--network", "signet", "--socks5", "127.0.0.1:9050"]), "the user's proxy carries them");
+        assert!(!tx_tor(&["nido"]), "regtest nodes are local: no Tor exit reaches them");
+        assert!(tx_tor(&["nido", "--app", "--network", "signet"]), "the app: through Tor until chosen otherwise");
+        desktop::save_tx_tor(&base, false).unwrap();
+        assert!(!tx_tor(&["nido", "--app", "--network", "signet"]), "the app's choice of clearnet");
+        assert!(tx_tor(&["nido", "--network", "signet"]), "the app's choice is the app's");
+        desktop::save_tx_tor(&base, true).unwrap();
+        assert!(tx_tor(&["nido", "--app", "--network", "signet"]));
+        // A choice it cannot read keeps Tor: better no send than one without Tor.
+        std::fs::write(base.join("tx-tor"), [0xff, 0xfe]).unwrap();
+        assert!(tx_tor(&["nido", "--app", "--network", "signet"]));
+        assert!(Args::try_parse_from(["nido", "--tor", "--tx-clearnet"]).is_err(), "Tor mode sends only through Tor");
         std::fs::remove_dir_all(&root).unwrap();
     }
 

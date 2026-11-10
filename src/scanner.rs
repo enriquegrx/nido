@@ -130,6 +130,11 @@ impl Scanner {
         }
     }
 
+    /// Outside Tor mode, Tor for the transactions sent only; blocks stay as they are.
+    pub fn set_tx_tor(&self, tor: Arc<TorP2p>) {
+        self.link.set_tx_tor(tor);
+    }
+
     pub fn link(&self) -> Arc<ScanLink> {
         self.link.clone()
     }

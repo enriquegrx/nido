@@ -471,11 +471,35 @@ const ALLOWED_WHILE_LOCKED: [&str; 5] = ["getappinfo", "unlockwallets", "forgetw
 fn tor_info(state: &AppState) -> Value {
     let saved = state.desktop.as_ref().is_some_and(|d| crate::desktop::saved_tor(&d.base));
     let Some(tor) = &state.tor else {
-        return json!({"enabled": false, "saved": saved, "proxy": state.socks5.is_some()});
+        let mut info = json!({"enabled": false, "saved": saved, "proxy": state.socks5.is_some()});
+        // Outside Tor mode: whether the transactions sent go through Tor, and how far it is.
+        // With the user's own proxy, it carries them: there is nothing to choose.
+        if state.tx_tor.is_some() || (state.socks5.is_none() && state.network_kind != Network::Regtest) {
+            let tx_saved = match &state.desktop {
+                Some(d) => crate::desktop::saved_tx_tor(&d.base),
+                None => state.tx_tor.is_some(),
+            };
+            let mut tx = json!({"tor": state.tx_tor.is_some(), "saved": tx_saved});
+            if let Some(tx_tor) = &state.tx_tor {
+                add_status(&mut tx, tx_tor);
+            }
+            info["tx"] = tx;
+        }
+        return info;
     };
     let n = |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed);
     let opened = json!({"onion": n(&tor.opened.onion), "ip": n(&tor.opened.ip), "name": n(&tor.opened.name)});
     let mut info = json!({"enabled": true, "saved": saved, "opened": opened});
+    // Where the transactions will go if Tor mode is turned off: the app's saved choice.
+    if let Some(d) = &state.desktop {
+        info["tx_saved"] = json!(crate::desktop::saved_tx_tor(&d.base));
+    }
+    add_status(&mut info, tor);
+    info
+}
+
+/// How far Nido's own Tor is: starting (with its progress), ready or failed (with why).
+fn add_status(info: &mut Value, tor: &crate::tor::Tor) {
     match tor.status() {
         crate::tor::Status::Starting(done) => {
             info["state"] = json!("starting");
@@ -487,7 +511,6 @@ fn tor_info(state: &AppState) -> Value {
             info["error"] = json!(e);
         }
     }
-    info
 }
 
 pub async fn dispatch(
@@ -814,6 +837,28 @@ pub async fn dispatch(
             };
             crate::desktop::save_tor(&desktop.base, on).map_err(|e| RpcError::new(-1, &e.to_string()))?;
             let restarting = on != state.tor.is_some();
+            if restarting {
+                state.restart.store(true, std::sync::atomic::Ordering::SeqCst);
+                state.shutdown.notify_one();
+            }
+            Ok(json!({"tor": on, "restarting": restarting}))
+        }
+        // Outside Tor mode, whether the transactions sent go through Tor, kept for every
+        // network: Nido starts again to start or stop its Tor.
+        "settxtor" => {
+            let Some(desktop) = &state.desktop else {
+                return Err(RpcError::new(-8, "Only the desktop app keeps this choice between starts: start Nido with --tx-clearnet"));
+            };
+            let Some(on) = params.get(0).and_then(Value::as_bool) else {
+                return Err(RpcError::new(-8, "Transactions go through Tor with true and through clearnet with false"));
+            };
+            crate::desktop::save_tx_tor(&desktop.base, on).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            // In Tor mode everything goes through Tor: the choice waits for clearnet.
+            // On regtest it has no Tor to start: its nodes are local.
+            let restarting = state.tor.is_none()
+                && state.socks5.is_none()
+                && state.network_kind != Network::Regtest
+                && on != state.tx_tor.is_some();
             if restarting {
                 state.restart.store(true, std::sync::atomic::Ordering::SeqCst);
                 state.shutdown.notify_one();
@@ -1223,6 +1268,23 @@ pub async fn dispatch(
             let hex = param_str(params, 0);
             let tx: Transaction = consensus::encode::deserialize_hex(hex)
                 .map_err(|e| RpcError::new(-22, format!("TX decode failed: {e}")))?;
+            // A transaction that goes through Tor never goes without it: say why it did not go.
+            if let Some(tor) = state.tor.as_ref().or(state.tx_tor.as_ref()) {
+                match tor.status() {
+                    crate::tor::Status::Starting(done) => {
+                        return Err(RpcError::new(-25, format!(
+                            "Tor aún está arrancando ({} %): la transacción no ha salido. Vuelve a enviarla en un momento.",
+                            (done * 100.0).round()
+                        )));
+                    }
+                    crate::tor::Status::Failed(e) => {
+                        return Err(RpcError::new(-25, format!(
+                            "Tor no ha podido arrancar ({e}): la transacción no ha salido. Revisa la conexión y reinicia Nido."
+                        )));
+                    }
+                    crate::tor::Status::Ready => {}
+                }
+            }
             let engs = engines(state).await;
             // Only an engine's node talks to peers: without one the tx would go nowhere, so
             // say so (Core's -9, not connected) rather than return a txid that was never sent.
@@ -2039,27 +2101,28 @@ mod tests {
             s
         };
         let info = dispatch(&app("signet", None), None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"], json!({"enabled": false, "saved": false, "proxy": false}));
+        assert_eq!(info["tor"], json!({"enabled": false, "saved": false, "proxy": false, "tx": {"tor": false, "saved": true}}));
 
         let off = app("signet", None);
         let on = dispatch(&off, None, "settor", &json!([true])).await.unwrap();
         assert_eq!(on, json!({"tor": true, "restarting": true}));
         assert!(off.restart.load(std::sync::atomic::Ordering::SeqCst), "it starts again with Tor");
         let info = dispatch(&app("bitcoin", None), None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"], json!({"enabled": false, "saved": true, "proxy": false}), "kept for every network");
+        assert_eq!(info["tor"]["saved"], json!(true), "kept for every network");
         let mut proxied = app("signet", None);
         proxied.socks5 = Some("127.0.0.1:9050".parse().unwrap());
         let info = dispatch(&proxied, None, "getappinfo", &json!([])).await.unwrap();
         assert_eq!(info["tor"]["proxy"], json!(true), "--socks5: not direct");
+        assert!(info["tor"].get("tx").is_none(), "--socks5: the proxy carries the transactions");
 
         let starting = app("signet", Some(crate::tor::Status::Starting(0.25)));
         let info = dispatch(&starting, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "starting", "progress": 0.25}));
+        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "tx_saved": true, "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "starting", "progress": 0.25}));
         let same = dispatch(&starting, None, "settor", &json!([true])).await.unwrap();
         assert_eq!(same, json!({"tor": true, "restarting": false}), "already with Tor: no restart");
         let failed = app("signet", Some(crate::tor::Status::Failed("sin red".into())));
         let info = dispatch(&failed, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "failed", "error": "sin red"}));
+        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "tx_saved": true, "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "failed", "error": "sin red"}));
         let ready = app("signet", Some(crate::tor::Status::Ready));
         let info = dispatch(&ready, None, "getappinfo", &json!([])).await.unwrap();
         assert_eq!(info["tor"]["state"], json!("ready"));
@@ -2077,6 +2140,83 @@ mod tests {
         assert_eq!(
             (service.code, service.message.as_str()),
             (-8, "Only the desktop app keeps Tor on between starts: start Nido with --tor")
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn in_clearnet_transactions_go_through_tor_unless_the_app_chooses_otherwise() {
+        let dir = vault_dir("tx-tor");
+        let app = |tx_tor: Option<crate::tor::Status>| {
+            let mut s = AppState::new("signet", "u", "p", vec![], None, Some(dir.join("signet")), None);
+            s.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: true });
+            s.tx_tor = tx_tor.map(|status| Arc::new(crate::tor::Tor::fake(status)));
+            s
+        };
+        let starting = app(Some(crate::tor::Status::Starting(0.5)));
+        let info = dispatch(&starting, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(
+            info["tor"],
+            json!({"enabled": false, "saved": false, "proxy": false, "tx": {"tor": true, "saved": true, "state": "starting", "progress": 0.5}})
+        );
+        let failed = app(Some(crate::tor::Status::Failed("sin red".into())));
+        let info = dispatch(&failed, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["tor"]["tx"], json!({"tor": true, "saved": true, "state": "failed", "error": "sin red"}));
+
+        let off = dispatch(&starting, None, "settxtor", &json!([false])).await.unwrap();
+        assert_eq!(off, json!({"tor": false, "restarting": true}));
+        assert!(starting.restart.load(std::sync::atomic::Ordering::SeqCst), "it starts again without Tor for them");
+        let clear = app(None);
+        let info = dispatch(&clear, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["tor"]["tx"], json!({"tor": false, "saved": false}), "kept, and shown");
+        let same = dispatch(&clear, None, "settxtor", &json!([false])).await.unwrap();
+        assert_eq!(same, json!({"tor": false, "restarting": false}));
+        let back = dispatch(&clear, None, "settxtor", &json!([true])).await.unwrap();
+        assert_eq!(back, json!({"tor": true, "restarting": true}), "and through Tor again");
+
+        let mut tor_mode = app(None);
+        tor_mode.tor = Some(Arc::new(crate::tor::Tor::fake(crate::tor::Status::Ready)));
+        let info = dispatch(&tor_mode, None, "getappinfo", &json!([])).await.unwrap();
+        assert!(info["tor"].get("tx").is_none(), "Tor mode sends everything through Tor: no choice to show");
+        let kept = dispatch(&tor_mode, None, "settxtor", &json!([false])).await.unwrap();
+        assert_eq!(kept, json!({"tor": false, "restarting": false}), "kept for when Tor mode is off");
+        let info = dispatch(&tor_mode, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["tor"]["tx_saved"], json!(false), "so leaving Tor mode can say where they will go");
+
+        for wrong in [json!(["no"]), json!([0]), json!([])] {
+            let e = dispatch(&clear, None, "settxtor", &wrong).await.unwrap_err();
+            assert_eq!((e.code, e.message.as_str()), (-8, "Transactions go through Tor with true and through clearnet with false"), "{wrong}");
+        }
+        let mut regtest = AppState::new("regtest", "u", "p", vec![], None, Some(dir.join("regtest")), None);
+        regtest.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: true });
+        let info = dispatch(&regtest, None, "getappinfo", &json!([])).await.unwrap();
+        assert!(info["tor"].get("tx").is_none(), "regtest: local nodes, no Tor for them");
+        let r = dispatch(&regtest, None, "settxtor", &json!([true])).await.unwrap();
+        assert_eq!(r, json!({"tor": true, "restarting": false}));
+
+        let tx = &bdk_wallet::bitcoin::constants::genesis_block(Network::Regtest).txdata[0];
+        let hex = consensus::encode::serialize_hex(tx);
+        let e = dispatch(&starting, None, "sendrawtransaction", &json!([hex])).await.unwrap_err();
+        assert_eq!(
+            (e.code, e.message.as_str()),
+            (-25, "Tor aún está arrancando (50 %): la transacción no ha salido. Vuelve a enviarla en un momento.")
+        );
+        let e = dispatch(&failed, None, "sendrawtransaction", &json!([hex])).await.unwrap_err();
+        assert_eq!(
+            (e.code, e.message.as_str()),
+            (-25, "Tor no ha podido arrancar (sin red): la transacción no ha salido. Revisa la conexión y reinicia Nido.")
+        );
+        let e = dispatch(&clear, None, "sendrawtransaction", &json!([hex])).await.unwrap_err();
+        assert_eq!(e.code, -9, "clearnet: no Tor to wait for");
+
+        let by_hand = AppState::new("signet", "u", "p", vec![], None, None, None);
+        let info = dispatch(&by_hand, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["tor"]["tx"], json!({"tor": false, "saved": false}), "--tx-clearnet by hand: warned too");
+
+        let service = dispatch(&state(), None, "settxtor", &json!([false])).await.unwrap_err();
+        assert_eq!(
+            (service.code, service.message.as_str()),
+            (-8, "Only the desktop app keeps this choice between starts: start Nido with --tx-clearnet")
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }

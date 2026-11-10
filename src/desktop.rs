@@ -121,6 +121,23 @@ pub fn save_tor(base: &Path, on: bool) -> std::io::Result<()> {
     std::fs::write(base.join(TOR), if on { "1\n" } else { "0\n" })
 }
 
+/// Where the app keeps whether, without Tor mode, transactions still go out through Tor.
+const TX_TOR: &str = "tx-tor";
+
+/// Whether transactions go out through Tor outside Tor mode. Through Tor until the user
+/// chooses clearnet; a choice it cannot read keeps Tor: better no send than one without it.
+pub fn saved_tx_tor(base: &Path) -> bool {
+    match std::fs::read_to_string(base.join(TX_TOR)) {
+        Ok(saved) => saved.trim() != "0",
+        Err(_) => true,
+    }
+}
+
+pub fn save_tx_tor(base: &Path, on: bool) -> std::io::Result<()> {
+    std::fs::create_dir_all(base)?;
+    std::fs::write(base.join(TX_TOR), if on { "1\n" } else { "0\n" })
+}
+
 /// Where the app keeps the RPC password set in its interface.
 const PASSWORD: &str = "clave";
 
@@ -288,6 +305,18 @@ mod tests {
         assert!(saved_tor(&base));
         save_tor(&base, false).unwrap();
         assert!(!saved_tor(&base), "the choice can still change");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn transactions_go_through_tor_until_the_user_chooses_clearnet() {
+        let base = std::env::temp_dir().join(format!("nido-tx-tor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        assert!(saved_tx_tor(&base), "nothing chosen: through Tor");
+        save_tx_tor(&base, false).unwrap();
+        assert!(!saved_tx_tor(&base));
+        save_tx_tor(&base, true).unwrap();
+        assert!(saved_tx_tor(&base));
         std::fs::remove_dir_all(&base).unwrap();
     }
 
