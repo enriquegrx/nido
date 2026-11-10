@@ -51,6 +51,17 @@ pub fn script_floor(desc: &str, network: Network) -> u32 {
     }
 }
 
+/// Where a wallet starts when its birthday cannot be mapped to a height (no header chain):
+/// the block before its address type existed, whose hash Kyoto knows, so nothing of it is
+/// missed and nothing older is scanned. Legacy scripts and other networks: genesis.
+pub fn floor_checkpoint(desc: &str, network: Network) -> HashCheckpoint {
+    match script_floor(desc, network) {
+        481_824 => HashCheckpoint::segwit_activation(),
+        709_632 => HashCheckpoint::taproot_activation(),
+        _ => HashCheckpoint::from_genesis(network),
+    }
+}
+
 /// First height to scan for `birthday`: `tip - NOW_DEPTH` for "now"; otherwise the
 /// last block whose header time is <= birthday - 2 h, raised to the script-type
 /// `floor`. `time_at(h)` returns the header time at height `h` (h >= 1).
@@ -176,20 +187,21 @@ impl HeaderChain {
     }
 
     /// Checkpoint to recover a wallet from: the block just before its start height.
-    /// Waits until the headers reach the tip. If the headers node has stopped, falls
-    /// back to genesis, which is slow but never misses history.
+    /// Waits until the headers reach the tip. Without them, it starts where its address
+    /// type begins (`floor_checkpoint`): slower than its birthday, but never misses history.
     pub async fn checkpoint_for(&self, birthday: Birthday, desc: &str) -> HashCheckpoint {
         let mut state = self.state.clone();
         let ready = state.wait_for(|s| *s != SyncState::Syncing).await.map(|s| *s);
+        let fallback = floor_checkpoint(desc, self.network);
         if !matches!(ready, Ok(SyncState::Synced)) {
-            tracing::warn!("sin cadena de cabeceras; recupero desde génesis");
-            return HashCheckpoint::from_genesis(self.network);
+            tracing::warn!("sin cadena de cabeceras; recupero desde la altura {}", fallback.height);
+            return fallback;
         }
         match self.derive(birthday, desc).await {
             Ok(cp) => cp,
             Err(e) => {
-                tracing::warn!("no se pudo calcular la altura de inicio: {e}; recupero desde génesis");
-                HashCheckpoint::from_genesis(self.network)
+                tracing::warn!("no se pudo calcular la altura de inicio: {e}; recupero desde la altura {}", fallback.height);
+                fallback
             }
         }
     }
@@ -529,5 +541,26 @@ mod tests {
         assert_eq!(script_floor("wsh(sortedmulti(2,a,b))", Network::Bitcoin), 481_824);
         assert_eq!(script_floor("pkh(xpub/0/*)", Network::Bitcoin), 0);
         assert_eq!(script_floor("tr(tpub/0/*)", Network::Signet), 0);
+    }
+
+    #[test]
+    fn without_headers_a_wallet_starts_at_its_address_type_never_lower() {
+        let segwit = floor_checkpoint("wpkh([d34db33f/84h/0h/0h]xpub/0/*)#abc", Network::Bitcoin);
+        assert_eq!(segwit, HashCheckpoint::segwit_activation(), "the block before 481,824");
+        assert_eq!(floor_checkpoint("sh(wpkh(xpub/0/*))", Network::Bitcoin).height, 481_823);
+        assert_eq!(floor_checkpoint("tr(xpub/0/*)", Network::Bitcoin), HashCheckpoint::taproot_activation());
+        assert_eq!(floor_checkpoint("pkh(xpub/0/*)", Network::Bitcoin), HashCheckpoint::from_genesis(Network::Bitcoin));
+        assert_eq!(floor_checkpoint("tr(tpub/0/*)", Network::Signet), HashCheckpoint::from_genesis(Network::Signet));
+    }
+
+    #[tokio::test]
+    async fn a_header_chain_that_failed_starts_a_segwit_wallet_at_segwit() {
+        let (tx, state) = watch::channel(SyncState::Failed);
+        let chain = HeaderChain { store: Arc::new(RwLock::new(HeaderStore::in_memory(Network::Bitcoin))), network: Network::Bitcoin, state };
+        let cp = chain.checkpoint_for(Birthday::At(1_600_000_000), "wpkh(xpub/0/*)").await;
+        assert_eq!(cp, HashCheckpoint::segwit_activation());
+        let cp = chain.checkpoint_for(Birthday::At(1_600_000_000), "pkh(xpub/0/*)").await;
+        assert_eq!(cp.height, 0, "legacy still from genesis");
+        drop(tx);
     }
 }

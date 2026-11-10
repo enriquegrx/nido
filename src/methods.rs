@@ -292,7 +292,7 @@ fn pair_birthday(state: &AppState, entries: &[Value]) -> Option<Birthday> {
 }
 
 /// Checkpoint to start the recovery scan: CLI override wins (demo/testing), else
-/// derived from the birthday with the header chain, else genesis.
+/// derived from the birthday with the header chain, else where its address type begins.
 async fn compute_checkpoint(state: &AppState, entries: &[Value], external: &str) -> HashCheckpoint {
     if let Some((h, hash)) = &state.birthday {
         if let Ok(cp) = HashCheckpoint::try_from((*h, hash.as_str())) {
@@ -301,7 +301,7 @@ async fn compute_checkpoint(state: &AppState, entries: &[Value], external: &str)
     }
     match (pair_birthday(state, entries), &state.headers) {
         (Some(b), Some(headers)) => headers.checkpoint_for(b, external).await,
-        _ => HashCheckpoint::from_genesis(state.network_kind),
+        _ => crate::headers::floor_checkpoint(external, state.network_kind),
     }
 }
 
@@ -1677,6 +1677,19 @@ mod tests {
         assert_eq!(stamps, vec![&json!(0), &json!(0)]);
         assert_eq!(engines(&s).await.len(), 1, "still one wallet");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn without_a_header_chain_a_segwit_wallet_starts_at_segwit() {
+        let s = AppState::new("mainnet", "u", "p", vec![], None, None, None);
+        assert!(s.headers.is_none());
+        let entries = [json!({"desc": "wpkh(xpub/0/*)", "timestamp": 1_600_000_000})];
+        let cp = compute_checkpoint(&s, &entries, "wpkh(xpub/0/*)").await;
+        assert_eq!(cp, HashCheckpoint::segwit_activation());
+        let cp = compute_checkpoint(&s, &[json!({"desc": "tr(xpub/0/*)"})], "tr(xpub/0/*)").await;
+        assert_eq!(cp, HashCheckpoint::taproot_activation(), "no birthday either");
+        let cp = compute_checkpoint(&s, &[json!({"desc": "pkh(xpub/0/*)"})], "pkh(xpub/0/*)").await;
+        assert_eq!(cp.height, 0);
     }
 
     #[tokio::test]
