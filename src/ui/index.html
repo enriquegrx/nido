@@ -486,7 +486,7 @@ const EN = {
   "Esta wallet tiene {n} cuentas. ¿Borras de Nido todas o solo la cuenta {a}?": "This wallet has {n} accounts. Remove all of them from Nido, or only account {a}?",
   "las {n} cuentas": "all {n} accounts",
   "solo la cuenta {a}": "only account {a}",
-  "Nido dejará de escanear las {n} cuentas de {name} y borrará lo que sabe de ellas. Tus claves y tus fondos no se tocan: están en Sparrow. Si Sparrow la tiene abierta, la volverá a importar al conectarse: ciérrala antes en Sparrow.": "Nido will stop scanning the {n} accounts of {name} and delete what it knows about them. Your keys and funds are not touched: they are in Sparrow. If Sparrow has it open, it will import it again when it connects: close it in Sparrow first.",
+  "Nido dejará de escanear las {n} cuentas de {name} y borrará lo que sabe de ellas. Tus claves y tus fondos no se tocan: están en Sparrow. Si Sparrow la tiene abierta, la volverá a importar la próxima vez que se conecte a Nido: al reiniciar Sparrow o al desconectar y volver a conectar el servidor (cerrar y abrir la wallet no basta). Para que no vuelva, ciérrala antes en Sparrow.": "Nido will stop scanning the {n} accounts of {name} and delete what it knows about them. Your keys and funds are not touched: they are in Sparrow. If Sparrow has it open, it will import it again the next time it connects to Nido: when Sparrow restarts or disconnects from the server and connects again (closing and opening the wallet is not enough). To keep it out, close it in Sparrow first.",
   "borrarlas": "remove them",
   "bajando {n} bloques": "downloading {n} blocks",
   "Bajando bloques · quedan {n}": "Downloading blocks · {n} left",
@@ -618,7 +618,7 @@ const EN = {
   "Las wallets ya no están cifradas": "The wallets are no longer encrypted",
   "Esa no es la contraseña": "That is not the password",
   "esta wallet": "this wallet",
-  "Nido dejará de escanear {name} y borrará lo que sabe de ella. Tus claves y tus fondos no se tocan: están en Sparrow. Si Sparrow la tiene abierta, la volverá a importar al conectarse: ciérrala antes en Sparrow.": "Nido will stop scanning {name} and delete what it knows about it. Your keys and funds are not touched: they are in Sparrow. If Sparrow has it open, it will import it again when it connects: close it in Sparrow first.",
+  "Nido dejará de escanear {name} y borrará lo que sabe de ella. Tus claves y tus fondos no se tocan: están en Sparrow. Si Sparrow la tiene abierta, la volverá a importar la próxima vez que se conecte a Nido: al reiniciar Sparrow o al desconectar y volver a conectar el servidor (cerrar y abrir la wallet no basta). Para que no vuelva, ciérrala antes en Sparrow.": "Nido will stop scanning {name} and delete what it knows about it. Your keys and funds are not touched: they are in Sparrow. If Sparrow has it open, it will import it again the next time it connects to Nido: when Sparrow restarts or disconnects from the server and connects again (closing and opening the wallet is not enough). To keep it out, close it in Sparrow first.",
   "borrarla": "remove it",
   "{name} borrada de Nido": "{name} removed from Nido",
   "agosto de 2017, cuando llegó segwit": "August 2017, when segwit arrived",
@@ -1505,8 +1505,8 @@ async function removeWallet(w) {
     if (which === "all") gone = group;
   }
   const warning = gone.length > 1
-    ? t("Nido dejará de escanear las {n} cuentas de {name} y borrará lo que sabe de ellas. Tus claves y tus fondos no se tocan: están en Sparrow. Si Sparrow la tiene abierta, la volverá a importar al conectarse: ciérrala antes en Sparrow.", { n: gone.length, name })
-    : t("Nido dejará de escanear {name} y borrará lo que sabe de ella. Tus claves y tus fondos no se tocan: están en Sparrow. Si Sparrow la tiene abierta, la volverá a importar al conectarse: ciérrala antes en Sparrow.", { name });
+    ? t("Nido dejará de escanear las {n} cuentas de {name} y borrará lo que sabe de ellas. Tus claves y tus fondos no se tocan: están en Sparrow. Si Sparrow la tiene abierta, la volverá a importar la próxima vez que se conecte a Nido: al reiniciar Sparrow o al desconectar y volver a conectar el servidor (cerrar y abrir la wallet no basta). Para que no vuelva, ciérrala antes en Sparrow.", { n: gone.length, name })
+    : t("Nido dejará de escanear {name} y borrará lo que sabe de ella. Tus claves y tus fondos no se tocan: están en Sparrow. Si Sparrow la tiene abierta, la volverá a importar la próxima vez que se conecte a Nido: al reiniciar Sparrow o al desconectar y volver a conectar el servidor (cerrar y abrir la wallet no basta). Para que no vuelva, ciérrala antes en Sparrow.", { name });
   if (!(await ask(warning, gone.length > 1 ? t("borrarlas") : t("borrarla")))) return;
   for (const one of gone) {
     try {

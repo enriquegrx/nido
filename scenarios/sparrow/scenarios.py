@@ -288,9 +288,33 @@ def encrypted(bitcoind, nido, sparrow):
             f" (forgotten and scanned again: {again['txs']} txs)")
 
 
+def remove_again(bitcoind, nido, sparrow):
+    """SP9: a wallet removed in Nido's page comes back, with the same balance, once Sparrow
+    connects to Nido again with it open. Cormorant keeps the descriptors it imported for the
+    life of its connection (`importedDescriptors`), so closing and opening the wallet does not
+    import it again: a new connection does, as after Sparrow restarts."""
+    open_wallet_with_history(bitcoind, nido, sparrow)
+
+    def wallets():
+        return nido.rpc("getscanstatus").get("result") or []
+
+    [w] = wallets()
+    if nido.rpc("removewallet", [w["wallet"]]).get("result") is not True:
+        fail("removewallet did not remove the wallet")
+    if wallets():
+        fail("the wallet is still in Nido after removewallet")
+    sparrow.to_main_menu()
+    sparrow.stop()
+    sparrow.start()
+    sparrow.open_wallet("w")
+    wait_until(lambda: len(wallets()) == 1, 90, "the removed wallet back in Nido after Sparrow connected again")
+    view = sparrow.transactions("w", until=same_as_bitcoind(bitcoind, "w"), timeout=120)
+    return f"sparrow-remove-again: txs={view['txs']} balance={view['balance'] / 1e8:.8f}"
+
+
 SCENARIOS = {"types": types, "live": live, "spend": spend, "opreturn": opreturn,
              "nido-restart": nido_restart, "next-day": next_day, "two-wallets": two_wallets,
-             "gap-limit": gap_limit, "encrypted": encrypted}
+             "gap-limit": gap_limit, "encrypted": encrypted, "remove-again": remove_again}
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in SCENARIOS:
