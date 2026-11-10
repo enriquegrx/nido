@@ -62,8 +62,15 @@ jobs:
           codesign --verify --deep "$app"
           ls "$app/Contents/MacOS"
           # rpc <port> <method> [params]
+          # A fresh install has its own random password, kept in the app's folder.
+          case "$RUNNER_OS" in
+            macOS) clave="$HOME/Library/Application Support/Nido/clave" ;;
+            Windows) clave="$(cygpath "$LOCALAPPDATA")/Nido/clave" ;;
+            *) clave="${XDG_DATA_HOME:-$HOME/.local/share}/nido/clave" ;;
+          esac
           rpc() {
-            curl -fsS --retry 30 --retry-connrefused --retry-delay 1 -u nido:nido \
+            for i in $(seq 300); do [ -s "$clave" ] && break; sleep 0.2; done
+            curl -fsS --retry 30 --retry-connrefused --retry-delay 1 -u "nido:$(cat "$clave")" \
               -H 'Content-Type: application/json' \
               -d "{\"jsonrpc\":\"1.0\",\"id\":\"ci\",\"method\":\"$2\",\"params\":${3:-[]}}" \
               http://127.0.0.1:$1/
@@ -148,8 +155,15 @@ jobs:
           ls app/target/release
           app/target/release/nido-app.exe &
           # rpc <port> <method> [params]
+          # A fresh install has its own random password, kept in the app's folder.
+          case "$RUNNER_OS" in
+            macOS) clave="$HOME/Library/Application Support/Nido/clave" ;;
+            Windows) clave="$(cygpath "$LOCALAPPDATA")/Nido/clave" ;;
+            *) clave="${XDG_DATA_HOME:-$HOME/.local/share}/nido/clave" ;;
+          esac
           rpc() {
-            curl -fsS --retry 30 --retry-connrefused --retry-delay 1 -u nido:nido \
+            for i in $(seq 300); do [ -s "$clave" ] && break; sleep 0.2; done
+            curl -fsS --retry 30 --retry-connrefused --retry-delay 1 -u "nido:$(cat "$clave")" \
               -H 'Content-Type: application/json' \
               -d "{\"jsonrpc\":\"1.0\",\"id\":\"ci\",\"method\":\"$2\",\"params\":${3:-[]}}" \
               http://127.0.0.1:$1/
@@ -249,8 +263,15 @@ jobs:
           timeout 30 sh -c 'until [ -S /tmp/.X11-unix/X99 ]; do sleep 0.2; done'
           export DISPLAY=:99 LIBGL_ALWAYS_SOFTWARE=1
           # rpc <port> <method> [params]
+          # A fresh install has its own random password, kept in the app's folder.
+          case "$RUNNER_OS" in
+            macOS) clave="$HOME/Library/Application Support/Nido/clave" ;;
+            Windows) clave="$(cygpath "$LOCALAPPDATA")/Nido/clave" ;;
+            *) clave="${XDG_DATA_HOME:-$HOME/.local/share}/nido/clave" ;;
+          esac
           rpc() {
-            curl -fsS --retry 30 --retry-connrefused --retry-delay 1 -u nido:nido \
+            for i in $(seq 300); do [ -s "$clave" ] && break; sleep 0.2; done
+            curl -fsS --retry 30 --retry-connrefused --retry-delay 1 -u "nido:$(cat "$clave")" \
               -H 'Content-Type: application/json' \
               -d "{\"jsonrpc\":\"1.0\",\"id\":\"ci\",\"method\":\"$2\",\"params\":${3:-[]}}" \
               http://127.0.0.1:$1/

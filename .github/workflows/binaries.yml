@@ -56,8 +56,15 @@ jobs:
           app=/tmp/nido-dmg/Nido.app
           codesign --verify "$app"
           "$app/Contents/MacOS/launch"
+          # A fresh install has its own random password, kept in the app's folder.
+          case "$RUNNER_OS" in
+            macOS) clave="$HOME/Library/Application Support/Nido/clave" ;;
+            Windows) clave="$(cygpath "$LOCALAPPDATA")/Nido/clave" ;;
+            *) clave="${XDG_DATA_HOME:-$HOME/.local/share}/nido/clave" ;;
+          esac
           rpc() {
-            curl -fsS --retry 20 --retry-connrefused --retry-delay 1 -u nido:nido \
+            for i in $(seq 300); do [ -s "$clave" ] && break; sleep 0.2; done
+            curl -fsS --retry 20 --retry-connrefused --retry-delay 1 -u "nido:$(cat "$clave")" \
               -H 'Content-Type: application/json' \
               -d "{\"jsonrpc\":\"1.0\",\"id\":\"ci\",\"method\":\"$1\",\"params\":[]}" \
               http://127.0.0.1:8335/
@@ -117,8 +124,15 @@ jobs:
       - name: Open Nido.exe as by double click, again, and stop it
         run: |
           dist/app/Nido.exe &
+          # A fresh install has its own random password, kept in the app's folder.
+          case "$RUNNER_OS" in
+            macOS) clave="$HOME/Library/Application Support/Nido/clave" ;;
+            Windows) clave="$(cygpath "$LOCALAPPDATA")/Nido/clave" ;;
+            *) clave="${XDG_DATA_HOME:-$HOME/.local/share}/nido/clave" ;;
+          esac
           rpc() {
-            curl -fsS --retry 20 --retry-connrefused --retry-delay 1 -u nido:nido \
+            for i in $(seq 300); do [ -s "$clave" ] && break; sleep 0.2; done
+            curl -fsS --retry 20 --retry-connrefused --retry-delay 1 -u "nido:$(cat "$clave")" \
               -H 'Content-Type: application/json' \
               -d "{\"jsonrpc\":\"1.0\",\"id\":\"ci\",\"method\":\"$1\",\"params\":[]}" \
               http://127.0.0.1:8335/
