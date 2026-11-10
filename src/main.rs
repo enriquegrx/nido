@@ -346,6 +346,8 @@ async fn main() {
         .with_graceful_shutdown(async move { stopping.shutdown.notified().await })
         .await
         .expect("server error");
+    // A recovery stopped halfway goes on from here when Nido starts again.
+    state.scanner.save_checkpoints().await;
     let restart = state.restart.load(std::sync::atomic::Ordering::SeqCst);
     // Leave now: background work (header sync, peer probes) would otherwise keep the
     // process, and its writes, alive for a while, next to the Nido that replaces it. The

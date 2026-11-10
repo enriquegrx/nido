@@ -26,7 +26,7 @@ use bip157::{Event, GossipMonitorRequestBuilder, IndexedBlock, IndexedFilter, Sy
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
-use crate::engine::{Engine, Gap, Pass, ScanLink};
+use crate::engine::{Engine, Gap, Pass, SavedScan, ScanLink};
 use crate::filter_store::SharedStore;
 use crate::headers::HeaderChain;
 use crate::peer_book::{self, PeerBook};
@@ -58,6 +58,14 @@ const STALL_CHECK: Duration = Duration::from_secs(30);
 /// Filters checked again below where a stopped pass was, in case those blocks were
 /// reorganized before the next node started.
 const RESUME_MARGIN: u32 = 6;
+/// How often a pass on its way to the tip saves each wallet's checkpoint, so a Nido that stops
+/// (or dies) goes on from there when it starts again.
+const CHECKPOINT_EVERY: Duration = Duration::from_secs(2 * 60);
+/// How long the first node waits for Nido's headers to reach the tip when a wallet has a
+/// checkpoint to go on from: without them, the checkpoint cannot be used.
+const HEADERS_WAIT: Duration = Duration::from_secs(60);
+/// How long a shutdown waits for the scanner to save the checkpoints.
+const SHUTDOWN_SAVE: Duration = Duration::from_secs(10);
 
 /// Rounds a block that did not come is asked for in Tor mode, through other nodes and
 /// circuits each time, before the node is restarted for it: with Tor, the circuit failed,
@@ -76,6 +84,8 @@ enum Command {
     NextGap,
     /// Try again to apply the shared scan's blocks to this wallet after its gap.
     Replay(Arc<Engine>),
+    /// Save the checkpoints of the pass in progress, then answer: Nido is shutting down.
+    Checkpoint(oneshot::Sender<()>),
 }
 
 pub struct Scanner {
@@ -105,6 +115,8 @@ impl Scanner {
             scanned: false,
             carry: None,
             gap_carry: None,
+            held: false,
+            headers_wait: None,
         };
         Scanner { tx, link, task: std::sync::Mutex::new(Some(task)) }
     }
@@ -143,6 +155,19 @@ impl Scanner {
     pub fn leave(&self, engine: Arc<Engine>) {
         let _ = self.tx.send(Command::Leave(engine));
     }
+
+    /// Save where the pass in progress is for each wallet, as Nido shuts down. Gives up after
+    /// `SHUTDOWN_SAVE` (a block being awaited holds the scanner): the last periodic checkpoint
+    /// stays.
+    pub async fn save_checkpoints(&self) {
+        if self.task.lock().unwrap().is_some() {
+            return; // No wallet joined: nothing scanned.
+        }
+        let (done, saved) = oneshot::channel();
+        if self.tx.send(Command::Checkpoint(done)).is_ok() {
+            let _ = tokio::time::timeout(SHUTDOWN_SAVE, saved).await;
+        }
+    }
 }
 
 /// What every node is built from.
@@ -156,6 +181,15 @@ pub struct NodeConfig {
     pub headers: Option<HeaderChain>,
     /// Filters kept on disk, read instead of downloaded when they cover a gap.
     store: Option<SharedStore>,
+    /// How Nido, shutting down, asks the gap fill under way to save its checkpoint.
+    gap_save: Arc<GapSave>,
+}
+
+/// A shutdown's request to the gap fill under way to save its checkpoint, and its answer.
+#[derive(Default)]
+struct GapSave {
+    asked: std::sync::atomic::AtomicBool,
+    done: tokio::sync::Notify,
 }
 
 /// A node just started: its requester and the channels it talks through.
@@ -174,7 +208,7 @@ impl NodeConfig {
         tor: Option<Arc<TorP2p>>,
         headers: Option<HeaderChain>,
     ) -> NodeConfig {
-        NodeConfig { network, peer_book, socks5, tor, headers, store: None }
+        NodeConfig { network, peer_book, socks5, tor, headers, store: None, gap_save: Arc::default() }
     }
 
     pub fn network(&self) -> Network {
@@ -257,6 +291,9 @@ struct Slot {
     replay: Option<Vec<BlockHash>>,
     /// How many of those were applied again, so a retry goes on from there.
     replayed: usize,
+    /// The checkpoint the wallet was saved with halfway through a pass, until the first node
+    /// goes on from it.
+    saved: Option<SavedScan>,
 }
 
 /// The running node and the scan in progress.
@@ -288,6 +325,8 @@ struct Node {
     /// Blocks applied while the filters were being checked, logged when they reach the tip
     /// or the node stops.
     applied_early: usize,
+    /// When the wallets' checkpoints were last saved (or the node started).
+    saved_at: Instant,
 }
 
 /// A pass stopped before the tip, for the next node to go on with: the filters below `next`
@@ -331,6 +370,10 @@ struct Task {
     carry: Option<Carry>,
     /// What the last gap fill did before it stopped, for its next try to go on from.
     gap_carry: Option<GapCarry>,
+    /// Test only: the shared scan stopped taking the node's events.
+    held: bool,
+    /// Until when the first node waits for Nido's headers, for a wallet's checkpoint.
+    headers_wait: Option<Instant>,
 }
 
 /// What a gap fill that stopped before its end leaves for the next try: the wallet's
@@ -367,7 +410,7 @@ impl Task {
                     Some(command) => self.command(command).await,
                     None => return,
                 },
-                event = recv(&mut self.events) => match event {
+                event = recv(&mut self.events), if !self.held => match event {
                     Some(event) => self.event(event).await,
                     None => self.node_stopped(),
                 },
@@ -405,6 +448,16 @@ impl Task {
             Command::GapDone(engine, filled) => self.gap_done(engine, filled).await,
             Command::NextGap => self.next_gap(),
             Command::Replay(engine) => self.replay(engine).await,
+            Command::Checkpoint(done) => {
+                self.save_checkpoints().await;
+                // The gap fill runs on its own: it saves at its next filter.
+                if self.filling.is_some() {
+                    let gap_save = self.config.gap_save.clone();
+                    gap_save.asked.store(true, std::sync::atomic::Ordering::SeqCst);
+                    let _ = tokio::time::timeout(SHUTDOWN_SAVE / 2, gap_save.done.notified()).await;
+                }
+                let _ = done.send(());
+            }
         }
     }
 
@@ -416,12 +469,27 @@ impl Task {
         let start = engine.scan_from();
         let scan = engine.scan().await;
         self.next_id += 1;
-        let mut slot =
-            Slot { id: self.next_id, engine: engine.clone(), start, from: start.height, scan, replay: None, replayed: 0 };
+        // Only a node not started yet goes on from a wallet's checkpoint; a running one scans
+        // it from where its pass started, as before.
+        let saved = engine.take_resume();
+        let mut slot = Slot {
+            id: self.next_id,
+            engine: engine.clone(),
+            start,
+            from: start.height,
+            scan,
+            replay: None,
+            replayed: 0,
+            saved: None,
+        };
         let Some(node) = &mut self.node else {
+            slot.saved = saved;
             self.slots.push(slot);
             return;
         };
+        if saved.is_some() {
+            tracing::info!("el escaneo ya estaba en marcha; la wallet no puede seguir desde su punto de control");
+        }
         // Below `checked_below` a node that went on checks nothing, even for a new wallet.
         match node.next_filter.map(|next| next.max(node.checked_below)) {
             // Nothing scanned yet: starting the node lower costs nothing.
@@ -466,6 +534,17 @@ impl Task {
     }
 
     async fn start_node(&mut self) {
+        // A wallet's checkpoint needs Nido's headers: wait a while for them to reach the tip.
+        let synced = self.config.headers.as_ref().is_some_and(|h| h.is_synced());
+        if !synced && self.config.headers.is_some() && self.slots.iter().any(|s| s.saved.is_some()) {
+            let until = *self.headers_wait.get_or_insert_with(|| Instant::now() + HEADERS_WAIT);
+            if Instant::now() < until {
+                self.start_at = Some(Instant::now() + Duration::from_secs(1));
+                return;
+            }
+        }
+        self.headers_wait = None;
+        let checkpointed = self.go_on_from_checkpoints().await;
         let Some(lowest) = lowest_start(self.slots.iter().map(|s| s.start)) else {
             return;
         };
@@ -503,6 +582,7 @@ impl Task {
         // synced before resumes from its last checkpoint, a few blocks below the tip, and
         // needs none.
         let from_headers = checked_below > 0
+            || !checkpointed.is_empty()
             || self.slots.iter().any(|s| s.start.height == start.height && s.engine.is_recovering());
         let started = self.config.start(start, from_headers, false).await;
         // A node started from Nido's headers reports no new chain height for them: the
@@ -515,6 +595,15 @@ impl Task {
         self.info = Some(started.info);
         let mut blocks = started.source.prefetch();
         let mut matched = VecDeque::new();
+        // The blocks wallets saved as pending in their checkpoints: above the node's start,
+        // which goes below the lowest of them, so the node itself serves them.
+        for (hash, id) in checkpointed {
+            if let Some(slot) = self.slots.iter().find(|s| s.id == id) {
+                slot.engine.block_matched(Pass::Shared);
+            }
+            blocks.push(hash, |hash| started.source.request(hash));
+            matched.push_back(vec![id]);
+        }
         let mut kept = HashSet::new();
         // The blocks the stopped node matched and did not apply, asked for again.
         for (_, hash, ids) in carried {
@@ -547,6 +636,7 @@ impl Task {
             fetcher,
             carried: kept,
             applied_early: 0,
+            saved_at: Instant::now(),
         });
         self.rebuild_union();
         let spks = self.slots.iter().flat_map(|s| s.engine.gossip_spks().iter().cloned()).collect();
@@ -578,24 +668,71 @@ impl Task {
             return None;
         };
         let hash = headers.block_hash(height).await?;
-        let mut blocks = Vec::new();
-        let mut gone = 0;
-        for (hash, ids) in carry.blocks {
-            match headers.header(hash).await {
-                Some((h, _, _)) if h < next => blocks.push((h, hash, ids)),
-                Some(_) => {}
-                None => gone += 1,
-            }
-        }
-        // Reorganized away: a payment in one comes back in the block that replaces it, which
-        // the margin checks again only if the reorg is no deeper.
-        if gone > 0 {
-            tracing::warn!(
-                "{gone} bloques pendientes ya no están en la cadena (reorganización); se descartan y se miran de nuevo los últimos {RESUME_MARGIN}"
-            );
-        }
-        blocks.sort_by_key(|(h, _, _)| *h);
+        let blocks = still_pending(headers, carry.blocks, next).await;
         Some(Resumed { start: HashCheckpoint::new(height, hash), checked_below: next, blocks })
+    }
+
+    /// Wallets saved halfway through a pass go on from their checkpoints: each one's scan
+    /// starts a few filters below the first it did not check, and below its lowest pending
+    /// block, so the node holds the headers to ask for it. Returns those pending blocks, in
+    /// order, with the wallet each is for. A checkpoint that cannot be used (Nido's headers
+    /// not synced, a block missing) leaves the wallet to start its pass over.
+    async fn go_on_from_checkpoints(&mut self) -> Vec<(BlockHash, u64)> {
+        let mut pending = Vec::new();
+        for i in 0..self.slots.len() {
+            let Some(saved) = self.slots[i].saved.take() else { continue };
+            let Some((start, from, blocks)) = self.go_on_from(saved).await else {
+                tracing::info!(
+                    "no se puede usar el punto de control de la wallet; empieza de nuevo desde la altura {}",
+                    self.slots[i].start.height
+                );
+                continue;
+            };
+            tracing::info!("la wallet sigue desde su punto de control en la altura {from}, con {} bloques por aplicar", blocks.len());
+            let slot = &mut self.slots[i];
+            slot.start = start;
+            slot.from = from;
+            pending.extend(blocks.into_iter().map(|(_, hash, ())| (hash, slot.id)));
+        }
+        pending
+    }
+
+    /// Where a wallet's scan goes on from its checkpoint, as `resume` does for a pass the
+    /// node before stopped: its start, the height filters are checked from, and its pending
+    /// blocks below that, by height.
+    async fn go_on_from(&self, saved: SavedScan) -> Option<(HashCheckpoint, u32, Vec<(u32, BlockHash, ())>)> {
+        let headers = self.config.headers.as_ref().filter(|h| h.is_synced())?;
+        let next = saved.next.saturating_sub(RESUME_MARGIN).max(saved.from.height);
+        let blocks = still_pending(headers, saved.blocks.into_iter().map(|b| (b, ())).collect(), next).await;
+        let lowest = blocks.first().map_or(next, |(h, _, _)| (*h).min(next));
+        let below = lowest.saturating_sub(1);
+        let start = if below <= saved.from.height {
+            saved.from
+        } else {
+            HashCheckpoint::new(below, headers.block_hash(below).await?)
+        };
+        Some((start, next, blocks))
+    }
+
+    /// Save each wallet's checkpoint while the pass is on its way to the tip: the first filter
+    /// not checked, its matched blocks not applied yet, and what its scan applied. Not for a
+    /// wallet synced in this run (its pass is short), nor one with a gap (its fill saves its
+    /// own).
+    async fn save_checkpoints(&mut self) {
+        let Some(node) = &mut self.node else { return };
+        node.saved_at = Instant::now();
+        if node.at_tip.is_some() {
+            return;
+        }
+        let next = node.next_filter.unwrap_or(0).max(node.checked_below);
+        let pending: Vec<(BlockHash, Vec<u64>)> = node.blocks.hashes().zip(node.matched.iter().cloned()).collect();
+        for slot in &self.slots {
+            if !node.slots.contains(&slot.id) || slot.replay.is_some() || slot.engine.is_synced() || next <= slot.from {
+                continue;
+            }
+            let blocks = pending.iter().filter(|(_, ids)| ids.contains(&slot.id)).map(|(hash, _)| *hash).collect();
+            slot.engine.save_checkpoint(slot.scan.snapshot(), next, blocks).await;
+        }
     }
 
     /// A headers-only node started from Nido's headers just below `height`, to ask for blocks
@@ -649,6 +786,9 @@ impl Task {
     /// new peers. It starts again from the wallets' start heights, like after a failed block.
     async fn check_stall(&mut self) {
         let Some(node) = &self.node else { return };
+        if self.held {
+            return;
+        }
         let idle = self.link.idle_secs();
         if stalled(node.at_tip.is_some(), idle) {
             tracing::warn!(target: crate::logs::SAFE, "el nodo Kyoto compartido lleva {} s sin avanzar; lo arranco de nuevo", idle.unwrap_or(0));
@@ -668,6 +808,14 @@ impl Task {
                 let height = filter.height();
                 self.filter(filter);
                 self.apply_ready();
+                let due = self.node.as_ref().is_some_and(|n| n.saved_at.elapsed() >= CHECKPOINT_EVERY);
+                if due || crate::test_hooks::checkpoint_at(height) {
+                    self.save_checkpoints().await;
+                }
+                if crate::test_hooks::hold_at(height) {
+                    tracing::warn!(target: crate::logs::SAFE, "prueba: el escaneo compartido se detiene en la altura {height}");
+                    self.held = true;
+                }
                 if crate::test_hooks::restart_at(height) {
                     tracing::warn!(target: crate::logs::SAFE, "prueba: reinicio el nodo compartido en la altura {height}");
                     self.restart().await;
@@ -761,6 +909,9 @@ impl Task {
     /// order, without waiting for the others: the window moves on while the filters are
     /// checked, and only the blocks still on their way wait for the end of the pass.
     fn apply_ready(&mut self) {
+        if crate::test_hooks::late_apply() {
+            return;
+        }
         loop {
             let Some(node) = &mut self.node else { return };
             let (source, fetcher, carried) = (&node.source, &node.fetcher, &node.carried);
@@ -999,6 +1150,7 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, carry: Option<GapCarr
     let mut next = checked_below.max(first_filter(gap.from));
     let mut first = true;
     let mut stall_at = Instant::now() + STALL_AFTER;
+    let mut saved_at = Instant::now();
     let reached_end = loop {
         let event = match tokio::time::timeout_at(stall_at, events.recv()).await {
             Ok(event) => event,
@@ -1028,6 +1180,15 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, carry: Option<GapCarr
                 next = next.max(height + 1);
                 if !apply_ready_gap(&mut blocks, &source, &mut scan, &engine) {
                     break false;
+                }
+                save_gap_checkpoint(&config, &engine, &scan, &blocks, next, height, &mut saved_at).await;
+                if crate::test_hooks::gap_hold_at(height) {
+                    tracing::warn!(target: crate::logs::SAFE, "prueba: el relleno se detiene en la altura {height}");
+                    // Still saving its checkpoint when Nido shuts down.
+                    loop {
+                        tokio::time::sleep(Duration::from_millis(200)).await;
+                        save_gap_checkpoint(&config, &engine, &scan, &blocks, next, height, &mut saved_at).await;
+                    }
                 }
             }
             // The gap ends at the tip.
@@ -1143,6 +1304,7 @@ async fn fill_gap_from_store(
     }
     let mut complete = true;
     let mut next = gap.until;
+    let mut saved_at = Instant::now();
     // Below `checked_below`, the try before checked them: what they matched is carried.
     for height in checked_below.max(first)..gap.until {
         let read = store.lock().unwrap().as_ref().map(|s| s.read(height));
@@ -1184,6 +1346,7 @@ async fn fill_gap_from_store(
         if height % 1_000 == 0 {
             engine.gap_progress(height);
         }
+        save_gap_checkpoint(config, engine, &scan, &blocks, height + 1, height, &mut saved_at).await;
     }
     while complete {
         let Some((hash, pending)) = blocks.pop(|hash| source.request(hash)) else { break };
@@ -1213,6 +1376,30 @@ async fn fill_gap_from_store(
         Ok(scan.finish())
     } else {
         Err(GapCarry { engine: engine.clone(), scan, next, blocks: blocks.hashes().collect() })
+    }
+}
+
+/// Save the gap fill's checkpoint when one is due: every `CHECKPOINT_EVERY`, when Nido shuts
+/// down, or at a test height. `next` is the first filter not checked; `height`, the last one.
+/// Started again, the wallet goes on from there, checking every filter up to the tip, so the
+/// spends of what the fill finds are found too.
+async fn save_gap_checkpoint(
+    config: &NodeConfig,
+    engine: &Engine,
+    scan: &WalletScan,
+    blocks: &Prefetch<BlockReceiver>,
+    next: u32,
+    height: u32,
+    saved_at: &mut Instant,
+) {
+    let asked = config.gap_save.asked.swap(false, std::sync::atomic::Ordering::SeqCst);
+    if !asked && saved_at.elapsed() < CHECKPOINT_EVERY && !crate::test_hooks::gap_checkpoint_at(height) {
+        return;
+    }
+    engine.save_checkpoint(scan.snapshot(), next, blocks.hashes().collect()).await;
+    *saved_at = Instant::now();
+    if asked {
+        config.gap_save.done.notify_one();
     }
 }
 
@@ -1437,6 +1624,29 @@ fn resume_height(slots: impl Iterator<Item = (u64, u32)>, next: u32, in_pass: &[
     let floor = next.saturating_sub(1);
     let height = slots.map(|(id, start)| if in_pass.contains(&id) { start.max(floor) } else { start }).min()?;
     (height >= floor).then_some(height)
+}
+
+/// Of the pending `blocks` (with what goes with each), those still on Nido's header chain
+/// below `below`, by height. A block at or above it is matched again by its filter; one off the
+/// chain was reorganized away, and a payment in it comes back in the block that replaces it,
+/// which the margin checks again only if the reorg is no deeper.
+async fn still_pending<T>(headers: &HeaderChain, blocks: Vec<(BlockHash, T)>, below: u32) -> Vec<(u32, BlockHash, T)> {
+    let mut kept = Vec::new();
+    let mut gone = 0;
+    for (hash, with) in blocks {
+        match headers.header(hash).await {
+            Some((h, _, _)) if h < below => kept.push((h, hash, with)),
+            Some(_) => {}
+            None => gone += 1,
+        }
+    }
+    if gone > 0 {
+        tracing::warn!(
+            "{gone} bloques pendientes ya no están en la cadena (reorganización); se descartan y se miran de nuevo los últimos {RESUME_MARGIN}"
+        );
+    }
+    kept.sort_by_key(|(h, _, _)| *h);
+    kept
 }
 
 /// The lowest of the wallets' start checkpoints.

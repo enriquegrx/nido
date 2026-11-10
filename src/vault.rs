@@ -99,7 +99,9 @@ pub fn read_to_string(path: &Path) -> io::Result<String> {
     String::from_utf8(read(path)?).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
-/// Write a data dir's file, encrypted when the dir's wallets are.
+/// Write a data dir's file, encrypted when the dir's wallets are. Nido itself writes through
+/// [`write_atomically`].
+#[cfg(test)]
 pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     let locks = LOCKS.read().unwrap();
     match path.parent().and_then(|dir| locks.get(dir)) {
@@ -109,8 +111,9 @@ pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     }
 }
 
-/// Write `tmp` as [`write`] does, then rename it over `path`, both under the lock: a change
-/// of password never finds the file between the two.
+/// Write a data dir's file through `tmp`, encrypted when the dir's wallets are, then rename
+/// it over `path`, both under the lock: a change of password never finds the file between
+/// the two, and a stop between them leaves the old file whole.
 pub fn write_atomically(tmp: &Path, path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     let locks = LOCKS.read().unwrap();
     match path.parent().and_then(|dir| locks.get(dir)) {

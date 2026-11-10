@@ -47,6 +47,7 @@ de cada script quedan en `scenarios/results/<marca de tiempo>/`) e imprime una t
 | `store-gap-resume` | `store-gap` con un bloque del relleno que falla: igual, leyendo el almacén desde donde iba |
 | `headers-retry`    | Sin cadena de cabeceras al importar, la wallet empieza en su tipo de dirección; la cadena se reintenta hasta tenerla |
 | `resume`           | El nodo compartido se reinicia o falla un bloque a mitad de escaneo: sigue donde iba, sin perder pagos, también con una reorganización entre nodos y sin nodo aparte |
+| `checkpoint`       | Nido muere (SIGKILL) o se apaga (RPC `stop`) a mitad de una recuperación: al arrancar sigue desde el punto de control guardado, con sus bloques pendientes, y la wallet tiene todos sus pagos, también uno fuera del lookahead |
 | `send-no-engine`   | Sin wallets (sin nodo), `sendrawtransaction` da el -9 de Core en lugar de un txid nunca emitido |
 | `mempool`          | Un pago sin confirmar aparece en la wallet (fallo conocido)             |
 

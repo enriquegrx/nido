@@ -108,6 +108,16 @@ impl WalletScan {
         Update { tx_update, last_active_indices, chain: Some(self.cp.clone()) }
     }
 
+    /// What the scan applied so far, as an update, leaving the scan as it is: what a
+    /// checkpoint saves of the wallet halfway through a pass.
+    pub fn snapshot(&self) -> Update {
+        Update {
+            tx_update: TxUpdate::from(self.graph.graph().clone()),
+            last_active_indices: self.graph.index.last_used_indices(),
+            chain: Some(self.cp.clone()),
+        }
+    }
+
     fn insert_blocks(&mut self, blocks: &[BlockId]) {
         for block_id in blocks {
             self.cp = self.cp.clone().insert(*block_id);

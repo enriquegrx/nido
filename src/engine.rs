@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
@@ -134,6 +135,12 @@ pub struct Engine {
     /// Set by `shutdown` so a replaced wallet stops applying and persisting updates.
     stopped: AtomicBool,
     gossip_spks: Vec<ScriptBuf>,
+    /// The descriptors, to load the saved wallet again when a checkpoint is written.
+    descriptors: (&'static str, &'static str),
+    /// The checkpoint saved on disk for the pass in progress, kept in the meta file.
+    saved: std::sync::Mutex<Option<SavedScan>>,
+    /// The checkpoint loaded when the wallet was opened, for the scanner to go on from.
+    resume: std::sync::Mutex<Option<SavedScan>>,
     /// The stretch below the shared scan this wallet still has to fill, if it joined late.
     gap: std::sync::Mutex<Option<Gap>>,
     /// Blocks downloaded for this wallet since Nido started, and how many of them held a
@@ -147,6 +154,21 @@ pub struct Engine {
     /// Of those, the ones already in, by pass, until the pass has them all.
     done_shared: AtomicU64,
     done_gap: AtomicU64,
+}
+
+/// Where a pass that stopped before the tip left a wallet, saved now and then while the
+/// filters are checked and when Nido shuts down, so a Nido started again goes on from there.
+/// The wallet's transactions in the blocks already applied are in its saved state.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SavedScan {
+    /// The first filter not checked for the wallet.
+    pub next: u32,
+    /// The blocks its filters matched that were not applied yet, in order.
+    pub blocks: Vec<BlockHash>,
+    /// Where the pass started: the wallet starts there again if the checkpoint cannot be used.
+    pub from: HashCheckpoint,
+    /// Whether the pass checks the whole recovery range of scripts.
+    pub recovering: bool,
 }
 
 /// The two passes that download blocks for a wallet: the shared scan, and its gap's fill.
@@ -217,12 +239,17 @@ impl Engine {
                 resume = false;
             }
         }
+        // A pass stopped halfway: the saved wallet holds what it applied, the checkpoint
+        // where it was. Dropped with the state it belongs to.
+        let checkpoint = if resume { persist_path.as_deref().and_then(read_checkpoint) } else { None };
         // A wallet saved while filling its stretch below the shared scan lacks part of
-        // that stretch, and spends in later blocks of outputs from it: recover it again.
-        if resume && persist_path.as_deref().is_some_and(read_gap_pending) {
+        // that stretch, and spends in later blocks of outputs from it: recover it again, or go
+        // on from the fill's checkpoint, checking every filter from there up to the tip.
+        if resume && checkpoint.is_none() && persist_path.as_deref().is_some_and(read_gap_pending) {
             tracing::info!("relleno sin terminar en el estado guardado; recupero de cero");
             resume = false;
         }
+        let saved = if resume { checkpoint } else { None };
 
         // Load persisted state if present, else create fresh. `full_cs` keeps the
         // complete aggregate ChangeSet, rewritten on every update.
@@ -249,6 +276,7 @@ impl Engine {
         // A loaded state keeps its original start; a state from before start heights were
         // recorded is assumed to cover the requested start.
         let start_height = if loaded { persisted_start.unwrap_or(requested) } else { requested };
+        let saved = saved.filter(|_| loaded);
         // Write the base state immediately so the file exists from the start.
         if let Some(p) = &persist_path {
             if let Some(dir) = p.parent() {
@@ -257,17 +285,24 @@ impl Engine {
             if let Err(e) = persist_changeset(p, &full_cs) {
                 tracing::warn!("no se pudo persistir estado inicial en {p:?}: {e}");
             }
-            if let Err(e) = write_meta(p, start_height, false) {
+            if let Err(e) = write_meta(p, start_height, false, saved.as_ref()) {
                 tracing::warn!("no se pudo persistir la altura de inicio en {p:?}: {e}");
             }
         }
         // A loaded wallet catches up from its last checkpoint; a fresh one recovers.
-        let scan_from = if loaded {
-            tracing::info!("estado cargado de disco; sync incremental desde el último checkpoint");
-            walk_back(&wallet)
-        } else {
-            start_cp
+        // A wallet saved halfway through a pass goes on with it, as it was scanned.
+        let scan_from = match &saved {
+            Some(s) => {
+                tracing::info!("estado cargado de disco, con un punto de control del escaneo que iba por la mitad");
+                s.from
+            }
+            None if loaded => {
+                tracing::info!("estado cargado de disco; sync incremental desde el último checkpoint");
+                walk_back(&wallet)
+            }
+            None => start_cp,
         };
+        let recovering = !loaded || saved.as_ref().is_some_and(|s| s.recovering);
 
         // Scripts to watch for unconfirmed (mempool) payments via gossip (C3):
         // the first GOSSIP_LOOKAHEAD addresses of each keychain.
@@ -292,10 +327,13 @@ impl Engine {
             start_height,
             scan_from: std::sync::Mutex::new(scan_from),
             range,
-            recovering: AtomicBool::new(!loaded),
+            recovering: AtomicBool::new(recovering),
             persist: persist_path.map(|path| Persist { path, changes: std::sync::Mutex::new(full_cs) }),
             stopped: AtomicBool::new(false),
             gossip_spks,
+            descriptors: (ext, chg),
+            saved: std::sync::Mutex::new(saved.clone()),
+            resume: std::sync::Mutex::new(saved),
             gap: std::sync::Mutex::new(None),
             blocks_fetched: AtomicU64::new(0),
             blocks_with_txs: AtomicU64::new(0),
@@ -380,9 +418,63 @@ impl Engine {
     /// wallet reached the tip: the scanner sends it once the filters up to the tip were
     /// checked and the matching blocks applied.
     pub async fn apply_update(&self, update: bdk_wallet::Update) {
-        self.apply(update).await;
+        let saved = self.apply(update).await;
         self.synced.store(true, Ordering::Relaxed);
         self.synced_at.store(now_unix(), Ordering::Relaxed);
+        // The pass reached the tip and the wallet is saved: its checkpoint goes, after. A
+        // wallet filling its gap keeps it until the gap is filled.
+        if saved && self.gap().is_none() && self.saved.lock().unwrap().take().is_some() {
+            self.save_meta();
+        }
+    }
+
+    /// The checkpoint the wallet was opened with, once: the scan goes on from it.
+    pub fn take_resume(&self) -> Option<SavedScan> {
+        self.resume.lock().unwrap().take()
+    }
+
+    /// Save where the pass is for this wallet: `found`, what the scan applied so far (on
+    /// disk only; the wallet in memory changes at the end of the pass, as before), `next`, the
+    /// first filter not checked, and `blocks`, matched and not applied yet. The wallet is
+    /// written before the progress, each whole, so a stop between the two never makes it look
+    /// further along than it is.
+    pub async fn save_checkpoint(&self, found: bdk_wallet::Update, next: u32, blocks: Vec<BlockHash>) {
+        let record = SavedScan { next, blocks, from: self.scan_from(), recovering: self.is_recovering() };
+        let pending = record.blocks.len();
+        match self.write_checkpoint_wallet(found).await {
+            Ok(txs) => {
+                *self.saved.lock().unwrap() = Some(record);
+                if self.save_meta() {
+                    tracing::info!("punto de control de la wallet guardado en la altura {next}: {txs} transacciones, {pending} bloques por aplicar");
+                }
+            }
+            Err(e) => tracing::warn!("no se pudo guardar el punto de control de la wallet: {e}"),
+        }
+    }
+
+    /// Write the saved wallet with `found` applied, and return how many transactions it holds.
+    /// The first time in a pass, the meta first says the wallet is in one, with nothing
+    /// checked yet: a wallet further along than its saved state is never loaded as synced.
+    async fn write_checkpoint_wallet(&self, found: bdk_wallet::Update) -> Result<usize> {
+        let _g = self.wallet.lock().await;
+        if self.stopped.load(Ordering::Relaxed) {
+            return Err(anyhow!("la wallet ya no está"));
+        }
+        let Some(p) = &self.persist else { return Err(anyhow!("sin directorio de datos")) };
+        let marked = self.saved.lock().unwrap().is_some();
+        if !marked {
+            let from = self.scan_from();
+            let start = SavedScan { next: from.height, blocks: Vec::new(), from, recovering: self.is_recovering() };
+            write_meta(&p.path, self.start_height, self.gap().is_some(), Some(&start))?;
+            *self.saved.lock().unwrap() = Some(start);
+        }
+        // Kept as what is saved from now on, though the wallet in memory does not have it yet:
+        // a wallet saved meanwhile (the shared scan's update of one filling its gap) keeps it.
+        let mut full_cs = p.changes.lock().unwrap();
+        let (cs, txs) = with_update(&full_cs, self.descriptors, found)?;
+        persist_changeset(&p.path, &cs)?;
+        *full_cs = cs;
+        Ok(txs)
     }
 
     /// Seconds since the wallet was last checked up to the tip, while it is synced.
@@ -390,27 +482,34 @@ impl Engine {
         synced_ago(self.is_synced(), self.synced_at.load(Ordering::Relaxed), now_unix())
     }
 
-    async fn apply(&self, update: bdk_wallet::Update) {
+    /// Apply an update and save the wallet; false if it was not saved.
+    async fn apply(&self, update: bdk_wallet::Update) -> bool {
         let mut g = self.wallet.lock().await;
         // Checked under the wallet lock, which shutdown() also takes, so a replaced
         // wallet never overwrites its successor's file.
         if self.stopped.load(Ordering::Relaxed) {
-            return;
+            return false;
         }
         let local: BTreeSet<u32> = g.local_chain().iter_checkpoints().map(|c| c.height()).collect();
         let update = match thin_update(update, &local) {
             Ok(u) => u,
             Err(e) => {
                 tracing::warn!("{e}; update descartada");
-                return;
+                return false;
             }
         };
         let _ = g.apply_update(update);
-        if let (Some(delta), Some(p)) = (g.take_staged(), &self.persist) {
-            let mut full_cs = p.changes.lock().unwrap();
+        let Some(p) = &self.persist else { return true };
+        let mut full_cs = p.changes.lock().unwrap();
+        if let Some(delta) = g.take_staged() {
             full_cs.merge(delta);
-            if let Err(e) = persist_changeset(&p.path, &full_cs) {
+        }
+        // Written even with nothing new: a checkpoint may have saved more than memory holds.
+        match persist_changeset(&p.path, &full_cs) {
+            Ok(()) => true,
+            Err(e) => {
                 tracing::warn!("no se pudo persistir estado en {:?}: {e}", p.path);
+                false
             }
         }
     }
@@ -422,7 +521,7 @@ impl Engine {
         let from = self.scan_from().height;
         let gap = Gap { from, until, at: from, running: false, moved_at: now_unix() };
         *self.gap.lock().unwrap() = Some(gap);
-        self.save_meta(true);
+        self.save_meta();
         tracing::info!("wallet en cola para rellenar las alturas {from} a {until}");
         gap
     }
@@ -475,18 +574,25 @@ impl Engine {
     /// The gap is filled and the blocks above it applied again: the wallet is whole.
     pub fn end_gap(&self) {
         *self.gap.lock().unwrap() = None;
-        self.save_meta(false);
+        *self.saved.lock().unwrap() = None;
+        self.save_meta();
         tracing::info!("relleno terminado");
     }
 
-    fn save_meta(&self, gap_pending: bool) {
+    /// Save the meta as the wallet stands: its gap, if pending, and its checkpoint. False if
+    /// it was not written.
+    fn save_meta(&self) -> bool {
         // A replaced or removed wallet leaves its files to its successor, or gone.
         if self.stopped.load(Ordering::Relaxed) {
-            return;
+            return false;
         }
-        if let Some(p) = &self.persist {
-            if let Err(e) = write_meta(&p.path, self.start_height, gap_pending) {
+        let Some(p) = &self.persist else { return false };
+        let saved = self.saved.lock().unwrap().clone();
+        match write_meta(&p.path, self.start_height, self.gap().is_some(), saved.as_ref()) {
+            Ok(()) => true,
+            Err(e) => {
                 tracing::warn!("no se pudo persistir la altura de inicio en {:?}: {e}", p.path);
+                false
             }
         }
     }
@@ -841,19 +947,49 @@ fn wallet_key(external: &str) -> String {
 fn load_persisted(path: &Path, ext: &'static str, chg: &'static str) -> Result<(Wallet, ChangeSet)> {
     let json = crate::vault::read_to_string(path)?;
     let cs: ChangeSet = serde_json::from_str(&json)?;
-    let wallet = Wallet::load()
-        .descriptor(KeychainKind::External, Some(ext))
-        .descriptor(KeychainKind::Internal, Some(chg))
-        .load_wallet_no_persist(cs.clone())
-        .map_err(|e| anyhow!("load_wallet_no_persist: {e:?}"))?
-        .ok_or_else(|| anyhow!("changeset vacío o incompatible con los descriptores"))?;
-    Ok((wallet, cs))
+    Ok((load_changeset(cs.clone(), ext, chg)?, cs))
 }
 
-/// Serialize the aggregate ChangeSet to the persist file (full rewrite).
+fn load_changeset(cs: ChangeSet, ext: &'static str, chg: &'static str) -> Result<Wallet> {
+    Wallet::load()
+        .descriptor(KeychainKind::External, Some(ext))
+        .descriptor(KeychainKind::Internal, Some(chg))
+        .load_wallet_no_persist(cs)
+        .map_err(|e| anyhow!("load_wallet_no_persist: {e:?}"))?
+        .ok_or_else(|| anyhow!("changeset vacío o incompatible con los descriptores"))
+}
+
+/// The aggregate ChangeSet `cs` with `update` applied, and how many transactions it holds.
+/// The blocks its transactions are in are anchored to the saved chain, as `apply_gap` does:
+/// the wallet may have moved on since the scan began (a gap fill's, while the shared scan
+/// applies new blocks).
+fn with_update(cs: &ChangeSet, (ext, chg): (&'static str, &'static str), mut update: bdk_wallet::Update) -> Result<(ChangeSet, usize)> {
+    let mut wallet = load_changeset(cs.clone(), ext, chg)?;
+    let mut cp = wallet.latest_checkpoint();
+    for (anchor, _) in &update.tx_update.anchors {
+        cp = cp.insert(anchor.block_id);
+    }
+    update.chain = Some(cp);
+    let local: BTreeSet<u32> = wallet.local_chain().iter_checkpoints().map(|c| c.height()).collect();
+    wallet.apply_update(thin_update(update, &local)?).map_err(|e| anyhow!("apply_update: {e:?}"))?;
+    let mut cs = cs.clone();
+    if let Some(delta) = wallet.take_staged() {
+        cs.merge(delta);
+    }
+    Ok((cs, wallet.transactions().count()))
+}
+
+/// Serialize the aggregate ChangeSet to the persist file (full rewrite, whole or not at all).
 fn persist_changeset(path: &Path, cs: &ChangeSet) -> Result<()> {
-    crate::vault::write(path, serde_json::to_string(cs)?)?;
+    crate::vault::write_atomically(&tmp_path(path), path, serde_json::to_string(cs)?)?;
     Ok(())
+}
+
+/// Where a file is written before it is renamed over `path`.
+fn tmp_path(path: &Path) -> PathBuf {
+    let mut name = path.file_name().unwrap_or_default().to_os_string();
+    name.push(".tmp");
+    path.with_file_name(name)
 }
 
 /// Blocks kept near the tip when thinning, so a shallow reorg still finds a common point.
@@ -918,9 +1054,34 @@ fn read_gap_pending(path: &Path) -> bool {
     read_meta(path).and_then(|v| v.get("gap_pending")?.as_bool()).unwrap_or(false)
 }
 
-fn write_meta(path: &Path, start_height: u32, gap_pending: bool) -> Result<()> {
-    let meta = serde_json::json!({ "start_height": start_height, "gap_pending": gap_pending });
-    crate::vault::write(&meta_path(path), meta.to_string())?;
+/// The checkpoint of a pass the wallet was saved in the middle of, if any.
+fn read_checkpoint(path: &Path) -> Option<SavedScan> {
+    let c = read_meta(path)?.get("checkpoint")?.clone();
+    let height = |key: &str| c.get(key)?.as_u64().and_then(|h| u32::try_from(h).ok());
+    let hash = |v: &serde_json::Value| BlockHash::from_str(v.as_str()?).ok();
+    let blocks = c.get("blocks")?.as_array()?.iter().map(hash).collect::<Option<Vec<_>>>()?;
+    Some(SavedScan {
+        next: height("next")?,
+        blocks,
+        from: HashCheckpoint::new(height("from")?, hash(c.get("from_hash")?)?),
+        recovering: c.get("recovering")?.as_bool()?,
+    })
+}
+
+/// Write the meta whole: its start height, whether its gap is pending, and its checkpoint.
+fn write_meta(path: &Path, start_height: u32, gap_pending: bool, checkpoint: Option<&SavedScan>) -> Result<()> {
+    let mut meta = serde_json::json!({ "start_height": start_height, "gap_pending": gap_pending });
+    if let Some(c) = checkpoint {
+        meta["checkpoint"] = serde_json::json!({
+            "next": c.next,
+            "blocks": c.blocks.iter().map(|b| b.to_string()).collect::<Vec<_>>(),
+            "from": c.from.height,
+            "from_hash": c.from.hash.to_string(),
+            "recovering": c.recovering,
+        });
+    }
+    let meta_path = meta_path(path);
+    crate::vault::write_atomically(&tmp_path(&meta_path), &meta_path, meta.to_string())?;
     Ok(())
 }
 
@@ -1124,10 +1285,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("abcdef0123456789.json");
         assert_eq!(read_start_height(&p), None, "no meta file yet");
-        write_meta(&p, 240_000, false).unwrap();
+        write_meta(&p, 240_000, false, None).unwrap();
         assert_eq!(read_start_height(&p), Some(240_000));
         assert!(!read_gap_pending(&p));
-        write_meta(&p, 240_000, true).unwrap();
+        write_meta(&p, 240_000, true, None).unwrap();
         assert_eq!(read_start_height(&p), Some(240_000));
         assert!(read_gap_pending(&p), "a wallet saved mid-fill is recovered again");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1140,7 +1301,7 @@ mod tests {
         let vault = crate::vault::Vault::open(dir.clone(), vec![dir.clone()]);
         vault.set_password(Some("secreta"), None).unwrap();
         let p = dir.join("abcdef0123456789.json");
-        write_meta(&p, 240_000, false).unwrap();
+        write_meta(&p, 240_000, false, None).unwrap();
         persist_changeset(&p, &ChangeSet::default()).unwrap();
         for file in [p.clone(), meta_path(&p)] {
             let raw = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).to_string();
@@ -1174,6 +1335,198 @@ mod tests {
         assert_eq!(heights, expected);
         assert_eq!(chain.get(40).unwrap().hash(), block_id(40).hash, "kept blocks keep their hash");
         assert_eq!(thin.tx_update.anchors.len(), 1, "transactions are untouched");
+    }
+
+    /// A wallet saved in its own temp dir, recovering from genesis.
+    fn saved_engine(dir: &Path) -> Engine {
+        use bdk_wallet::bitcoin::bip32::{Xpriv, Xpub};
+        let secp = bdk_wallet::bitcoin::secp256k1::Secp256k1::new();
+        let xpub = Xpub::from_priv(&secp, &Xpriv::new_master(Network::Regtest, &[9; 32]).unwrap());
+        Engine::open(
+            &format!("wpkh({xpub}/0/*)"),
+            &format!("wpkh({xpub}/1/*)"),
+            Network::Regtest,
+            HashCheckpoint::from_genesis(Network::Regtest),
+            10,
+            Some(dir),
+            Arc::new(ScanLink::default()),
+        )
+        .unwrap()
+    }
+
+    fn temp_dir(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("nido-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    /// What a scan of `engine` found: a payment to its address `index` in the block at `height`.
+    async fn payment_at(engine: &Engine, index: u32, height: u32) -> bdk_wallet::Update {
+        use bdk_wallet::bitcoin::{absolute, transaction, Amount, OutPoint, TxIn, TxOut};
+        use bdk_wallet::chain::{ConfirmationBlockTime, TxUpdate};
+        let w = engine.wallet.lock().await;
+        let tx = Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![TxIn { previous_output: OutPoint::null(), ..Default::default() }],
+            output: vec![TxOut {
+                value: Amount::from_sat(50_000),
+                script_pubkey: w.peek_address(KeychainKind::External, index).script_pubkey(),
+            }],
+        };
+        // As a scan builds it: from the wallet's tip, with the block inserted.
+        let cp = w.latest_checkpoint().insert(block_id(height));
+        let mut tx_update = TxUpdate::default();
+        tx_update.anchors.insert((ConfirmationBlockTime { block_id: block_id(height), confirmation_time: 0 }, tx.compute_txid()));
+        tx_update.txs.push(Arc::new(tx));
+        bdk_wallet::Update {
+            tx_update,
+            last_active_indices: [(KeychainKind::External, index)].into_iter().collect(),
+            chain: Some(cp),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_wallet_reopened_from_its_checkpoint_goes_on_from_there_still_recovering() {
+        let dir = temp_dir("checkpoint");
+        let engine = saved_engine(&dir);
+        assert!(engine.take_resume().is_none(), "a new wallet has no checkpoint");
+        let pending = BlockHash::hash(b"pending");
+        let found = payment_at(&engine, 0, 50).await;
+        engine.save_checkpoint(found, 120, vec![pending]).await;
+        // Only on disk: the wallet in memory changes at the end of the pass, as before.
+        assert_eq!(engine.balance_sat().await, 0);
+        drop(engine);
+
+        let engine = saved_engine(&dir);
+        let resume = engine.take_resume().expect("the checkpoint is loaded");
+        assert_eq!(resume.next, 120);
+        assert_eq!(resume.blocks, vec![pending]);
+        assert_eq!(resume.from, HashCheckpoint::from_genesis(Network::Regtest), "where the pass started");
+        assert!(engine.is_recovering(), "its recovery range is checked until the tip");
+        assert_eq!(engine.scan_from(), resume.from, "without the checkpoint, the pass starts over");
+        assert_eq!(engine.balance_sat().await, 50_000, "the transactions of the blocks applied");
+        assert!(engine.take_resume().is_none(), "handed to the scanner once");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_wallet_saved_without_a_checkpoint_is_loaded_as_before() {
+        let dir = temp_dir("no-checkpoint");
+        let engine = saved_engine(&dir);
+        engine.apply_update(payment_at(&engine, 0, 50).await).await;
+        drop(engine);
+
+        let engine = saved_engine(&dir);
+        assert!(engine.take_resume().is_none());
+        assert!(!engine.is_recovering(), "a wallet synced before checks its lookahead");
+        assert_eq!(engine.scan_from(), engine.near_tip().await, "it goes on from its last checkpoint");
+        assert_eq!(engine.balance_sat().await, 50_000);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_checkpoint_goes_once_the_wallet_reaches_the_tip() {
+        let dir = temp_dir("checkpoint-done");
+        let engine = saved_engine(&dir);
+        engine.save_checkpoint(payment_at(&engine, 0, 50).await, 120, Vec::new()).await;
+        engine.apply_update(payment_at(&engine, 0, 50).await).await;
+        let path = dir.join(format!("{}.json", engine.id()));
+        assert!(read_checkpoint(&path).is_none(), "the pass reached the tip");
+        drop(engine);
+
+        let engine = saved_engine(&dir);
+        assert!(engine.take_resume().is_none());
+        assert!(!engine.is_recovering());
+        assert_eq!(engine.balance_sat().await, 50_000);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_crash_after_the_first_wallet_write_still_finds_the_wallet_in_its_pass() {
+        let dir = temp_dir("checkpoint-crash");
+        let engine = saved_engine(&dir);
+        // The first save: the wallet is written, and Nido dies before its progress.
+        let update = payment_at(&engine, 0, 50).await;
+        engine.write_checkpoint_wallet(update).await.unwrap();
+        drop(engine);
+
+        let engine = saved_engine(&dir);
+        let resume = engine.take_resume().expect("the pass was marked before the wallet was written");
+        assert_eq!(resume.next, resume.from.height, "nothing counts as checked");
+        assert!(resume.blocks.is_empty());
+        assert!(engine.is_recovering(), "never loaded as a synced wallet that checks its lookahead only");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_wallet_with_its_gap_pending_and_no_checkpoint_recovers_from_zero() {
+        let dir = temp_dir("gap-no-checkpoint");
+        let engine = saved_engine(&dir);
+        engine.apply_update(payment_at(&engine, 0, 50).await).await;
+        engine.begin_gap(100);
+        drop(engine);
+
+        let engine = saved_engine(&dir);
+        assert!(engine.take_resume().is_none());
+        assert!(engine.is_recovering(), "as before: the gap is recovered again from the start");
+        assert_eq!(engine.balance_sat().await, 0);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_gap_fill_saved_halfway_goes_on_from_its_checkpoint() {
+        let dir = temp_dir("gap-checkpoint");
+        let engine = saved_engine(&dir);
+        // Synced by the shared scan above its gap, then its gap fill found a payment at 50.
+        engine.apply_update(payment_at(&engine, 1, 150).await).await;
+        engine.begin_gap(100);
+        engine.save_checkpoint(payment_at(&engine, 0, 50).await, 60, Vec::new()).await;
+        // The shared scan applies a new block meanwhile: the gap's payment stays saved.
+        engine.apply_update(payment_at(&engine, 2, 160).await).await;
+        let path = dir.join(format!("{}.json", engine.id()));
+        assert!(read_checkpoint(&path).is_some(), "the gap is still being filled");
+        drop(engine);
+
+        let engine = saved_engine(&dir);
+        let resume = engine.take_resume().expect("the gap fill's checkpoint");
+        assert_eq!(resume.next, 60);
+        assert!(engine.is_recovering());
+        assert_eq!(engine.balance_sat().await, 150_000, "the shared scan's payments and the gap's so far");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_checkpoint_goes_once_the_gap_is_filled() {
+        let dir = temp_dir("gap-done");
+        let engine = saved_engine(&dir);
+        engine.begin_gap(100);
+        engine.save_checkpoint(payment_at(&engine, 0, 50).await, 60, Vec::new()).await;
+        engine.end_gap();
+        let path = dir.join(format!("{}.json", engine.id()));
+        assert!(read_checkpoint(&path).is_none());
+        assert!(!read_gap_pending(&path));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn the_wallet_and_its_meta_are_replaced_whole() {
+        let dir = temp_dir("atomic");
+        let p = dir.join("abcdef0123456789.json");
+        persist_changeset(&p, &ChangeSet::default()).unwrap();
+        let saved = SavedScan {
+            next: 120,
+            blocks: vec![BlockHash::hash(b"a"), BlockHash::hash(b"b")],
+            from: HashCheckpoint::new(7, BlockHash::hash(b"from")),
+            recovering: true,
+        };
+        write_meta(&p, 5, false, Some(&saved)).unwrap();
+        assert_eq!(read_checkpoint(&p), Some(saved));
+        assert_eq!(read_start_height(&p), Some(5));
+        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        assert_eq!(left.len(), 2, "no temp file left: {left:?}");
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
