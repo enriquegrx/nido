@@ -473,6 +473,8 @@ const EN = {
   "Al día": "Up to date",
   "hasta el bloque {n}": "up to block {n}",
   "sincronizada {ago}": "synced {ago}",
+  "sincronización inicial: {d} · por Tor": "first sync: {d} · over Tor",
+  "sincronización inicial: {d} · sin Tor": "first sync: {d} · without Tor",
   "Buscando transacciones · {pct} %": "Looking for transactions · {pct} %",
   "bloque {h} de {tip}": "block {h} of {tip}",
   "quedan ~{d}": "~{d} left",
@@ -985,6 +987,11 @@ function renderDetail() {
       blocks.append(el("div", "label", t("bloques · se revisan mientras avanzan los filtros · {n} en cola", { n: num(w.blocks_pending) })));
     }
     scan.append(blocks);
+  }
+  // How long its first sync took (only the time Nido ran), for testers to compare.
+  if (w.first_sync) {
+    scan.append(el("div", "label", t(w.first_sync.tor ? "sincronización inicial: {d} · por Tor" : "sincronización inicial: {d} · sin Tor",
+      { d: duration(w.first_sync.secs) })));
   }
   if (w.blocks_fetched) {
     const falsos = w.blocks_fetched - w.blocks_with_txs;

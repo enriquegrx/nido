@@ -628,6 +628,10 @@ pub async fn dispatch(
                 if let Some(idle) = e.idle_secs() {
                     v["idle_secs"] = json!(idle);
                 }
+                // How long its first sync took, for testers to share: the time Nido ran.
+                if let crate::engine::FirstSync::Done { secs, tor } = e.first_sync_now() {
+                    v["first_sync"] = json!({ "secs": secs, "tor": tor });
+                }
                 if let Some(ago) = e.synced_ago() {
                     v["synced_ago"] = json!(ago);
                 }

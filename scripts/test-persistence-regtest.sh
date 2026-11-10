@@ -74,6 +74,11 @@ for a,amt in zip(addrs,["0.5","0.25","0.125"]):
     cli("-rpcwallet=miner","sendtoaddress",a,amt); cli("generatetoaddress","1",maddr); cli("generatetoaddress","5",maddr)
 PY
 
+# How long the wallet's first sync took, as getscanstatus gives it: "<secs> <tor>", or empty.
+first_sync(){ SRV / '{"id":1,"method":"getscanstatus","params":[]}' | python3 -I -c "
+import sys,json
+f=json.load(sys.stdin)['result'][0].get('first_sync')
+print(f'{f[\"secs\"]} {f[\"tor\"]}' if f else '')" 2>/dev/null; }
 echo "### 2. RUN 1: recuperar de cero y persistir"
 launch "$TDIR/neutrino1.log"
 import_and_wait 40 "$EXPECT_TXS"
@@ -81,7 +86,9 @@ import_and_wait 40 "$EXPECT_TXS"
 python3 -I -c "exit(0 if abs(float('$BTC')-float('$EXPECT_BTC'))<1e-8 else 1)" || fail "run 1 balance=$BTC esperaba $EXPECT_BTC"
 ls "$DATADIR"/*.json >/dev/null 2>&1 || fail "no se creó el fichero de estado en $DATADIR"
 grep -q "estado cargado de disco" "$TDIR/neutrino1.log" && fail "run 1 NO debía cargar del disco (era fresco)"
-echo "  run 1: $N txs, balance=$BTC, estado persistido"
+FIRST1=$(first_sync)
+[ -n "$FIRST1" ] && [ "${FIRST1#* }" = "False" ] || fail "run 1 no guardó cuánto tardó la primera sincronización sin Tor ('$FIRST1')"
+echo "  run 1: $N txs, balance=$BTC, estado persistido, primera sincronización en ${FIRST1% *} s"
 kill "$SRV_PID" 2>/dev/null; SRV_PID=""; sleep 2
 
 echo "### 3. RUN 2: CARGAR del disco y añadir una 4ª tx (fuerza merge + re-persist del agregado)"
@@ -100,6 +107,7 @@ echo "### 4. RUN 3: debe cargar el AGREGADO (3 originales + la 4ª) del estado q
 launch "$TDIR/neutrino3.log"
 import_and_wait 20 4
 grep -q "estado cargado de disco" "$TDIR/neutrino3.log" || fail "run 3 NO cargó del disco"
+[ "$(first_sync)" = "$FIRST1" ] || fail "la primera sincronización cambió al cargar del disco ('$(first_sync)', era '$FIRST1')"
 [ "$N" -ge 4 ] || fail "run 3 cargó estado INCOMPLETO ($N txs, esperaba 4): el agregado no persistió bien (bug tipo delta)"
 python3 -I -c "exit(0 if abs(float('$BTC')-0.975)<1e-8 else 1)" || fail "run 3 balance=$BTC tras cargar, esperaba 0.975"
 

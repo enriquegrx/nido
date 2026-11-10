@@ -141,6 +141,8 @@ pub struct Engine {
     saved: std::sync::Mutex<Option<SavedScan>>,
     /// The checkpoint loaded when the wallet was opened, for the scanner to go on from.
     resume: std::sync::Mutex<Option<SavedScan>>,
+    /// How long its first sync took, or the time spent on it in earlier runs of Nido.
+    first_sync: std::sync::Mutex<FirstSync>,
     /// The stretch below the shared scan this wallet still has to fill, if it joined late.
     gap: std::sync::Mutex<Option<Gap>>,
     /// Blocks downloaded for this wallet since Nido started, and how many of them held a
@@ -154,6 +156,18 @@ pub struct Engine {
     /// Of those, the ones already in, by pass, until the pass has them all.
     done_shared: AtomicU64,
     done_gap: AtomicU64,
+}
+
+/// How long the wallet's first sync took, for testers to compare without timing it: the
+/// seconds Nido was running from the import until the wallet was whole the first time, and
+/// whether it ran in Tor mode.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum FirstSync {
+    /// Not synced a first time yet, after `secs` in Nido runs before this one.
+    Pending { secs: u64 },
+    Done { secs: u64, tor: bool },
+    /// Imported before Nido kept it.
+    Unknown,
 }
 
 /// Where a pass that stopped before the tip left a wallet, saved now and then while the
@@ -290,6 +304,8 @@ impl Engine {
             }
             saved => saved,
         };
+        // A fresh wallet starts timing its first sync; a loaded one goes on with what it saved.
+        let first_sync = if loaded { persist_path.as_deref().map_or(FirstSync::Unknown, read_first_sync) } else { FirstSync::Pending { secs: 0 } };
         // Only a checkpoint that checked something is gone on from.
         let resume_from = saved.clone().filter(|s| s.next > s.from.height || !s.blocks.is_empty());
         // Write the base state immediately so the file exists from the start.
@@ -300,7 +316,7 @@ impl Engine {
             if let Err(e) = persist_changeset(p, &full_cs) {
                 tracing::warn!("no se pudo persistir estado inicial en {p:?}: {e}");
             }
-            if let Err(e) = write_meta(p, start_height, false, saved.as_ref()) {
+            if let Err(e) = write_meta(p, start_height, false, saved.as_ref(), first_sync) {
                 tracing::warn!("no se pudo persistir la altura de inicio en {p:?}: {e}");
             }
         }
@@ -354,6 +370,7 @@ impl Engine {
             descriptors: (ext, chg),
             saved: std::sync::Mutex::new(saved.clone()),
             resume: std::sync::Mutex::new(resume_from),
+            first_sync: std::sync::Mutex::new(first_sync),
             gap: std::sync::Mutex::new(None),
             blocks_fetched: AtomicU64::new(0),
             blocks_with_txs: AtomicU64::new(0),
@@ -445,9 +462,29 @@ impl Engine {
         self.synced_at.store(now_unix(), Ordering::Relaxed);
         // The pass reached the tip and the wallet is saved: its checkpoint goes, after. A
         // wallet filling its gap keeps it until the gap is filled.
-        if saved && self.gap().is_none() && self.saved.lock().unwrap().take().is_some() {
+        let whole = saved && self.gap().is_none();
+        let had_checkpoint = whole && self.saved.lock().unwrap().take().is_some();
+        if (whole && self.finish_first_sync()) || had_checkpoint {
             self.save_meta();
         }
+    }
+
+    /// How long the first sync took, or has taken so far counting this run of Nido.
+    pub fn first_sync_now(&self) -> FirstSync {
+        match *self.first_sync.lock().unwrap() {
+            FirstSync::Pending { secs } => FirstSync::Pending { secs: secs + self.started.elapsed().as_secs() },
+            other => other,
+        }
+    }
+
+    /// The wallet is whole: if it was its first sync, record how long it took. True if so.
+    fn finish_first_sync(&self) -> bool {
+        let now = self.first_sync_now();
+        let FirstSync::Pending { secs } = now else { return false };
+        let tor = self.link.tor().is_some();
+        *self.first_sync.lock().unwrap() = FirstSync::Done { secs, tor };
+        tracing::info!(target: crate::logs::SAFE, "primera sincronización de una wallet en {secs} s{}", if tor { " por Tor" } else { "" });
+        true
     }
 
     /// The checkpoint the wallet was opened with, once: the scan goes on from it.
@@ -487,7 +524,7 @@ impl Engine {
         if !marked {
             let from = self.scan_from();
             let start = SavedScan { next: from.height, blocks: Vec::new(), from, recovering: self.is_recovering() };
-            write_meta(&p.path, self.start_height, self.gap().is_some(), Some(&start))?;
+            write_meta(&p.path, self.start_height, self.gap().is_some(), Some(&start), self.first_sync_now())?;
             *self.saved.lock().unwrap() = Some(start);
         }
         // Kept as what is saved from now on, though the wallet in memory does not have it yet:
@@ -597,6 +634,7 @@ impl Engine {
     pub fn end_gap(&self) {
         *self.gap.lock().unwrap() = None;
         *self.saved.lock().unwrap() = None;
+        self.finish_first_sync();
         self.save_meta();
         tracing::info!("relleno terminado");
     }
@@ -610,7 +648,7 @@ impl Engine {
         }
         let Some(p) = &self.persist else { return false };
         let saved = self.saved.lock().unwrap().clone();
-        match write_meta(&p.path, self.start_height, self.gap().is_some(), saved.as_ref()) {
+        match write_meta(&p.path, self.start_height, self.gap().is_some(), saved.as_ref(), self.first_sync_now()) {
             Ok(()) => true,
             Err(e) => {
                 tracing::warn!("no se pudo persistir la altura de inicio en {:?}: {e}", p.path);
@@ -1090,14 +1128,35 @@ fn read_checkpoint(path: &Path) -> Option<SavedScan> {
     })
 }
 
+/// How long the wallet's first sync took, or the time spent on it so far, as its meta says.
+fn read_first_sync(path: &Path) -> FirstSync {
+    let Some(meta) = read_meta(path) else { return FirstSync::Unknown };
+    let secs = |v: &serde_json::Value| v.get("secs")?.as_u64();
+    if let Some(done) = meta.get("first_sync") {
+        if let (Some(secs), Some(tor)) = (secs(done), done.get("tor").and_then(|t| t.as_bool())) {
+            return FirstSync::Done { secs, tor };
+        }
+    }
+    match meta.get("sync_secs").and_then(|s| s.as_u64()) {
+        Some(secs) => FirstSync::Pending { secs },
+        None => FirstSync::Unknown,
+    }
+}
+
 /// Whether the meta holds a checkpoint, readable or not.
 fn has_checkpoint(path: &Path) -> bool {
     read_meta(path).is_some_and(|m| m.get("checkpoint").is_some())
 }
 
-/// Write the meta whole: its start height, whether its gap is pending, and its checkpoint.
-fn write_meta(path: &Path, start_height: u32, gap_pending: bool, checkpoint: Option<&SavedScan>) -> Result<()> {
+/// Write the meta whole: its start height, whether its gap is pending, its checkpoint, and
+/// how long its first sync took or has taken so far.
+fn write_meta(path: &Path, start_height: u32, gap_pending: bool, checkpoint: Option<&SavedScan>, first_sync: FirstSync) -> Result<()> {
     let mut meta = serde_json::json!({ "start_height": start_height, "gap_pending": gap_pending });
+    match first_sync {
+        FirstSync::Pending { secs } => meta["sync_secs"] = serde_json::json!(secs),
+        FirstSync::Done { secs, tor } => meta["first_sync"] = serde_json::json!({ "secs": secs, "tor": tor }),
+        FirstSync::Unknown => {}
+    }
     if let Some(c) = checkpoint {
         meta["checkpoint"] = serde_json::json!({
             "next": c.next,
@@ -1312,10 +1371,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("abcdef0123456789.json");
         assert_eq!(read_start_height(&p), None, "no meta file yet");
-        write_meta(&p, 240_000, false, None).unwrap();
+        write_meta(&p, 240_000, false, None, FirstSync::Unknown).unwrap();
         assert_eq!(read_start_height(&p), Some(240_000));
         assert!(!read_gap_pending(&p));
-        write_meta(&p, 240_000, true, None).unwrap();
+        write_meta(&p, 240_000, true, None, FirstSync::Unknown).unwrap();
         assert_eq!(read_start_height(&p), Some(240_000));
         assert!(read_gap_pending(&p), "a wallet saved mid-fill is recovered again");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1328,7 +1387,7 @@ mod tests {
         let vault = crate::vault::Vault::open(dir.clone(), vec![dir.clone()]);
         vault.set_password(Some("secreta"), None).unwrap();
         let p = dir.join("abcdef0123456789.json");
-        write_meta(&p, 240_000, false, None).unwrap();
+        write_meta(&p, 240_000, false, None, FirstSync::Unknown).unwrap();
         persist_changeset(&p, &ChangeSet::default()).unwrap();
         for file in [p.clone(), meta_path(&p)] {
             let raw = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).to_string();
@@ -1362,6 +1421,51 @@ mod tests {
         assert_eq!(heights, expected);
         assert_eq!(chain.get(40).unwrap().hash(), block_id(40).hash, "kept blocks keep their hash");
         assert_eq!(thin.tx_update.anchors.len(), 1, "transactions are untouched");
+    }
+
+    #[tokio::test]
+    async fn a_new_wallet_keeps_how_long_its_first_sync_took() {
+        let dir = temp_dir("first-sync");
+        let engine = saved_engine(&dir);
+        assert!(matches!(engine.first_sync_now(), FirstSync::Pending { .. }));
+        let found = payment_at(&engine, 0, 5).await;
+        engine.apply_update(found).await;
+        let FirstSync::Done { secs, tor } = engine.first_sync_now() else { panic!("not recorded") };
+        assert!(!tor, "Nido without Tor");
+        // Kept as it was, not timed again by later syncs or after a restart.
+        engine.apply_update(bdk_wallet::Update::default()).await;
+        assert_eq!(engine.first_sync_now(), FirstSync::Done { secs, tor });
+        drop(engine);
+        assert_eq!(saved_engine(&dir).first_sync_now(), FirstSync::Done { secs, tor });
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn a_first_sync_counts_the_time_of_earlier_runs_of_nido() {
+        let dir = temp_dir("first-sync-runs");
+        let engine = saved_engine(&dir);
+        let path = engine.persist.as_ref().unwrap().path.clone();
+        drop(engine);
+        // Stopped after 100 s of a first sync that had not finished.
+        write_meta(&path, 0, false, None, FirstSync::Pending { secs: 100 }).unwrap();
+        let FirstSync::Pending { secs } = saved_engine(&dir).first_sync_now() else { panic!("not pending") };
+        assert!((100..110).contains(&secs), "{secs}");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_wallet_imported_before_nido_kept_it_shows_no_first_sync() {
+        let dir = temp_dir("first-sync-old");
+        let engine = saved_engine(&dir);
+        let path = engine.persist.as_ref().unwrap().path.clone();
+        drop(engine);
+        // The meta as an earlier Nido wrote it.
+        write_meta(&path, 0, false, None, FirstSync::Unknown).unwrap();
+        let engine = saved_engine(&dir);
+        engine.apply_update(bdk_wallet::Update::default()).await;
+        assert_eq!(engine.first_sync_now(), FirstSync::Unknown, "a later sync is not its first");
+        assert!(read_meta(&path).unwrap().get("first_sync").is_none());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A wallet saved in its own temp dir, recovering from genesis.
@@ -1600,7 +1704,7 @@ mod tests {
             from: HashCheckpoint::new(7, BlockHash::hash(b"from")),
             recovering: true,
         };
-        write_meta(&p, 5, false, Some(&saved)).unwrap();
+        write_meta(&p, 5, false, Some(&saved), FirstSync::Unknown).unwrap();
         assert_eq!(read_checkpoint(&p), Some(saved));
         assert_eq!(read_start_height(&p), Some(5));
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
