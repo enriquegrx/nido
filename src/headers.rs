@@ -215,7 +215,8 @@ impl HeaderChain {
             return Vec::new();
         }
         let store = self.read();
-        store.snapshot(height.min(snapshot_root(store.tip(), self.network)))
+        let root = if crate::test_hooks::exact_snapshot() { height } else { snapshot_root(store.tip(), self.network) };
+        store.snapshot(height.min(root))
     }
 
     /// Hash of the block at `height` in the header chain, if synced that far.

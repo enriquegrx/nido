@@ -55,6 +55,9 @@ const BLOCK_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 const STALL_AFTER: Duration = Duration::from_secs(5 * 60);
 /// How often the shared node is checked for a stall.
 const STALL_CHECK: Duration = Duration::from_secs(30);
+/// Filters checked again below where a stopped pass was, in case those blocks were
+/// reorganized before the next node started.
+const RESUME_MARGIN: u32 = 6;
 
 type BlockReceiver = oneshot::Receiver<Result<IndexedBlock, FetchBlockError>>;
 
@@ -272,6 +275,10 @@ struct Node {
     slots: Vec<u64>,
     /// Filters below this height were checked by the node before this one.
     checked_below: u32,
+    /// The blocks carried from that node lie below this one's headers, where it cannot ask
+    /// for them: a node of their own, started below them, serves them until all are applied.
+    fetcher: Option<BlockSource>,
+    carried: HashSet<BlockHash>,
 }
 
 /// A pass stopped before the tip, for the next node to go on with: the filters below `next`
@@ -281,6 +288,14 @@ struct Carry {
     next: u32,
     slots: Vec<u64>,
     blocks: Vec<(BlockHash, Vec<u64>)>,
+}
+
+/// How the next node goes on with a carried pass: it starts at `start`, checks filters from
+/// `checked_below` on, and applies `blocks` (height, hash, wallets) first.
+struct Resumed {
+    start: HashCheckpoint,
+    checked_below: u32,
+    blocks: Vec<(u32, BlockHash, Vec<u64>)>,
 }
 
 struct Task {
@@ -429,7 +444,7 @@ impl Task {
             None => None,
         };
         let (start, checked_below, carried) = match resumed {
-            Some((start, carry)) => (start, carry.next, carry.blocks),
+            Some(r) => (r.start, r.checked_below, r.blocks),
             None => (lowest, 0, Vec::new()),
         };
         // A recovery starts from Nido's headers, and so does a pass that goes on. A wallet
@@ -446,18 +461,25 @@ impl Task {
         self.link.set_requester(Some(started.requester.clone()));
         self.events = Some(started.events);
         self.info = Some(started.info);
+        let carried: Vec<_> = carried
+            .into_iter()
+            .map(|(height, hash, ids)| (height, hash, ids.into_iter().filter(|id| self.slots.iter().any(|s| s.id == *id)).collect::<Vec<u64>>()))
+            .filter(|(_, _, ids)| !ids.is_empty())
+            .collect();
+        let fetcher = match carried.first() {
+            Some((lowest, _, _)) => self.start_fetcher(*lowest).await,
+            None => None,
+        };
         let mut blocks = started.source.prefetch();
         let mut matched = VecDeque::new();
+        let mut kept = HashSet::new();
         // The blocks the stopped node matched and did not apply, asked for again.
-        for (hash, ids) in carried {
-            let ids: Vec<u64> = ids.into_iter().filter(|id| self.slots.iter().any(|s| s.id == *id)).collect();
-            if ids.is_empty() {
-                continue;
-            }
+        for (_, hash, ids) in carried {
             for slot in self.slots.iter().filter(|s| ids.contains(&s.id)) {
                 slot.engine.block_matched(Pass::Shared);
             }
-            blocks.push(hash, |hash| started.source.request(hash));
+            kept.insert(hash);
+            blocks.push(hash, |hash| source_for(&started.source, &fetcher, &kept, hash).request(hash));
             matched.push_back(ids);
         }
         if checked_below > 0 {
@@ -479,6 +501,8 @@ impl Task {
             at_tip: None,
             slots: self.slots.iter().map(|s| s.id).collect(),
             checked_below,
+            fetcher,
+            carried: kept,
         });
         self.rebuild_union();
         let spks = self.slots.iter().flat_map(|s| s.engine.gossip_spks().iter().cloned()).collect();
@@ -490,19 +514,42 @@ impl Task {
         );
     }
 
-    /// Where a node goes on after one stopped: the checkpoint below the first filter not
-    /// checked yet, if every wallet's start allows it and the headers know that block.
-    async fn resume(&self, carry: Carry) -> Option<(HashCheckpoint, Carry)> {
+    /// Where a node goes on after one stopped: a few blocks below the first filter not
+    /// checked yet, so a reorg meanwhile is checked again, if every wallet's start allows it
+    /// and Nido's headers hold that block. Of the carried blocks, those still on the chain
+    /// below that point are kept; the others are found again, or were reorganized away.
+    async fn resume(&self, carry: Carry) -> Option<Resumed> {
+        let headers = self.config.headers.as_ref()?;
+        let next = carry.next.saturating_sub(RESUME_MARGIN).max(1);
         let slots = self.slots.iter().map(|s| (s.id, s.start.height));
-        let Some(height) = resume_height(slots, carry.next, &carry.slots) else {
-            tracing::info!("una wallet necesita filtros por debajo de {}; el escaneo vuelve a empezar", carry.next);
+        let Some(height) = resume_height(slots, next, &carry.slots) else {
+            tracing::info!("una wallet necesita filtros por debajo de {next}; el escaneo vuelve a empezar");
             return None;
         };
-        let hash = match self.slots.iter().find(|s| s.start.height == height) {
-            Some(slot) => slot.start.hash,
-            None => self.config.headers.as_ref()?.block_hash(height).await?,
-        };
-        Some((HashCheckpoint::new(height, hash), carry))
+        let hash = headers.block_hash(height).await?;
+        let mut blocks = Vec::new();
+        for (hash, ids) in carry.blocks {
+            if let Some((h, _, _)) = headers.header(hash).await {
+                if h < next {
+                    blocks.push((h, hash, ids));
+                }
+            }
+        }
+        blocks.sort_by_key(|(h, _, _)| *h);
+        Some(Resumed { start: HashCheckpoint::new(height, hash), checked_below: next, blocks })
+    }
+
+    /// A headers-only node started from Nido's headers just below `height`, to ask for blocks
+    /// from there up. None if the headers do not hold that block.
+    async fn start_fetcher(&self, height: u32) -> Option<BlockSource> {
+        let below = height.saturating_sub(1);
+        let hash = self.config.headers.as_ref()?.block_hash(below).await?;
+        let started = self.config.start(HashCheckpoint::new(below, hash), true, true).await;
+        self.config.drain_info(started.info);
+        let mut events = started.events;
+        tokio::spawn(async move { while events.recv().await.is_some() {} });
+        tracing::info!("los bloques pendientes se piden a un nodo aparte, desde la altura {height}");
+        Some(started.source)
     }
 
     /// Stop the node and start another, from where its scan was or the wallets' starts.
@@ -515,6 +562,9 @@ impl Task {
     fn stop_node(&mut self) {
         if let Some(node) = self.node.take() {
             let _ = node.requester.shutdown();
+            if let Some(fetcher) = &node.fetcher {
+                let _ = fetcher.requester.shutdown();
+            }
             // Stopped on its way to the tip: the next node goes on from here. One at the tip
             // has nothing pending, and the wallets' starts are near it.
             self.carry = node.at_tip.is_none().then(|| Carry {
@@ -553,7 +603,7 @@ impl Task {
             Event::IndexedFilter(filter) => {
                 let height = filter.height();
                 self.filter(filter);
-                if test_hook("NIDO_TEST_RESTART_AT", Some(height)) {
+                if crate::test_hooks::restart_at(height) {
                     tracing::warn!(target: crate::logs::SAFE, "prueba: reinicio el nodo compartido en la altura {height}");
                     self.restart().await;
                 }
@@ -593,8 +643,8 @@ impl Task {
         for slot in self.slots.iter().filter(|s| ids.contains(&s.id)) {
             slot.engine.block_matched(Pass::Shared);
         }
-        let source = &node.source;
-        node.blocks.push(filter.block_hash(), |hash| source.request(hash));
+        let (source, fetcher, carried) = (&node.source, &node.fetcher, &node.carried);
+        node.blocks.push(filter.block_hash(), |hash| source_for(source, fetcher, carried, hash).request(hash));
         node.matched.push_back(ids);
     }
 
@@ -603,13 +653,14 @@ impl Task {
     async fn synced(&mut self, update: SyncUpdate) {
         let Some(node) = &mut self.node else { return };
         loop {
-            let source = &node.source;
-            let Some((hash, pending)) = node.blocks.pop(|hash| source.request(hash))
+            let (source, fetcher, carried) = (&node.source, &node.fetcher, &node.carried);
+            let Some((hash, pending)) = node.blocks.pop(|hash| source_for(source, fetcher, carried, hash).request(hash))
             else {
                 break;
             };
+            let source = source_for(source, fetcher, carried, hash);
             let ids = node.matched.pop_front().unwrap_or_default();
-            let fetched = if test_hook("NIDO_TEST_FAIL_BLOCK", None) {
+            let fetched = if crate::test_hooks::fail_block(self.scanned) {
                 tracing::warn!(target: crate::logs::SAFE, "prueba: el bloque falla");
                 Fetched::Failed
             } else {
@@ -618,6 +669,12 @@ impl Task {
             if matches!(fetched, Fetched::Block(_) | Fetched::Reorganized) {
                 for slot in self.slots.iter().filter(|s| ids.contains(&s.id)) {
                     slot.engine.block_done(Pass::Shared);
+                }
+                // The last carried block: the node that served them is not needed any more.
+                if node.carried.remove(&hash) && node.carried.is_empty() {
+                    if let Some(fetcher) = node.fetcher.take() {
+                        let _ = fetcher.requester.shutdown();
+                    }
                 }
             }
             let block = match fetched {
@@ -1068,28 +1125,12 @@ fn stalled(at_tip: bool, idle_secs: Option<u64>) -> bool {
     !at_tip && idle_secs.is_some_and(|idle| idle >= STALL_AFTER.as_secs())
 }
 
-/// Faults the scenarios cause, once each, in debug builds only: `NIDO_TEST_RESTART_AT=<h>`
-/// restarts the shared node when its filters reach height h, as a stall does;
-/// `NIDO_TEST_FAIL_BLOCK=1` makes the first matched block fail, as one that never comes does.
-fn test_hook(var: &'static str, height: Option<u32>) -> bool {
-    #[cfg(debug_assertions)]
-    {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        use std::sync::OnceLock;
-        static RESTART: (OnceLock<Option<u32>>, AtomicBool) = (OnceLock::new(), AtomicBool::new(false));
-        static FAIL: (OnceLock<Option<u32>>, AtomicBool) = (OnceLock::new(), AtomicBool::new(false));
-        let (value, fired) = if var == "NIDO_TEST_RESTART_AT" { &RESTART } else { &FAIL };
-        let set = *value.get_or_init(|| std::env::var(var).ok().and_then(|v| v.parse().ok()));
-        let due = match height {
-            Some(h) => set == Some(h),
-            None => set.is_some(),
-        };
-        due && !fired.swap(true, Ordering::SeqCst)
-    }
-    #[cfg(not(debug_assertions))]
-    {
-        let _ = (var, height);
-        false
+/// Where to ask for `hash`: a block carried from a stopped node, to the node started below
+/// them; any other, to the shared node.
+fn source_for<'a>(source: &'a BlockSource, fetcher: &'a Option<BlockSource>, carried: &HashSet<BlockHash>, hash: BlockHash) -> &'a BlockSource {
+    match fetcher {
+        Some(fetcher) if carried.contains(&hash) => fetcher,
+        _ => source,
     }
 }
 

@@ -3,8 +3,11 @@
 # Scenario "resume": the shared node is restarted halfway through a scan, as a stall restarts
 # it, and later a matched block fails, as one that never comes does. Each time, the next node
 # goes on from where the scan was, not from the wallet's start, and the blocks that matched
-# before the restart are still applied: no payment is lost.
-# Needs a debug build: the faults come from NIDO_TEST_RESTART_AT and NIDO_TEST_FAIL_BLOCK.
+# before the restart are still applied: no payment is lost. Last, a block fails once the wallet
+# is synced and is reorganized away before the next node starts: the payment, mined again in
+# the block that replaces it, is still found.
+# Needs a debug build: the faults come from NIDO_TEST_*. NIDO_TEST_EXACT_SNAPSHOT makes a node
+# hold headers from its start up only, as on mainnet (on regtest it would hold them all).
 # Exit 0 = pass, non-zero = fail.
 set -uo pipefail
 
@@ -77,22 +80,38 @@ TIP=$(BCLI getblockcount)
 
 echo "### 2. el nodo compartido se reinicia en la altura $RESTART_AT"
 LOG1="$TDIR/neutrino-restart.log"
-run_nido "$LOG1" NIDO_TEST_RESTART_AT=$RESTART_AT || fail "A no encontró sus dos pagos tras el reinicio (estado '$(state)')"
+run_nido "$LOG1" NIDO_TEST_EXACT_SNAPSHOT=1 NIDO_TEST_RESTART_AT=$RESTART_AT || fail "A no encontró sus dos pagos tras el reinicio (estado '$(state)')"
 stop_nido
 grep -q "prueba: reinicio el nodo compartido en la altura $RESTART_AT" "$LOG1" || fail "el reinicio de prueba no ocurrió"
 read -r FIRST SECOND _ <<< "$(node_starts "$LOG1")"
 [ -n "${SECOND:-}" ] || fail "no arrancó un segundo nodo"
-[ "$SECOND" -eq "$RESTART_AT" ] || fail "el segundo nodo arrancó desde $SECOND; esperaba $RESTART_AT (donde iba el escaneo)"
+[ "$SECOND" -ge $((RESTART_AT - 6)) ] && [ "$SECOND" -le "$RESTART_AT" ] || fail "el segundo nodo arrancó desde $SECOND; esperaba $RESTART_AT menos el margen de 6 (donde iba el escaneo)"
 
 echo "### 3. un bloque de A falla al aplicarlo"
 LOG2="$TDIR/neutrino-fail.log"
-run_nido "$LOG2" NIDO_TEST_FAIL_BLOCK=1 || fail "A no encontró sus dos pagos tras el bloque fallido (estado '$(state)')"
+run_nido "$LOG2" NIDO_TEST_EXACT_SNAPSHOT=1 NIDO_TEST_FAIL_BLOCK=first || fail "A no encontró sus dos pagos tras el bloque fallido (estado '$(state)')"
 stop_nido
 grep -q "prueba: el bloque falla" "$LOG2" || fail "el fallo de prueba no ocurrió"
 read -r _ AFTER_FAIL _ <<< "$(node_starts "$LOG2")"
 [ -n "${AFTER_FAIL:-}" ] || fail "no arrancó un segundo nodo tras el fallo"
-[ "$AFTER_FAIL" -eq "$TIP" ] || fail "tras el fallo el nodo arrancó desde $AFTER_FAIL; esperaba la punta $TIP (los filtros ya estaban mirados)"
+[ "$AFTER_FAIL" -ge $((TIP - 6)) ] && [ "$AFTER_FAIL" -le "$TIP" ] || fail "tras el fallo el nodo arrancó desde $AFTER_FAIL; esperaba la punta $TIP menos el margen de 6 (los filtros ya estaban mirados)"
+
+echo "### 4. ya sincronizada, el bloque de un pago nuevo falla y se reorganiza antes del nodo siguiente"
+LOG3="$TDIR/neutrino-reorg.log"
+run_nido "$LOG3" NIDO_TEST_EXACT_SNAPSHOT=1 NIDO_TEST_FAIL_BLOCK=after-sync || fail "A no sincronizó antes del pago nuevo (estado '$(state)')"
+PAY3=$(BCLI -rpcwallet=miner sendtoaddress "$(addr "$A_EXT" 2)" 0.2); BCLI generatetoaddress 1 "$MADDR" >/dev/null
+[ -n "$PAY3" ] || fail "no se pudo pagar a A otra vez"
+for i in $(seq 1 60); do grep -q "prueba: el bloque falla" "$LOG3" && break; sleep 0.5; done
+grep -q "prueba: el bloque falla" "$LOG3" || fail "el fallo de prueba tras sincronizar no ocurrió"
+# The block goes; its payment returns to the mempool and is mined in the one that replaces it.
+# Another address: the same one would mine the invalidated block again.
+BCLI invalidateblock "$(BCLI getbestblockhash)"
+BCLI generatetoaddress 2 "$(BCLI -rpcwallet=miner getnewaddress)" >/dev/null
+[ "$(BCLI -rpcwallet=miner gettransaction "$PAY3" | python3 -I -c "import sys,json;print(json.load(sys.stdin).get('confirmations',0))")" -ge 1 ] || fail "el pago no se volvió a minar"
+for i in $(seq 1 90); do [[ "$(received)" == *"$PAY3"* ]] && break; sleep 1; done
+[[ "$(received)" == *"$PAY3"* ]] || fail "A perdió el pago cuyo bloque se reorganizó entre un nodo y el siguiente"
+stop_nido
 
 echo
-echo "PASS reanudación: tras el reinicio el nodo siguió desde $SECOND (empezó en $FIRST); tras el bloque fallido, desde la punta $TIP; A vio sus dos pagos las dos veces"
+echo "PASS reanudación: tras el reinicio el nodo siguió desde $SECOND (empezó en $FIRST); tras el bloque fallido, desde $AFTER_FAIL (punta $TIP); A vio sus pagos, también el de un bloque reorganizado entre dos nodos"
 exit 0

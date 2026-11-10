@@ -22,6 +22,7 @@ mod prefetch;
 mod rpc;
 mod scanner;
 mod state;
+mod test_hooks;
 mod tor;
 mod tor_p2p;
 mod ui;
