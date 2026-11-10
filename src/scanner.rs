@@ -519,7 +519,14 @@ impl Task {
     /// and Nido's headers hold that block. Of the carried blocks, those still on the chain
     /// below that point are kept; the others are found again, or were reorganized away.
     async fn resume(&self, carry: Carry) -> Option<Resumed> {
-        let headers = self.config.headers.as_ref()?;
+        // Blocks below the resumed node are asked for elsewhere only by a node started from
+        // Nido's headers, which hold none until synced; and a wallet's replay asks the shared
+        // node for blocks since it joined, which may lie below. Either way, start over.
+        let headers = self.config.headers.as_ref().filter(|h| h.is_synced())?;
+        if self.slots.iter().any(|s| s.replay.is_some()) {
+            tracing::info!("una wallet tiene bloques por volver a aplicar; el escaneo vuelve a empezar");
+            return None;
+        }
         let next = carry.next.saturating_sub(RESUME_MARGIN).max(1);
         let slots = self.slots.iter().map(|s| (s.id, s.start.height));
         let Some(height) = resume_height(slots, next, &carry.slots) else {

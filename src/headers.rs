@@ -219,6 +219,12 @@ impl HeaderChain {
         store.snapshot(height.min(root))
     }
 
+    /// Whether the chain reached the tip: only then does a node started from it hold its
+    /// headers (`snapshot_from`).
+    pub fn is_synced(&self) -> bool {
+        *self.state.borrow() == SyncState::Synced
+    }
+
     /// Hash of the block at `height` in the header chain, if synced that far.
     pub async fn block_hash(&self, height: u32) -> Option<BlockHash> {
         Some(self.read().header_at(height)?.block_hash())
