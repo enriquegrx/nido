@@ -431,6 +431,13 @@ impl Engine {
         *self.gap.lock().unwrap()
     }
 
+    /// The filling of the gap starts over from its first height: its progress goes back too.
+    pub fn gap_restart(&self) {
+        if let Some(gap) = self.gap.lock().unwrap().as_mut() {
+            gap.at = gap.from;
+        }
+    }
+
     /// The filling of the gap started, reached the filter at `at`, or applied a block.
     pub fn gap_progress(&self, at: u32) {
         if let Some(gap) = self.gap.lock().unwrap().as_mut() {
@@ -1060,6 +1067,19 @@ mod tests {
         assert!(matches!(engine.scan_state().await, ScanState::Queued(_)));
         engine.gap_progress(1);
         assert!(matches!(engine.scan_state().await, ScanState::Filling(_)));
+    }
+
+    #[test]
+    fn a_gap_fill_that_starts_over_shows_its_progress_from_the_start_again() {
+        let engine = test_engine();
+        engine.begin_gap(100);
+        engine.gap_progress(80);
+        // A later try going on from where it was keeps its progress.
+        engine.gap_progress(60);
+        assert_eq!(engine.gap().unwrap().at, 80);
+        engine.gap_restart();
+        let gap = engine.gap().unwrap();
+        assert_eq!(gap.at, gap.from, "not «filters checked» while they are checked again");
     }
 
     #[test]

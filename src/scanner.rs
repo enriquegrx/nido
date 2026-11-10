@@ -65,8 +65,8 @@ enum Command {
     Join(Arc<Engine>, Option<HeaderChain>),
     Leave(Arc<Engine>),
     Gossip(Transaction),
-    /// The gap of this wallet was filled (or could not be, with `None`).
-    GapDone(Arc<Engine>, Option<bdk_wallet::Update>),
+    /// The gap of this wallet was filled, or what its fill did before it stopped.
+    GapDone(Arc<Engine>, Result<bdk_wallet::Update, GapCarry>),
     /// Start the next gap in the queue if none is being filled.
     NextGap,
     /// Try again to apply the shared scan's blocks to this wallet after its gap.
@@ -99,6 +99,7 @@ impl Scanner {
             filling: None,
             scanned: false,
             carry: None,
+            gap_carry: None,
         };
         Scanner { tx, link, task: std::sync::Mutex::new(Some(task)) }
     }
@@ -323,6 +324,27 @@ struct Task {
     scanned: bool,
     /// Where the next node goes on, after one stopped on its way to the tip.
     carry: Option<Carry>,
+    /// What the last gap fill did before it stopped, for its next try to go on from.
+    gap_carry: Option<GapCarry>,
+}
+
+/// What a gap fill that stopped before its end leaves for the next try: the wallet's
+/// transactions in the blocks it applied, the first filter it did not check, and the
+/// matched blocks it did not apply, in order.
+pub struct GapCarry {
+    engine: Arc<Engine>,
+    scan: WalletScan,
+    next: u32,
+    blocks: Vec<BlockHash>,
+}
+
+/// How a gap fill goes on from the try before: from `start`, matching filters from
+/// `checked_below` on, with the pending blocks asked for again.
+struct GapResume {
+    start: HashCheckpoint,
+    checked_below: u32,
+    scan: WalletScan,
+    blocks: Vec<BlockHash>,
 }
 
 impl Task {
@@ -375,7 +397,7 @@ impl Task {
                     slot.engine.track_unconfirmed(tx.clone()).await;
                 }
             }
-            Command::GapDone(engine, update) => self.gap_done(engine, update).await,
+            Command::GapDone(engine, filled) => self.gap_done(engine, filled).await,
             Command::NextGap => self.next_gap(),
             Command::Replay(engine) => self.replay(engine).await,
         }
@@ -834,20 +856,25 @@ impl Task {
         }
         let Some(engine) = self.gaps.pop_front() else { return };
         self.filling = Some(engine.clone());
-        tokio::spawn(fill_gap(self.config.clone(), engine, self.tx.clone()));
+        let carry = self.gap_carry.take().filter(|c| Arc::ptr_eq(&c.engine, &engine));
+        tokio::spawn(fill_gap(self.config.clone(), engine, carry, self.tx.clone()));
     }
 
-    async fn gap_done(&mut self, engine: Arc<Engine>, update: Option<bdk_wallet::Update>) {
+    async fn gap_done(&mut self, engine: Arc<Engine>, filled: Result<bdk_wallet::Update, GapCarry>) {
         self.filling = None;
         let Some(slot) = self.slots.iter_mut().find(|s| Arc::ptr_eq(&s.engine, &engine)) else {
             self.next_gap();
             return;
         };
-        let Some(update) = update else {
-            tracing::warn!(target: crate::logs::SAFE, "no se pudo rellenar; lo intento de nuevo en {} s", RETRY_AFTER.as_secs());
-            self.gaps.push_front(engine);
-            retry(&self.tx, Command::NextGap);
-            return;
+        let update = match filled {
+            Ok(update) => update,
+            Err(carry) => {
+                tracing::warn!(target: crate::logs::SAFE, "no se pudo rellenar; lo intento de nuevo en {} s", RETRY_AFTER.as_secs());
+                self.gap_carry = Some(carry);
+                self.gaps.push_front(engine);
+                retry(&self.tx, Command::NextGap);
+                return;
+            }
         };
         engine.apply_gap(update).await;
         slot.scan = engine.scan().await;
@@ -922,27 +949,49 @@ impl Task {
     }
 }
 
-/// Fill the gap of a wallet with a node of its own that scans from the wallet's start and
-/// stops at the end of the gap, then report what it found to the scanner.
-async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSender<Command>) {
+/// Fill the gap of a wallet with a node of its own that scans from the wallet's start, or
+/// from where the try before stopped, to the end of the gap, then report what it found to
+/// the scanner.
+async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, carry: Option<GapCarry>, tx: mpsc::UnboundedSender<Command>) {
     let Some(gap) = engine.gap() else { return };
+    let resumed = match carry {
+        Some(carry) => resume_gap(&config, &engine, gap, carry).await,
+        None => None,
+    };
+    if resumed.is_none() {
+        engine.gap_restart();
+    }
     let stored = config.store.as_ref().is_some_and(|store| {
         store.lock().unwrap().as_ref().is_some_and(|s| s.covers(first_filter(gap.from), gap.until))
     });
     if stored {
-        let update = fill_gap_from_store(&config, &engine, gap).await;
-        let _ = tx.send(Command::GapDone(engine, update));
+        let filled = fill_gap_from_store(&config, &engine, gap, resumed).await;
+        let _ = tx.send(Command::GapDone(engine, filled));
         return;
     }
-    let started = config.start(engine.scan_from(), engine.is_recovering(), false).await;
+    let (start, from_headers) = match &resumed {
+        Some(r) => (r.start, true),
+        None => (engine.scan_from(), engine.is_recovering()),
+    };
+    let started = config.start(start, from_headers, false).await;
     let requester = started.requester;
     let source = started.source;
     let mut events = started.events;
     config.drain_info(started.info);
     engine.gap_progress(gap.from);
     tracing::info!("rellenando las alturas {} a {}", gap.from, gap.until);
-    let mut scan = engine.scan().await;
     let mut blocks = source.prefetch();
+    let (mut scan, checked_below) = match resumed {
+        Some(r) => {
+            for hash in r.blocks {
+                engine.block_matched(Pass::Gap);
+                blocks.push(hash, |hash| source.request(hash));
+            }
+            (r.scan, r.checked_below)
+        }
+        None => (engine.scan().await, 0),
+    };
+    let mut next = checked_below.max(first_filter(gap.from));
     let mut first = true;
     let mut stall_at = Instant::now() + STALL_AFTER;
     let reached_end = loop {
@@ -966,11 +1015,15 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSe
                     break true;
                 }
                 engine.gap_progress(height);
-                if scan.matches(&filter) {
+                // Checked by the try before: what it matched comes with the carried blocks.
+                if height >= checked_below && scan.matches(&filter) {
                     engine.block_matched(Pass::Gap);
                     blocks.push(filter.block_hash(), |hash| source.request(hash));
                 }
-                apply_ready_gap(&mut blocks, &source, &mut scan, &engine);
+                next = next.max(height + 1);
+                if !apply_ready_gap(&mut blocks, &source, &mut scan, &engine) {
+                    break false;
+                }
             }
             // The gap ends at the tip.
             Some(Event::FiltersSynced(_)) => break true,
@@ -981,39 +1034,95 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, tx: mpsc::UnboundedSe
     // The node goes on downloading filters past the gap until it stops: drop them as they
     // come, or they pile up in its unbounded channel while the gap's blocks download.
     tokio::spawn(async move { while events.recv().await.is_some() {} });
-    let mut update = None;
+    let mut complete = reached_end;
     if reached_end {
-        let mut complete = true;
+        next = gap.until;
         while let Some((hash, pending)) = blocks.pop(|hash| source.request(hash)) {
-            match fetch(&source, hash, pending).await {
+            let fetched = if crate::test_hooks::fail_gap_block() {
+                tracing::warn!(target: crate::logs::SAFE, "prueba: el bloque del relleno falla");
+                Fetched::Failed
+            } else {
+                fetch(&source, hash, pending).await
+            };
+            match fetched {
                 Fetched::Block(block) => {
                     engine.count_block(scan.apply_block(&block));
                     engine.block_done(Pass::Gap);
                     engine.gap_progress(gap.from);
                 }
                 Fetched::Reorganized => engine.block_done(Pass::Gap),
-                // A block of the gap that cannot be had: fill the gap again rather than
-                // without it.
+                // A block of the gap that cannot be had: try the gap again, from here,
+                // rather than go on without it.
                 Fetched::Failed | Fetched::Stopped => {
+                    blocks.push_front(hash);
                     complete = false;
                     break;
                 }
             }
         }
-        if complete {
-            update = Some(scan.finish());
-        }
     }
     let _ = requester.shutdown();
     crate::mem::release_freed_later();
     engine.blocks_dropped(Pass::Gap);
-    let _ = tx.send(Command::GapDone(engine, update));
+    let filled = if complete {
+        Ok(scan.finish())
+    } else {
+        Err(GapCarry { engine: engine.clone(), scan, next, blocks: blocks.hashes().collect() })
+    };
+    let _ = tx.send(Command::GapDone(engine, filled));
+}
+
+/// Where a gap fill goes on after a try that stopped: a few blocks below its first filter
+/// not checked, so a reorg meanwhile is checked again, and from below its first pending
+/// block, so the node holds the headers to ask for it. None, to start over, if Nido's
+/// headers do not hold those blocks.
+async fn resume_gap(config: &NodeConfig, engine: &Engine, gap: Gap, carry: GapCarry) -> Option<GapResume> {
+    let headers = config.headers.as_ref().filter(|h| h.is_synced())?;
+    let first = first_filter(gap.from);
+    let next = carry.next.saturating_sub(RESUME_MARGIN).max(first);
+    let mut blocks = Vec::new();
+    let mut lowest = next;
+    let mut gone = 0;
+    for hash in carry.blocks {
+        match headers.header(hash).await {
+            Some((h, _, _)) => {
+                lowest = lowest.min(h);
+                blocks.push(hash);
+            }
+            None => gone += 1,
+        }
+    }
+    if gone > 0 {
+        tracing::warn!(
+            "{gone} bloques pendientes del relleno ya no están en la cadena (reorganización); se descartan y se miran de nuevo los últimos {RESUME_MARGIN}"
+        );
+    }
+    let below = lowest.saturating_sub(1);
+    let start = if below <= engine.scan_from().height {
+        engine.scan_from()
+    } else {
+        HashCheckpoint::new(below, headers.block_hash(below).await?)
+    };
+    tracing::info!("el relleno sigue desde la altura {next}, con {} bloques por aplicar", blocks.len());
+    Some(GapResume { start, checked_below: next, scan: carry.scan, blocks })
 }
 
 /// Fill a gap from the filters kept on disk: only its blocks come from the network, through
 /// a node that downloads no filters.
-async fn fill_gap_from_store(config: &NodeConfig, engine: &Arc<Engine>, gap: Gap) -> Option<bdk_wallet::Update> {
-    let (Some(store), Some(headers)) = (&config.store, &config.headers) else { return None };
+async fn fill_gap_from_store(
+    config: &NodeConfig,
+    engine: &Arc<Engine>,
+    gap: Gap,
+    resumed: Option<GapResume>,
+) -> Result<bdk_wallet::Update, GapCarry> {
+    let first = first_filter(gap.from);
+    let (mut scan, checked_below, carried) = match resumed {
+        Some(r) => (r.scan, r.checked_below, r.blocks),
+        None => (engine.scan().await, first, Vec::new()),
+    };
+    let (Some(store), Some(headers)) = (&config.store, &config.headers) else {
+        return Err(GapCarry { engine: engine.clone(), scan, next: checked_below, blocks: carried });
+    };
     let started = config.start(engine.scan_from(), true, true).await;
     let requester = started.requester;
     let source = started.source;
@@ -1022,13 +1131,18 @@ async fn fill_gap_from_store(config: &NodeConfig, engine: &Arc<Engine>, gap: Gap
     tokio::spawn(async move { while events.recv().await.is_some() {} });
     engine.gap_progress(gap.from);
     tracing::info!("relleno desde el almacén de filtros: alturas {} a {}", gap.from, gap.until);
-    let mut scan = engine.scan().await;
     let mut blocks = source.prefetch();
+    for hash in carried {
+        engine.block_matched(Pass::Gap);
+        blocks.push(hash, |hash| source.request(hash));
+    }
     let mut complete = true;
-    for height in first_filter(gap.from)..gap.until {
+    let mut next = gap.until;
+    // Below `checked_below`, the try before checked them: what they matched is carried.
+    for height in checked_below.max(first)..gap.until {
         let read = store.lock().unwrap().as_ref().map(|s| s.read(height));
         let content = match read {
-            Some(Ok(content)) => content,
+            Some(Ok(content)) => Some(content),
             Some(Err(e)) => {
                 // Drop the damaged filters, so the follower stores them again and the next
                 // try of this gap, no longer covered, downloads them meanwhile.
@@ -1038,16 +1152,17 @@ async fn fill_gap_from_store(config: &NodeConfig, engine: &Arc<Engine>, gap: Gap
                         tracing::warn!("no se pudo recortar el almacén en {height}: {e}");
                     }
                 }
-                complete = false;
-                break;
+                None
             }
-            None => {
-                complete = false;
-                break;
-            }
+            None => None,
         };
-        let Some(hash) = headers.block_hash(height).await else {
+        let hash = match content {
+            Some(_) => headers.block_hash(height).await,
+            None => None,
+        };
+        let (Some(content), Some(hash)) = (content, hash) else {
             complete = false;
+            next = height;
             break;
         };
         let filter = BlockFilter::new(&content);
@@ -1056,33 +1171,56 @@ async fn fill_gap_from_store(config: &NodeConfig, engine: &Arc<Engine>, gap: Gap
             engine.block_matched(Pass::Gap);
             blocks.push(hash, |hash| source.request(hash));
         }
-        apply_ready_gap(&mut blocks, &source, &mut scan, engine);
+        if !apply_ready_gap(&mut blocks, &source, &mut scan, engine) {
+            complete = false;
+            next = height + 1;
+            break;
+        }
         if height % 1_000 == 0 {
             engine.gap_progress(height);
         }
     }
     while complete {
         let Some((hash, pending)) = blocks.pop(|hash| source.request(hash)) else { break };
-        match fetch(&source, hash, pending).await {
+        let fetched = if crate::test_hooks::fail_gap_block() {
+            tracing::warn!(target: crate::logs::SAFE, "prueba: el bloque del relleno falla");
+            Fetched::Failed
+        } else {
+            fetch(&source, hash, pending).await
+        };
+        match fetched {
             Fetched::Block(block) => {
                 engine.count_block(scan.apply_block(&block));
                 engine.block_done(Pass::Gap);
                 engine.gap_progress(gap.from);
             }
             Fetched::Reorganized => engine.block_done(Pass::Gap),
-            Fetched::Failed | Fetched::Stopped => complete = false,
+            Fetched::Failed | Fetched::Stopped => {
+                blocks.push_front(hash);
+                complete = false;
+            }
         }
     }
     let _ = requester.shutdown();
     crate::mem::release_freed_later();
     engine.blocks_dropped(Pass::Gap);
-    complete.then(|| scan.finish())
+    if complete {
+        Ok(scan.finish())
+    } else {
+        Err(GapCarry { engine: engine.clone(), scan, next, blocks: blocks.hashes().collect() })
+    }
 }
 
 /// Apply the gap's matched blocks whose downloads already came, in order, without waiting
-/// for the others, as the shared pass does.
-fn apply_ready_gap(blocks: &mut Prefetch<BlockReceiver>, source: &BlockSource, scan: &mut WalletScan, engine: &Engine) {
+/// for the others, as the shared pass does. False when one failed: the fill stops there,
+/// for its next try to go on from it.
+fn apply_ready_gap(blocks: &mut Prefetch<BlockReceiver>, source: &BlockSource, scan: &mut WalletScan, engine: &Engine) -> bool {
     while let Some((hash, came)) = blocks.pop_ready(poll_block, |hash| source.request(hash)) {
+        if crate::test_hooks::fail_gap_block() {
+            tracing::warn!(target: crate::logs::SAFE, "prueba: el bloque del relleno falla");
+            blocks.push_front(hash);
+            return false;
+        }
         match came {
             Ok(block) => {
                 engine.count_block(scan.apply_block(&block));
@@ -1092,10 +1230,11 @@ fn apply_ready_gap(blocks: &mut Prefetch<BlockReceiver>, source: &BlockSource, s
             // Fetched with its retry once the gap's filters are checked.
             Err(_) => {
                 blocks.push_front(hash);
-                return;
+                return true;
             }
         }
     }
+    true
 }
 
 /// The first height with a filter from `from` on: there is none for genesis, whose outputs

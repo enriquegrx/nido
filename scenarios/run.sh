@@ -25,7 +25,7 @@ PORT_WAIT_S="${PORT_WAIT_S:-600}"
 POLL_S=0.2
 
 # Regtest tier: scenario name -> existing script (wrapped unchanged).
-SCENARIOS=(engine persistence reconnect send-change multiwallet wallet-states late-wallet store-gap headers-retry resume send-no-engine mempool)
+SCENARIOS=(engine persistence reconnect send-change multiwallet wallet-states late-wallet store-gap gap-resume store-gap-resume headers-retry resume send-no-engine mempool)
 # Sparrow tier: a real Sparrow Server driven through tmux (scenarios/sparrow/). Skipped when
 # SPARROW_BIN (default below) is missing.
 SPARROW_SCENARIOS=(sparrow-types sparrow-live sparrow-spend sparrow-opreturn sparrow-nido-restart
@@ -58,6 +58,8 @@ fi
 scenario_cmd(){
   case "$1" in
     sparrow-*) echo "python3 -I scenarios/sparrow/scenarios.py ${1#sparrow-}" ;;
+    gap-resume) echo "env GAP_FAIL=1 bash scripts/test-late-wallet-regtest.sh" ;;
+    store-gap-resume) echo "env GAP_FAIL=1 bash scripts/test-store-gap-regtest.sh" ;;
     *) echo "bash scripts/test-$1-regtest.sh" ;;
   esac
 }

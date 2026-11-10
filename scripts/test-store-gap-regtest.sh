@@ -64,7 +64,7 @@ B_FUND_H=$(BCLI getblockcount)
 BCLI -rpcwallet=miner sendtoaddress "$(addr "$A_EXT" 0)" 0.5 >/dev/null; BCLI generatetoaddress 6 "$MADDR" >/dev/null
 
 echo "### 2. Nido con almacén de filtros; A sincroniza sola"
-$NEUTRINO --listen-port $SRV_PORT --rpc-user "$RPC_USER" --rpc-password "$RPC_PASS" --network regtest --peers 127.0.0.1 \
+env ${GAP_FAIL:+NIDO_TEST_FAIL_GAP_BLOCK=1} $NEUTRINO --listen-port $SRV_PORT --rpc-user "$RPC_USER" --rpc-password "$RPC_PASS" --network regtest --peers 127.0.0.1 \
   --data-dir "$DATADIR" --filter-store > "$TDIR/neutrino.log" 2>&1 & SRV_PID=$!
 for i in $(seq 1 20); do SRV / '{"id":1,"method":"getnetworkinfo","params":[]}' | grep -q result && break; sleep 0.5; done
 TIP=$(BCLI getblockcount)
@@ -98,7 +98,17 @@ GAP_FROM=$(sed -n 's/.*relleno desde el almacén de filtros: alturas \([0-9]*\) 
 [[ "$(listed send)" == *"$B_SPEND"* ]] || fail "B no ve el gasto de su pago: el bloque del escaneo compartido no se volvió a aplicar"
 [ "$STATE" = "synced synced" ] || fail "estado de las wallets: '$STATE', esperaba 'synced synced'"
 REPLAYED=$(sed -n 's/.*relleno aplicado; \([0-9]*\) bloques.*/\1/p' "$TDIR/neutrino.log" | head -1)
+# With GAP_FAIL=1, B's first gap block fails once: the next try goes on from where the
+# filters were, with that block carried, instead of filling the gap again from its start.
+if [ -n "${GAP_FAIL:-}" ]; then
+  grep -q "prueba: el bloque del relleno falla" "$TDIR/neutrino.log" || fail "el fallo de prueba del relleno no ocurrió"
+  RESUMED=$(sed -n 's/.*el relleno sigue desde la altura \([0-9]*\), con \([0-9]*\) bloques.*/\1 \2/p' "$TDIR/neutrino.log" | head -1)
+  [ -n "$RESUMED" ] || fail "tras el fallo el relleno volvió a empezar en lugar de seguir"
+  read -r RESUMED_AT CARRIED <<< "$RESUMED"
+  [ "$RESUMED_AT" -gt "$GAP_FROM" ] || fail "el relleno siguió desde $RESUMED_AT, no por encima de su inicio $GAP_FROM"
+  [ "$CARRIED" -ge 1 ] || fail "el bloque que falló no pasó al intento siguiente"
+fi
 
 echo
-echo "PASS relleno desde el almacén: almacén 1-$S_TIP, relleno desde $GAP_FROM sin bajar filtros (pago en $B_FUND_H, unión tras $JOIN_TIP), gasto de B visto, ${REPLAYED:-0} bloques aplicados de nuevo"
+echo "PASS ${GAP_FAIL:+(con un bloque del relleno que falla, siguió desde ${RESUMED_AT:-?}) }relleno desde el almacén: almacén 1-$S_TIP, relleno desde $GAP_FROM sin bajar filtros (pago en $B_FUND_H, unión tras $JOIN_TIP), gasto de B visto, ${REPLAYED:-0} bloques aplicados de nuevo"
 exit 0

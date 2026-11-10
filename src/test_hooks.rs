@@ -4,6 +4,8 @@
 //!   height h, as a stall restarts it.
 //! - `NIDO_TEST_FAIL_BLOCK=first|after-sync`: the first matched block applied (or the first
 //!   once the shared scan reached the tip) fails once, as a block that never comes does.
+//! - `NIDO_TEST_FAIL_GAP_BLOCK=1`: the first matched block a gap fill applies fails once, as
+//!   a block that never comes does.
 //! - `NIDO_TEST_EXACT_SNAPSHOT=1`: a node started from Nido's headers holds them from its
 //!   start up only, as on mainnet, where an old start is far below the snapshot root; on
 //!   regtest the root is genesis and every node would hold every header.
@@ -75,6 +77,20 @@ pub fn no_fetcher() -> bool {
     {
         static VALUE: OnceLock<Option<String>> = OnceLock::new();
         value(&VALUE, "NIDO_TEST_NO_FETCHER") == Some("1")
+    }
+    #[cfg(not(debug_assertions))]
+    {
+        false
+    }
+}
+
+/// Whether the gap block about to be applied fails.
+pub fn fail_gap_block() -> bool {
+    #[cfg(debug_assertions)]
+    {
+        static VALUE: OnceLock<Option<String>> = OnceLock::new();
+        static FIRED: AtomicBool = AtomicBool::new(false);
+        value(&VALUE, "NIDO_TEST_FAIL_GAP_BLOCK") == Some("1") && !FIRED.swap(true, Ordering::SeqCst)
     }
     #[cfg(not(debug_assertions))]
     {
