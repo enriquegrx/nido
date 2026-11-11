@@ -7,10 +7,11 @@
 //! the filters and after a random wait, so no peer can tie them to this computer by its
 //! address or by timing. Without Tor ready they do not go at all: never in the clear.
 
+use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
-use std::sync::Arc;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use bdk_wallet::bitcoin::consensus::{deserialize_partial, serialize};
 use bdk_wallet::bitcoin::p2p::address::Address;
@@ -37,6 +38,9 @@ const BLOCK_TIMEOUT: Duration = Duration::from_secs(90);
 /// that matched it at a fixed delay.
 const MAX_DELAY_MS: u64 = 4_000;
 const HEADER_LEN: usize = 24;
+/// How long an onion peer Tor could not reach is left out. Many in Core's list are gone, and
+/// each try at one costs seconds of a block's download.
+const UNREACHABLE_FOR: Duration = Duration::from_secs(60 * 60);
 /// Bitcoin Core's limit for one message; a block at the weight limit fits.
 const MAX_PAYLOAD: usize = 4_000_000;
 /// The messages this side acts on; any other is skipped.
@@ -48,11 +52,13 @@ pub struct TorP2p {
     network: Network,
     peer_book: Arc<PeerBook>,
     max_delay_ms: u64,
+    /// Onion peers Tor could not reach, and when: left out for [`UNREACHABLE_FOR`].
+    unreachable: Mutex<HashMap<Target, Instant>>,
 }
 
 impl TorP2p {
     pub fn new(proxy: SocketAddr, network: Network, peer_book: Arc<PeerBook>) -> TorP2p {
-        TorP2p { proxy, network, peer_book, max_delay_ms: MAX_DELAY_MS }
+        TorP2p { proxy, network, peer_book, max_delay_ms: MAX_DELAY_MS, unreachable: Mutex::new(HashMap::new()) }
     }
 
     /// The block `hash`, checked against its merkle root and witness commitment, from the
@@ -123,17 +129,19 @@ impl TorP2p {
         tokio::time::timeout(CONNECT_TIMEOUT, pong).await.map_err(|_| timed_out())?
     }
 
-    /// Up to `n` peers, Core's onion ones and the book's alternating: an onion peer is
-    /// reached without an exit relay, a book peer is more likely to be up.
+    /// Up to `n` peers, the book's and Core's onion ones alternating, a book peer first: it
+    /// is more likely to be up, and through an exit relay it answers in a third of the time an
+    /// onion takes (mainnet A/B, 2026-11-10); an onion peer is reached without an exit relay.
     fn peers(&self, n: usize) -> Vec<Target> {
-        let onions = tor::pick(tor::onion_names(self.network), n);
+        let onions = reachable(tor::onion_names(self.network), &self.unreachable.lock().unwrap(), Instant::now());
+        let onions = tor::pick(onions, n);
         let port = p2p_port(self.network);
         let ips = self.peer_book.block_peers(n).into_iter().map(|ip: IpAddr| Target::Ip(SocketAddr::new(ip, port)));
         let mut out = Vec::with_capacity(2 * n);
         let mut ips = ips.peekable();
         for onion in onions {
-            out.push(onion);
             out.extend(ips.next());
+            out.push(onion);
         }
         out.extend(ips);
         out.truncate(n);
@@ -165,7 +173,33 @@ impl TorP2p {
             }
             Ok(conn)
         };
-        tokio::time::timeout(CONNECT_TIMEOUT, open).await.map_err(|_| timed_out())?
+        let conn = tokio::time::timeout(CONNECT_TIMEOUT, open).await.map_err(|_| timed_out()).and_then(|c| c);
+        self.reached(peer, conn.is_ok());
+        conn
+    }
+
+    /// Note whether `peer` was reached: an onion that was not is left out for a while.
+    fn reached(&self, peer: &Target, ok: bool) {
+        if !matches!(peer, Target::Name(..)) {
+            return;
+        }
+        let mut unreachable = self.unreachable.lock().unwrap();
+        if ok {
+            unreachable.remove(peer);
+        } else {
+            unreachable.insert(peer.clone(), Instant::now());
+        }
+    }
+}
+
+/// Of `all`, the peers not found unreachable in the last [`UNREACHABLE_FOR`]; all of them if
+/// none is left, rather than no onion at all.
+fn reachable(all: Vec<Target>, unreachable: &HashMap<Target, Instant>, now: Instant) -> Vec<Target> {
+    let fresh = |t: &Target| unreachable.get(t).is_none_or(|at| now.duration_since(*at) >= UNREACHABLE_FOR);
+    if all.iter().any(fresh) {
+        all.into_iter().filter(|t| fresh(t)).collect()
+    } else {
+        all
     }
 }
 
@@ -310,7 +344,6 @@ async fn socks_connect<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, target
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::sync::Mutex;
 
     use bdk_wallet::bitcoin::constants::genesis_block;
     use bip157::AddrV2;
@@ -414,6 +447,44 @@ mod tests {
 
     fn a_transaction() -> Transaction {
         genesis_block(Network::Regtest).txdata[0].clone()
+    }
+
+    #[test]
+    fn an_onion_that_could_not_be_reached_is_left_out_for_a_while() {
+        let onion = |n: u8| Target::Name(format!("{n}.onion"), 8333);
+        let all = vec![onion(1), onion(2), onion(3)];
+        let now = Instant::now();
+        let mut unreachable = HashMap::new();
+        unreachable.insert(onion(2), now - Duration::from_secs(60));
+        // Failed a while ago, past the pause: tried again.
+        unreachable.insert(onion(3), now - UNREACHABLE_FOR - Duration::from_secs(1));
+        assert_eq!(reachable(all.clone(), &unreachable, now), vec![onion(1), onion(3)]);
+        // None left: all of them, rather than no onion at all.
+        let every = all.iter().map(|o| (o.clone(), now)).collect();
+        assert_eq!(reachable(all.clone(), &every, now), all);
+    }
+
+    #[test]
+    fn a_book_peer_is_asked_first_and_onions_alternate_after_it() {
+        let book = PeerBook::open(None, vec![]);
+        book.record_speed(AddrV2::Ipv4([1, 2, 3, 4].into()), 1);
+        book.record_speed(AddrV2::Ipv4([5, 6, 7, 8].into()), 1);
+        let tor = TorP2p::new("127.0.0.1:9".parse().unwrap(), Network::Bitcoin, Arc::new(book));
+        let kinds: Vec<bool> = tor.peers(4).iter().map(|t| matches!(t, Target::Ip(_))).collect();
+        assert_eq!(kinds, vec![true, false, true, false]);
+    }
+
+    #[tokio::test]
+    async fn an_onion_peer_is_marked_unreachable_when_tor_cannot_reach_it_and_cleared_when_it_answers() {
+        let tor = TorP2p::new("127.0.0.1:9".parse().unwrap(), Network::Regtest, Arc::new(PeerBook::open(None, vec![])));
+        let onion = Target::Name("x.onion".into(), 8333);
+        tor.reached(&onion, false);
+        assert!(tor.unreachable.lock().unwrap().contains_key(&onion));
+        tor.reached(&onion, true);
+        assert!(!tor.unreachable.lock().unwrap().contains_key(&onion));
+        // An IP peer is the book's to judge.
+        tor.reached(&Target::Ip("1.2.3.4:8333".parse().unwrap()), false);
+        assert!(tor.unreachable.lock().unwrap().is_empty());
     }
 
     #[tokio::test]

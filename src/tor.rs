@@ -34,7 +34,7 @@ const REP_ADDRESS_NOT_SUPPORTED: u8 = 8;
 
 /// Where a CONNECT goes: an IP learned from the network or a name (a seed, a .onion), which
 /// Tor resolves at the exit.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub enum Target {
     Ip(SocketAddr),
     Name(String, u16),
