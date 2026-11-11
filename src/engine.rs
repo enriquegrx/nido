@@ -971,11 +971,17 @@ fn replaced_by(w: &Wallet, tx: &Transaction, canonical: &HashMap<Txid, i64>) -> 
 
 /// Core's `trusted` for an unconfirmed tx in the wallet's view: it spends only the
 /// wallet's own outputs.
-fn spends_only_ours(w: &Wallet, tx: &Transaction) -> bool {
+fn spends_only_ours(w: &Wallet, tx: &Transaction, canonical: &HashMap<Txid, i64>) -> bool {
+    // As Core's CachedTxIsTrusted: every input spends the wallet's output of a wallet tx
+    // that is confirmed or, unconfirmed, trusted itself.
     tx.input.iter().all(|i| {
-        w.tx_graph()
-            .get_txout(i.previous_output)
-            .is_some_and(|o| w.is_mine(o.script_pubkey.clone()))
+        let parent = i.previous_output.txid;
+        let ours = w.tx_graph().get_txout(i.previous_output).is_some_and(|o| w.is_mine(o.script_pubkey.clone()));
+        ours && match canonical.get(&parent) {
+            Some(&depth) if depth > 0 => true,
+            Some(_) => w.tx_graph().get_tx(parent).is_some_and(|p| spends_only_ours(w, &p, canonical)),
+            None => false,
+        }
     })
 }
 
@@ -999,7 +1005,7 @@ fn standing_entries(
     match pos {
         Some(pos) => {
             entries = tx_to_entries(w, tx, pos, tip);
-            let trusted = (!pos.is_confirmed()).then(|| spends_only_ours(w, tx));
+            let trusted = (!pos.is_confirmed()).then(|| spends_only_ours(w, tx, canonical));
             for e in &mut entries {
                 e.walletconflicts = walletconflicts.clone();
                 e.trusted = trusted;
@@ -1011,8 +1017,9 @@ fn standing_entries(
                 return Vec::new();
             }
             let depth = by.iter().filter_map(|t| canonical.get(t)).copied().max().unwrap_or(0);
-            // Out because an ancestor was replaced: Core names the replacement here.
-            let mempoolconflicts = if walletconflicts.is_empty() && depth == 0 { by } else { Vec::new() };
+            // While the replacement is in the mempool Core names it here too, also when an
+            // ancestor was the one replaced.
+            let mempoolconflicts = if depth == 0 { by } else { Vec::new() };
             let unconfirmed = ChainPosition::<ConfirmationBlockTime>::Unconfirmed { first_seen: None, last_seen: None };
             entries = tx_to_entries(w, tx, &unconfirmed, tip);
             for e in &mut entries {
@@ -2050,6 +2057,34 @@ mod rbf_tests {
         e.track_unconfirmed(b.clone()).await;
         assert!(e.mempool_entry(b.compute_txid()).await.is_some(), "the later broadcast is the one in the mempool");
         assert!(e.mempool_entry(a.compute_txid()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_send_is_trusted_only_if_every_unconfirmed_parent_is_trusted_as_in_core() {
+        use bdk_wallet::bitcoin::{absolute, transaction, Amount, OutPoint, TxIn, TxOut};
+        let e = engine();
+        // An incoming payment still unconfirmed: its inputs are someone else's.
+        let spk = e.wallet.lock().await.peek_address(KeychainKind::External, 1).script_pubkey();
+        let foreign = OutPoint::new(Txid::from_byte_array([7; 32]), 0);
+        let incoming = Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![TxIn { previous_output: foreign, ..Default::default() }],
+            output: vec![TxOut { value: Amount::from_sat(50_000), script_pubkey: spk }],
+        };
+        seen_at(&e, &incoming, 100).await;
+        let child = spend(&e, OutPoint::new(incoming.compute_txid(), 0), 1_000).await;
+        e.track_unconfirmed(child.clone()).await;
+        let all = e.transactions().await;
+        assert!(of(&all, child.compute_txid()).iter().all(|t| t.trusted == Some(false)), "spends an untrusted parent");
+        // Spending the wallet's own unconfirmed change keeps the trust of its parent.
+        let prev = fund(&e, 1).await;
+        let a = spend(&e, prev, 1_000).await;
+        e.track_unconfirmed(a.clone()).await;
+        let b = spend(&e, OutPoint::new(a.compute_txid(), 1), 1_000).await;
+        e.track_unconfirmed(b.clone()).await;
+        let all = e.transactions().await;
+        assert!(of(&all, b.compute_txid()).iter().all(|t| t.trusted == Some(true)), "parent is our trusted send");
     }
 
     #[tokio::test]

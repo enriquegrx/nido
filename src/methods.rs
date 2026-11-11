@@ -1312,7 +1312,8 @@ pub async fn dispatch(
             };
             for e in engines(state).await {
                 let entries = e.transaction(txid).await;
-                let Some(first) = entries.first() else { continue };
+                // A replaced tx is out of the mempool: Core without txindex has no raw tx for it.
+                let Some(first) = entries.first().filter(|t| !t.replaced) else { continue };
                 if !verbose {
                     return Ok(json!(first.hex));
                 }
@@ -2567,7 +2568,8 @@ mod tests {
             assert_eq!(t["confirmations"], json!(0));
             assert_eq!(t["trusted"], json!(false));
             assert_eq!(t["walletconflicts"], json!([tb]));
-            assert_eq!(t["mempoolconflicts"], json!([]));
+            // Core names the replacement in both while it is in the mempool.
+            assert_eq!(t["mempoolconflicts"], json!([tb]));
             assert!(t.get("replaced_by_txid").is_none());
         }
         let replacement = listed(&r, &b);
@@ -2613,6 +2615,14 @@ mod tests {
         assert_eq!(tx["confirmations"], json!(-1));
         assert_eq!(tx["walletconflicts"], json!([tb]));
         assert!(tx["details"].as_array().unwrap().iter().all(|d| d["category"] == json!("send")));
+    }
+
+    #[tokio::test]
+    async fn getrawtransaction_still_does_not_find_a_replaced_send_as_before() {
+        let (s, _e, a, b) = replaced_send().await;
+        let err = dispatch(&s, None, "getrawtransaction", &json!([a.compute_txid().to_string(), true])).await.unwrap_err();
+        assert_eq!(err.code, -5, "Core without txindex does not have it either");
+        assert!(dispatch(&s, None, "getrawtransaction", &json!([b.compute_txid().to_string()])).await.is_ok());
     }
 
     #[tokio::test]
