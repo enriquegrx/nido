@@ -472,6 +472,7 @@ fn tor_info(state: &AppState) -> Value {
     let saved = state.desktop.as_ref().is_some_and(|d| crate::desktop::saved_tor(&d.base));
     let level = tor_level(state);
     let saved_level = match &state.desktop {
+        Some(d) if crate::desktop::saved_system_proxy(&d.base).is_some() => "system",
         Some(d) if crate::desktop::saved_tor(&d.base) => "all",
         Some(d) if crate::desktop::saved_tx_tor(&d.base) => "tx",
         Some(_) => "clearnet",
@@ -480,6 +481,9 @@ fn tor_info(state: &AppState) -> Value {
     let Some(tor) = &state.tor else {
         let mut info = json!({"enabled": false, "saved": saved, "proxy": state.socks5.is_some(),
             "level": level, "saved_level": saved_level});
+        if let Some(system) = &state.system_tor {
+            info["system"] = json!({"name": system.name, "proxy": system.proxy.to_string()});
+        }
         // Outside Tor mode: whether the transactions sent go through Tor, and how far it is.
         // With the user's own proxy, it carries them: there is nothing to choose.
         if state.tx_tor.is_some() || (state.socks5.is_none() && state.network_kind != Network::Regtest) {
@@ -498,6 +502,9 @@ fn tor_info(state: &AppState) -> Value {
     let n = |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed);
     let opened = json!({"onion": n(&tor.opened.onion), "ip": n(&tor.opened.ip), "name": n(&tor.opened.name)});
     let mut info = json!({"enabled": true, "saved": saved, "opened": opened, "level": level, "saved_level": saved_level});
+    if let Some(system) = &state.system_tor {
+        info["system"] = json!({"name": system.name, "proxy": system.proxy.to_string()});
+    }
     // Where the transactions will go if Tor mode is turned off: the app's saved choice.
     if let Some(d) = &state.desktop {
         info["tx_saved"] = json!(crate::desktop::saved_tx_tor(&d.base));
@@ -507,9 +514,13 @@ fn tor_info(state: &AppState) -> Value {
 }
 
 /// What goes through Tor in this run: "all" (blocks and transactions), "tx" (transactions
-/// only), "clearnet" (nothing), or "proxy" (everything through the user's --socks5).
+/// only), "clearnet" (nothing), "system" (everything through the Tor of Tails or Whonix,
+/// chosen in the app) or "proxy" (everything through the user's --socks5).
 fn tor_level(state: &AppState) -> &'static str {
-    if state.tor.is_some() {
+    let system = state.desktop.as_ref().and_then(|d| crate::desktop::saved_system_proxy(&d.base));
+    if state.socks5.is_some() && state.socks5 == system {
+        "system"
+    } else if state.tor.is_some() {
         "all"
     } else if state.tx_tor.is_some() {
         "tx"
@@ -876,15 +887,22 @@ pub async fn dispatch(
             };
             let level = match params.get(0).and_then(Value::as_str) {
                 Some(l @ ("clearnet" | "tx" | "all")) => l,
+                // The Tor of Tails or Whonix, which already carries everything.
+                Some("system") if state.system_tor.is_some() => "system",
+                Some("system") => return Err(RpcError::new(-8, "The system's Tor is only offered on Tails and Whonix")),
                 _ => return Err(RpcError::new(-8, "The Tor level is clearnet, tx or all")),
             };
-            let saved = crate::desktop::save_tor(&desktop.base, level == "all")
+            let system = state.system_tor.as_ref().filter(|_| level == "system").map(|s| s.proxy);
+            // This run's level, before the choice below changes what it reads.
+            let current = tor_level(state);
+            let saved = crate::desktop::save_system_proxy(&desktop.base, system)
+                .and_then(|_| crate::desktop::save_tor(&desktop.base, level == "all"))
                 .and_then(|_| crate::desktop::save_tx_tor(&desktop.base, level != "clearnet"));
             saved.map_err(|e| RpcError::new(-1, &e.to_string()))?;
             // What this start will run: regtest has no Tor for transactions (local nodes),
             // and the user's proxy wins over any level.
             let next = if level == "tx" && state.network_kind == Network::Regtest { "clearnet" } else { level };
-            let restarting = state.socks5.is_none() && next != tor_level(state);
+            let restarting = (state.socks5.is_none() || current == "system") && next != current;
             if restarting {
                 state.restart.store(true, std::sync::atomic::Ordering::SeqCst);
                 state.shutdown.notify_one();
@@ -1372,6 +1390,7 @@ fn chain_progress(tip_time: u32, genesis_time: u32, now: u64) -> f64 {
 mod tests {
     use super::*;
     use crate::state::AppState;
+    use std::net::SocketAddr;
 
     #[test]
     fn chain_progress_is_the_share_of_time_since_genesis() {
@@ -2322,6 +2341,44 @@ mod tests {
             (service.code, service.message.as_str()),
             (-8, "Only the desktop app keeps the Tor level between starts: start Nido with --tor or --tx-clearnet")
         );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn on_tails_or_whonix_the_app_offers_the_systems_tor_as_a_fourth_level() {
+        let dir = vault_dir("system-tor");
+        let tails = crate::desktop::SystemTor { name: "Tails", proxy: "127.0.0.1:9050".parse().unwrap() };
+        let app = |system: Option<&crate::desktop::SystemTor>, proxy: Option<SocketAddr>| {
+            let mut s = AppState::new("signet", "u", "p", vec![], None, Some(dir.join("signet")), proxy);
+            s.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: true });
+            s.system_tor = system.cloned();
+            if proxy.is_none() {
+                s.tx_tor = Some(Arc::new(crate::tor::Tor::fake(crate::tor::Status::Ready)));
+            }
+            s
+        };
+        let on_tails = app(Some(&tails), None);
+        let info = dispatch(&on_tails, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["tor"]["system"], json!({"name": "Tails", "proxy": "127.0.0.1:9050"}));
+        assert_eq!(info["tor"]["level"], json!("tx"), "offered, not taken until chosen");
+
+        let r = dispatch(&on_tails, None, "settorlevel", &json!(["system"])).await.unwrap();
+        assert_eq!(r, json!({"level": "system", "restarting": true}));
+        assert_eq!(crate::desktop::saved_system_proxy(&dir), Some(tails.proxy));
+        assert!(!crate::desktop::saved_tor(&dir), "Nido's own Tor stays off");
+
+        let through = app(Some(&tails), Some(tails.proxy));
+        let info = dispatch(&through, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!((&info["tor"]["level"], &info["tor"]["saved_level"]), (&json!("system"), &json!("system")));
+        let r = dispatch(&through, None, "settorlevel", &json!(["tx"])).await.unwrap();
+        assert_eq!(r, json!({"level": "tx", "restarting": true}), "leaving the system's Tor starts again");
+        assert_eq!(crate::desktop::saved_system_proxy(&dir), None);
+
+        let elsewhere = app(None, None);
+        let info = dispatch(&elsewhere, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["tor"]["system"], Value::Null);
+        let e = dispatch(&elsewhere, None, "settorlevel", &json!(["system"])).await.unwrap_err();
+        assert_eq!((e.code, e.message.as_str()), (-8, "The system's Tor is only offered on Tails and Whonix"));
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

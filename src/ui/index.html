@@ -282,13 +282,13 @@ ol li { margin: 0 0 6px; }
       <div class="section">## pasos</div>
       <ol>
         <li>En Sparrow, abre <b>Preferencias → Servidor</b> y elige <b>Bitcoin Core</b>.</li>
-        <li>Pon esta URL, la usuaria y la contraseña de abajo.</li>
+        <li>Pon esta URL, el usuario y la contraseña de abajo.</li>
         <li>Pulsa <b>Probar conexión</b> y abre o crea tu wallet: Nido empieza a buscar sus transacciones.</li>
       </ol>
       <div class="hr"></div>
       <div class="kv">
         <span>url</span><span><code id="url"></code> <button class="key" id="copy-url">copiar</button></span>
-        <span>usuaria</span><span><code id="rpc-user">…</code> <button class="key" id="copy-user">copiar</button></span>
+        <span>usuario</span><span><code id="rpc-user">…</code> <button class="key" id="copy-user">copiar</button></span>
         <span>contraseña</span><span><code id="rpc-pass">••••••••••</code> <button class="key" id="show-pass" title="mostrar u ocultar" aria-label="mostrar u ocultar la contraseña"></button> <button class="key" id="copy-pass">copiar</button> <button class="key" id="change-pass" hidden>cambiar</button></span>
       </div>
       <p class="hint">Tus claves nunca salen de Sparrow: Nido solo conoce tus direcciones públicas y descarga los filtros de bloques (BIP 157/158) de nodos de la red.</p>
@@ -416,9 +416,9 @@ const EN = {
   "conectar sparrow": "connect sparrow",
   "## pasos": "## steps",
   "En Sparrow, abre <b>Preferencias → Servidor</b> y elige <b>Bitcoin Core</b>.": "In Sparrow, open <b>Preferences → Server</b> and choose <b>Bitcoin Core</b>.",
-  "Pon esta URL, la usuaria y la contraseña de abajo.": "Enter this URL and the user and password below.",
+  "Pon esta URL, el usuario y la contraseña de abajo.": "Enter this URL and the user and password below.",
   "Pulsa <b>Probar conexión</b> y abre o crea tu wallet: Nido empieza a buscar sus transacciones.": "Click <b>Test Connection</b> and open or create your wallet: Nido starts looking for its transactions.",
-  "usuaria": "user",
+  "usuario": "user",
   "contraseña": "password",
   "copiar": "copy",
   "cambiar": "change",
@@ -608,6 +608,14 @@ const EN = {
   "Transacciones por Tor · cabeceras, filtros y bloques por la red normal": "Transactions through Tor · headers, filters and blocks over the normal network",
   "⚠ Sin Tor: los nodos ven la IP de este ordenador y las transacciones que envías": "⚠ No Tor: nodes see this computer's IP and the transactions you send",
   "pulsa para cambiar el nivel de Tor": "click to change the Tor level",
+  "Tor del sistema": "system's Tor",
+  "el sistema": "the system",
+  "● Todo por el Tor de {name}": "● Everything through {name}'s Tor",
+  "Cabeceras, filtros, bloques y transacciones van por el Tor de {name}: ningún nodo ve la IP de este ordenador. Nido no arranca su propio Tor, porque {name} ya lo lleva todo por Tor.": "Headers, filters, blocks and transactions go through {name}'s Tor: no node sees this computer's IP. Nido does not start its own Tor, because {name} already sends everything through Tor.",
+  "Estás en {name}: elige «Tor del sistema»": "You are on {name}: choose \"system's Tor\"",
+  "{name} ya envía todo el tráfico por Tor. Con los otros niveles, Nido mete su propio Tor dentro del de {name}: más lento y sin más privacidad.": "{name} already sends all traffic through Tor. With the other levels, Nido runs its own Tor inside {name}'s: slower, with no extra privacy.",
+  "Nido se reiniciará y usará el Tor de {name}. Este nivel es para sistemas que ya envían todo su tráfico por Tor, como Tails y Whonix: así Nido no mete un segundo Tor dentro del suyo, que iría más lento sin dar más privacidad. Cabeceras, filtros, bloques y transacciones irán por ese Tor: ningún nodo verá la IP de este ordenador. La primera sincronización de cada wallet tarda más que en clearnet.": "Nido will restart and use {name}'s Tor. This level is for systems that already send all their traffic through Tor, such as Tails and Whonix: this way Nido does not run a second Tor inside theirs, which would be slower with no extra privacy. Headers, filters, blocks and transactions will go through that Tor: no node will see this computer's IP. Each wallet's first sync takes longer than on clearnet.",
+  "usar el Tor de {name}": "use {name}'s Tor",
   "reiniciando": "restarting",
   "## contraseña de las wallets": "## password of the wallets",
   "Las wallets están cifradas: Nido pide la contraseña cada vez que lo abres. Si la olvidas, solo podrás borrar lo que Nido sabe de ellas y volver a escanearlas.": "The wallets are encrypted: Nido asks for the password every time you open it. If you forget it, you can only delete what Nido knows about them and scan them again.",
@@ -1296,7 +1304,11 @@ function renderNido() {
 function renderTor(box, app) {
   const tor = app.tor;
   box.append(el("div", "hr"), el("div", "section", "## tor"));
-  if (!tor.enabled && tor.proxy) {
+  if (tor.level === "system") {
+    const name = systemName(tor);
+    box.append(el("div", "ok", t("● Todo por el Tor de {name}", { name })),
+      el("p", "label", t("Cabeceras, filtros, bloques y transacciones van por el Tor de {name}: ningún nodo ve la IP de este ordenador. Nido no arranca su propio Tor, porque {name} ya lo lleva todo por Tor.", { name })));
+  } else if (!tor.enabled && tor.proxy) {
     box.append(el("p", "label", t("Nido se conecta a la red por el proxy SOCKS5 que le diste al arrancarlo (--socks5).")));
   } else if (!tor.enabled) {
     box.append(el("p", "label", t("Nido se conecta a la red directamente: los nodos ven la IP de este ordenador y qué bloques pide.")));
@@ -1315,10 +1327,14 @@ function renderTor(box, app) {
   }
   if (tor.tx) renderTxTor(box, tor.tx);
   if (!app.switchable || tor.level === "proxy") return;
+  if (tor.system && tor.saved_level !== "system") {
+    box.append(el("div", "warn", t("Estás en {name}: elige «Tor del sistema»", { name: tor.system.name })),
+      el("p", "label", t("{name} ya envía todo el tráfico por Tor. Con los otros niveles, Nido mete su propio Tor dentro del de {name}: más lento y sin más privacidad.", { name: tor.system.name })));
+  }
   // Three levels, kept for every network: clearnet, transactions through Tor (the
   // default), blocks and transactions through Tor.
   const levels = el("div", "choices levels");
-  for (const [level, label] of TOR_LEVELS) {
+  for (const [level, label] of torLevels(tor)) {
     const b = el("button", level === tor.saved_level ? "tab on" : "tab", t(label));
     b.dataset.level = level;
     b.onclick = () => switchTorLevel(level);
@@ -1329,10 +1345,19 @@ function renderTor(box, app) {
 
 const TOR_LEVELS = [["clearnet", "clearnet"], ["tx", "tx por Tor"], ["all", "bloques y tx por Tor"]];
 
+// On Tails or Whonix, a fourth level: the system's own Tor.
+function torLevels(tor) {
+  return tor.system || tor.saved_level === "system" ? [...TOR_LEVELS, ["system", "Tor del sistema"]] : TOR_LEVELS;
+}
+
+function systemName(tor) {
+  return tor.system?.name || t("el sistema");
+}
+
 async function pickTorLevel() {
   const tor = view.app?.tor;
   if (!view.app?.switchable || !tor || tor.level === "proxy") return;
-  const options = TOR_LEVELS.map(([level, label]) => [level, (level === tor.saved_level ? "▸ " : "") + t(label)]);
+  const options = torLevels(tor).map(([level, label]) => [level, (level === tor.saved_level ? "▸ " : "") + t(label)]);
   const level = await pick(t("Nivel de Tor"), options);
   if (level) switchTorLevel(level);
 }
@@ -1344,8 +1369,9 @@ async function switchTorLevel(level) {
     clearnet: t("⚠ Nido se reiniciará sin Tor: los nodos verán la IP de este ordenador, qué bloques pide y las transacciones que envías. Podrán relacionarlas con tus wallets y con tu ubicación aproximada, igual que quien vigile la red. Hazlo solo si Tor no funciona en tu conexión."),
     tx: t("Nido se reiniciará. Las transacciones que envíes saldrán solo por Tor, que va dentro de Nido: ningún nodo podrá relacionarlas con la IP de este ordenador. Las cabeceras, los filtros y los bloques llegarán por la red normal: los nodos verán qué bloques pide."),
     all: t("Nido se reiniciará y desde entonces los bloques de tus wallets y las transacciones que envíes irán solo por Tor, que va dentro de Nido: ningún nodo podrá relacionarlos con la IP de este ordenador. Las cabeceras y los filtros, iguales para todos, seguirán llegando por la red normal. La primera sincronización de cada wallet tarda más."),
+    system: t("Nido se reiniciará y usará el Tor de {name}. Este nivel es para sistemas que ya envían todo su tráfico por Tor, como Tails y Whonix: así Nido no mete un segundo Tor dentro del suyo, que iría más lento sin dar más privacidad. Cabeceras, filtros, bloques y transacciones irán por ese Tor: ningún nodo verá la IP de este ordenador. La primera sincronización de cada wallet tarda más que en clearnet.", { name: systemName(tor) }),
   }[level];
-  const yes = { clearnet: t("pasar a clearnet"), tx: t("usar tx por Tor"), all: t("usar Tor") }[level];
+  const yes = { clearnet: t("pasar a clearnet"), tx: t("usar tx por Tor"), all: t("usar Tor"), system: t("usar el Tor de {name}", { name: systemName(tor) }) }[level];
   if (!(await ask(question, yes))) return;
   let r;
   try {
@@ -1785,13 +1811,14 @@ function renderBar() {
   const tor = app.tor;
   const level = tor?.level;
   $("tray-tor").hidden = !tor || (level === "proxy") || (level === "clearnet" && !app.switchable && !tor.tx);
-  $("tray-tor").textContent = { all: "tor", tx: "tx·tor", clearnet: "clearnet" }[level] || "clearnet";
+  $("tray-tor").textContent = { all: "tor", tx: "tx·tor", clearnet: "clearnet", system: "tor" }[level] || "clearnet";
   $("tray-tor").classList.toggle("clear", level === "clearnet");
   $("tray-tor").disabled = !app.switchable;
   $("tray-tor").title = ({
     all: t("Bloques y transacciones solo por Tor"),
     tx: t("Transacciones por Tor · cabeceras, filtros y bloques por la red normal"),
     clearnet: t("⚠ Sin Tor: los nodos ven la IP de este ordenador y las transacciones que envías"),
+    system: tor && t("● Todo por el Tor de {name}", { name: systemName(tor) }),
   }[level] || "") + (app.switchable ? ` · ${t("pulsa para cambiar el nivel de Tor")}` : "");
 }
 

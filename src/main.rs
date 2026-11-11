@@ -187,7 +187,11 @@ fn with_app_defaults(mut args: Args, env: impl Fn(&str) -> Option<String>) -> Ar
         args.rpc_password = base.as_deref().and_then(|b| desktop::saved_password(b).or_else(|| desktop::first_password(b)));
         args.password_dir = base.clone();
     }
-    // A proxy given on the command line wins over the app's saved choice.
+    // A proxy given on the command line wins over the app's saved choice. The system's Tor
+    // (Tails, Whonix), when chosen, is a proxy too.
+    if args.socks5.is_none() {
+        args.socks5 = base.as_deref().and_then(desktop::saved_system_proxy);
+    }
     args.tor |= args.socks5.is_none() && base.as_deref().is_some_and(desktop::saved_tor);
     args.tx_clearnet |= !args.tor && base.as_deref().is_some_and(|b| !desktop::saved_tx_tor(b));
     args.base = base;
@@ -294,6 +298,7 @@ async fn main() {
     let supervised = std::env::var_os("NIDO_SUPERVISED").is_some();
     if let (true, Some(base)) = (args.switchable, args.base.clone()) {
         state.desktop = Some(state::Desktop { base, supervised });
+        state.system_tor = desktop::system_tor(std::path::Path::new("/"));
     }
     // The app keeps one password for the wallets of every network; Nido alone, for its data dir.
     if let Some(data_dir) = args.data_dir.clone() {
@@ -521,6 +526,29 @@ mod tests {
         std::fs::write(base.join("tor"), [0xff, 0xfe]).unwrap();
         assert!(tor(&["nido", "--app"]));
         assert!(Args::try_parse_from(["nido", "--tor", "--socks5", "127.0.0.1:9050"]).is_err(), "one proxy or the other");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_systems_tor_chosen_in_the_app_is_the_proxy_unless_the_command_line_gives_one() {
+        let root = std::env::temp_dir().join(format!("nido-main-systor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let env = |k: &str| match k {
+            "HOME" | "LOCALAPPDATA" | "XDG_DATA_HOME" => Some(root.to_string_lossy().into_owned()),
+            _ => None,
+        };
+        let base = desktop::base_dir(env).unwrap();
+        let args = |argv: &[&str]| with_app_defaults(Args::try_parse_from(argv).unwrap(), env);
+        let tails: SocketAddr = "127.0.0.1:9050".parse().unwrap();
+        desktop::save_tor(&base, true).unwrap();
+        desktop::save_system_proxy(&base, Some(tails)).unwrap();
+        let app = args(&["nido", "--app"]);
+        assert_eq!(app.socks5, Some(tails));
+        assert!(!app.tor, "Nido's own Tor stays off: the system's carries everything");
+        assert!(!app.tx_tor(), "the system's Tor carries the transactions too");
+        assert_eq!(args(&["nido"]).socks5, None, "the app's choice is the app's");
+        let other: SocketAddr = "127.0.0.1:19050".parse().unwrap();
+        assert_eq!(args(&["nido", "--app", "--socks5", "127.0.0.1:19050"]).socks5, Some(other));
         std::fs::remove_dir_all(&root).unwrap();
     }
 

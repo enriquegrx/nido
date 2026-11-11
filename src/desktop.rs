@@ -1,6 +1,7 @@
 //! Nido as a desktop app: opening its interface in the default browser, and where it
 //! keeps its data when started from Nido.app or Nido.exe.
 
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -136,6 +137,59 @@ pub fn saved_tx_tor(base: &Path) -> bool {
 pub fn save_tx_tor(base: &Path, on: bool) -> std::io::Result<()> {
     std::fs::create_dir_all(base)?;
     std::fs::write(base.join(TX_TOR), if on { "1\n" } else { "0\n" })
+}
+
+/// A system that already sends everything through its own Tor, and that Tor's SOCKS5 proxy.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SystemTor {
+    pub name: &'static str,
+    pub proxy: SocketAddr,
+}
+
+/// The system's own Tor, when Nido runs under `root` on Tails or on a Whonix Workstation.
+/// Tails: the system-wide SocksPort 9050 (tails.net, design/stream_isolation). Whonix:
+/// the Gateway's port for custom applications, 9153; on Qubes-Whonix the Gateway is the
+/// address qubesdb gives (whonix.org/wiki/Stream_Isolation).
+pub fn system_tor(root: &Path) -> Option<SystemTor> {
+    let os_release = std::fs::read_to_string(root.join("etc/os-release")).unwrap_or_default();
+    if os_release.contains("TAILS_PRODUCT_NAME") || root.join("etc/amnesia/version").exists() {
+        return Some(SystemTor { name: "Tails", proxy: SocketAddr::from(([127, 0, 0, 1], 9050)) });
+    }
+    if !root.join("usr/share/anon-ws-base-files/workstation").exists() {
+        return None;
+    }
+    let gateway = match root.join("usr/share/qubes/marker-vm").exists() {
+        true => qubes_gateway()?,
+        false => IpAddr::from([10, 152, 152, 10]),
+    };
+    Some(SystemTor { name: "Whonix", proxy: SocketAddr::new(gateway, 9153) })
+}
+
+fn qubes_gateway() -> Option<IpAddr> {
+    let out = Command::new("qubesdb-read").arg("/qubes-gateway").output().ok()?;
+    String::from_utf8(out.stdout).ok()?.trim().parse().ok()
+}
+
+/// Where the app keeps the choice of the system's Tor: the proxy it uses.
+const SYSTEM_TOR: &str = "tor-sistema";
+
+/// The system's Tor proxy, when the user chose it in the app.
+pub fn saved_system_proxy(base: &Path) -> Option<SocketAddr> {
+    std::fs::read_to_string(base.join(SYSTEM_TOR)).ok()?.trim().parse().ok()
+}
+
+/// Keep the system's Tor proxy as the app's choice, or forget it with `None`.
+pub fn save_system_proxy(base: &Path, proxy: Option<SocketAddr>) -> std::io::Result<()> {
+    match proxy {
+        Some(proxy) => {
+            std::fs::create_dir_all(base)?;
+            std::fs::write(base.join(SYSTEM_TOR), format!("{proxy}\n"))
+        }
+        None => match std::fs::remove_file(base.join(SYSTEM_TOR)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        },
+    }
 }
 
 /// Where the app keeps the RPC password set in its interface.
@@ -305,6 +359,54 @@ mod tests {
         assert!(saved_tor(&base));
         save_tor(&base, false).unwrap();
         assert!(!saved_tor(&base), "the choice can still change");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    // A fake filesystem root with `files` (path under the root, contents).
+    fn root_with(name: &str, files: &[(&str, &str)]) -> PathBuf {
+        let root = std::env::temp_dir().join(format!("nido-root-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        for (path, contents) in files {
+            let path = root.join(path);
+            std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+            std::fs::write(path, contents).unwrap();
+        }
+        root
+    }
+
+    #[test]
+    fn tails_is_found_by_its_os_release_and_uses_its_tor_on_9050() {
+        let root = root_with("tails", &[("etc/os-release", "NAME=\"Tails\"\nTAILS_PRODUCT_NAME=\"Tails\"\n")]);
+        let found = system_tor(&root).expect("Tails");
+        assert_eq!((found.name, found.proxy), ("Tails", "127.0.0.1:9050".parse().unwrap()));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn a_whonix_workstation_is_found_by_its_marker_and_uses_the_gateways_port_for_apps() {
+        let root = root_with("whonix", &[("usr/share/anon-ws-base-files/workstation", "")]);
+        let found = system_tor(&root).expect("Whonix");
+        assert_eq!((found.name, found.proxy), ("Whonix", "10.152.152.10:9153".parse().unwrap()));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn any_other_system_has_no_tor_of_its_own() {
+        let root = root_with("debian", &[("etc/os-release", "NAME=\"Debian GNU/Linux\"\nID=debian\n")]);
+        assert!(system_tor(&root).is_none());
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn the_choice_of_the_systems_tor_keeps_its_proxy_until_another_level_is_chosen() {
+        let base = std::env::temp_dir().join(format!("nido-systor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        assert_eq!(saved_system_proxy(&base), None);
+        let proxy: std::net::SocketAddr = "127.0.0.1:9050".parse().unwrap();
+        save_system_proxy(&base, Some(proxy)).unwrap();
+        assert_eq!(saved_system_proxy(&base), Some(proxy));
+        save_system_proxy(&base, None).unwrap();
+        assert_eq!(saved_system_proxy(&base), None);
         std::fs::remove_dir_all(&base).unwrap();
     }
 
