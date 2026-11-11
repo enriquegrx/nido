@@ -1613,6 +1613,9 @@ fn retry(tx: &mpsc::UnboundedSender<Command>, command: Command) {
 fn record_info(peer_book: &PeerBook, link: &ScanLink, info: Info) {
     match info {
         Info::NewChainHeight(height) => link.set_chain_tip(height),
+        // A new node checks the filter headers before its first filter: through Tor that
+        // takes minutes, and it is progress, not a stall.
+        Info::CFHeadersAdded(_) => link.moved(),
         Info::PeerSpeed { peer, filters_per_second } | Info::SlowPeerDropped { peer, filters_per_second } => {
             peer_book.record_speed(peer, filters_per_second);
         }
@@ -1729,6 +1732,15 @@ mod tests {
         assert!(!stalled(false, Some(limit - 1)));
         assert!(stalled(false, Some(limit)));
         assert!(!stalled(true, Some(limit * 10)), "at the tip it waits for the next block");
+    }
+
+    #[test]
+    fn filter_headers_coming_in_count_as_progress() {
+        // Before its first filter a node checks the filter headers of every block it will
+        // scan; through Tor that alone can take longer than the stall limit.
+        let link = ScanLink::default();
+        record_info(&PeerBook::open(None, vec![]), &link, Info::CFHeadersAdded(772_000));
+        assert_eq!(link.idle_secs(), Some(0));
     }
 
     #[tokio::test]
