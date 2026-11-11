@@ -279,7 +279,7 @@ fn our_version(relay: bool) -> VersionMessage {
     version
 }
 
-fn p2p_port(network: Network) -> u16 {
+pub fn p2p_port(network: Network) -> u16 {
     match network {
         Network::Bitcoin => 8333,
         Network::Testnet4 => 48333,
@@ -294,7 +294,7 @@ fn timed_out() -> io::Error {
 }
 
 /// Ask the SOCKS5 proxy on `stream` to connect to `target`.
-async fn socks_connect<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, target: &Target) -> io::Result<()> {
+pub async fn socks_connect<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, target: &Target) -> io::Result<()> {
     stream.write_all(&[5, 1, 0]).await?;
     let mut choice = [0u8; 2];
     stream.read_exact(&mut choice).await?;

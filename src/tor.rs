@@ -338,7 +338,7 @@ fn pick_onions(network: Network, n: usize) -> Vec<([u8; 32], u16)> {
 
 /// `n` of `all` at random, none twice.
 pub fn pick<T>(mut all: Vec<T>, n: usize) -> Vec<T> {
-    let mut picked = Vec::with_capacity(n);
+    let mut picked = Vec::with_capacity(n.min(all.len()));
     while picked.len() < n && !all.is_empty() {
         picked.push(all.swap_remove(random_below(all.len() as u64) as usize));
     }
@@ -407,6 +407,13 @@ async fn watch(client: Arc<arti_client::TorClient<tor_rtcompat::PreferredRuntime
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn picking_more_than_there_are_returns_them_all_shuffled() {
+        let mut all = pick(vec![1, 2, 3], usize::MAX);
+        all.sort();
+        assert_eq!(all, vec![1, 2, 3]);
+    }
     use std::sync::Mutex as StdMutex;
 
     /// An exit that records what it was asked and connects to a local echo server.

@@ -344,10 +344,8 @@ async fn main() {
         state.filter_store = Some(control);
     }
     // Meanwhile, look for peers that serve compact filters, so the wallet engine never
-    // runs out of them. Probes connect directly: never behind a proxy.
-    if state.socks5.is_none() {
-        tokio::spawn(cbf_probe::discover(state.peer_book.clone(), state.network_kind));
-    }
+    // runs out of them. Behind a proxy, the probes go through it.
+    tokio::spawn(cbf_probe::discover(state.peer_book.clone(), state.network_kind, state.socks5));
     let state = Arc::new(state);
     // Wallets imported before the last stop start scanning again, as Core loads its wallets:
     // encrypted ones, once their password is given.
