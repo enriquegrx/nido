@@ -25,11 +25,11 @@ PORT_WAIT_S="${PORT_WAIT_S:-600}"
 POLL_S=0.2
 
 # Regtest tier: scenario name -> existing script (wrapped unchanged).
-SCENARIOS=(engine persistence reconnect send-change multiwallet wallet-states late-wallet store-gap gap-resume store-gap-resume headers-retry resume checkpoint send-no-engine mempool)
+SCENARIOS=(engine persistence reconnect send-change multiwallet wallet-states late-wallet store-gap gap-resume store-gap-resume headers-retry resume checkpoint send-no-engine mempool rbf)
 # Sparrow tier: a real Sparrow Server driven through tmux (scenarios/sparrow/). Skipped when
 # SPARROW_BIN (default below) is missing.
 SPARROW_SCENARIOS=(sparrow-types sparrow-live sparrow-spend sparrow-opreturn sparrow-nido-restart
-  sparrow-next-day sparrow-two-wallets sparrow-gap-limit sparrow-encrypted sparrow-remove-again)
+  sparrow-next-day sparrow-two-wallets sparrow-gap-limit sparrow-encrypted sparrow-remove-again sparrow-rbf)
 SPARROW_BIN="${SPARROW_BIN:-$HOME/.local/opt/sparrowserver-2.5.6/Sparrow/bin/Sparrow}"
 export SPARROW_BIN
 # Known failures: reported as "known-fail", flagged as "better" if they start passing.
