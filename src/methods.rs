@@ -160,6 +160,16 @@ fn btc(amount: f64) -> f64 {
     if amount == 0.0 { 0.0 } else { amount }
 }
 
+fn txids(list: &[Txid]) -> Vec<String> {
+    list.iter().map(Txid::to_string).collect()
+}
+
+/// Whether Core lists this entry: a receive of a tx replaced by a confirmed one (negative
+/// confirmations) it leaves out, and keeps only the sends.
+fn core_lists(t: &TxInfo) -> bool {
+    t.confirmations >= 0 || t.category != "receive"
+}
+
 fn tx_json(t: &TxInfo, blockindex: Option<u32>) -> Value {
     let mut v = json!({
         "category": t.category,
@@ -169,9 +179,12 @@ fn tx_json(t: &TxInfo, blockindex: Option<u32>) -> Value {
         "txid": t.txid.to_string(),
         "blockhash": t.blockhash.map(|h| h.to_string()),
         "blockheight": t.height,
-        "walletconflicts": [],
-        "mempoolconflicts": [],
+        "walletconflicts": txids(&t.walletconflicts),
+        "mempoolconflicts": txids(&t.mempoolconflicts),
     });
+    if let Some(trusted) = t.trusted {
+        v["trusted"] = json!(trusted);
+    }
     // Core leaves it out for an output with no address, such as OP_RETURN.
     if let Some(address) = &t.address {
         v["address"] = json!(address);
@@ -665,7 +678,9 @@ pub async fn dispatch(
                 v["type"] = json!(e.script_type());
                 v["first_address"] = json!(e.first_address().await);
                 v["balance_sat"] = json!(e.balance_sat().await);
-                let txids: std::collections::HashSet<_> = e.transactions().await.into_iter().map(|t| t.txid).collect();
+                // Replaced txs are listed to Sparrow, as Core lists them, but not counted here.
+                let txids: std::collections::HashSet<_> =
+                    e.transactions().await.into_iter().filter(|t| !t.replaced).map(|t| t.txid).collect();
                 v["txs"] = json!(txids.len());
                 let (fetched, with_txs) = e.block_counts();
                 v["blocks_fetched"] = json!(fetched);
@@ -1173,7 +1188,7 @@ pub async fn dispatch(
                 lastblock = hash.to_string();
                 let wallet_txs = e.transactions().await;
                 let indexes = block_indexes(&wallet_txs);
-                for t in &wallet_txs {
+                for t in wallet_txs.iter().filter(|t| core_lists(t)) {
                     txs.push(tx_json(t, indexes.get(&t.txid).copied()));
                 }
             }
@@ -1192,6 +1207,7 @@ pub async fn dispatch(
                     let fee = entries.iter().find_map(|t| t.fee_btc);
                     let details: Vec<Value> = entries
                         .iter()
+                        .filter(|t| core_lists(t))
                         .map(|t| {
                             let mut d = json!({
                                 "category": t.category,
@@ -1215,9 +1231,12 @@ pub async fn dispatch(
                         "blockheight": first.height,
                         "details": details,
                         "hex": first.hex,
-                        "walletconflicts": [],
-                        "mempoolconflicts": [],
+                        "walletconflicts": txids(&first.walletconflicts),
+                        "mempoolconflicts": txids(&first.mempoolconflicts),
                     });
+                    if let Some(trusted) = first.trusted {
+                        v["trusted"] = json!(trusted);
+                    }
                     if let Some(f) = fee {
                         v["fee"] = json!(f);
                     }
@@ -1689,6 +1708,10 @@ mod tests {
             parent_descs: Vec::new(),
             fee_btc: None,
             hex: consensus::encode::serialize_hex(tx),
+            walletconflicts: Vec::new(),
+            mempoolconflicts: Vec::new(),
+            trusted: None,
+            replaced: false,
         }
     }
 
@@ -2510,5 +2533,92 @@ mod tests {
         assert!(about.contains("BIP 157/158") && about.contains("Sparrow"), "{about}");
         let e = dispatch(&s, None, "nosuchmethod", &json!([])).await.unwrap_err();
         assert_eq!(e.code, -32601);
+    }
+
+    /// A Nido with one wallet that sent `a` and replaced it with `b`, as Cormorant sees it.
+    async fn replaced_send() -> (AppState, Arc<Engine>, Transaction, Transaction) {
+        use crate::engine::rbf_support::*;
+        let s = state();
+        s.create_wallet("cormorant");
+        let e = Arc::new(engine());
+        let prev = fund(&e, 1).await;
+        let a = spend(&e, prev, 1_000).await;
+        let b = spend(&e, prev, 2_000).await;
+        e.track_unconfirmed(a.clone()).await;
+        e.track_unconfirmed(b.clone()).await;
+        s.engines.write().await.push(e.clone());
+        (s, e, a, b)
+    }
+
+    fn listed(r: &Value, tx: &Transaction) -> Vec<Value> {
+        let txid = tx.compute_txid().to_string();
+        r["transactions"].as_array().unwrap().iter().filter(|t| t["txid"] == json!(txid)).cloned().collect()
+    }
+
+    #[tokio::test]
+    async fn listsinceblock_shows_a_replaced_send_beside_its_replacement_as_core_does() {
+        let (s, _e, a, b) = replaced_send().await;
+        let (ta, tb) = (a.compute_txid().to_string(), b.compute_txid().to_string());
+        let r = dispatch(&s, Some("cormorant"), "listsinceblock", &json!([null, 1, true, true, true])).await.unwrap();
+        assert_eq!(r["removed"], json!([]));
+        let replaced = listed(&r, &a);
+        assert!(!replaced.is_empty(), "{r}");
+        for t in &replaced {
+            assert_eq!(t["confirmations"], json!(0));
+            assert_eq!(t["trusted"], json!(false));
+            assert_eq!(t["walletconflicts"], json!([tb]));
+            assert_eq!(t["mempoolconflicts"], json!([]));
+            assert!(t.get("replaced_by_txid").is_none());
+        }
+        let replacement = listed(&r, &b);
+        assert!(!replacement.is_empty());
+        for t in &replacement {
+            assert_eq!(t["trusted"], json!(true));
+            assert_eq!(t["walletconflicts"], json!([ta]));
+        }
+        // What Cormorant asks next: the replaced one is not in the mempool, the other is.
+        let err = dispatch(&s, Some("cormorant"), "getmempoolentry", &json!([ta])).await.unwrap_err();
+        assert_eq!(err.code, -5);
+        dispatch(&s, Some("cormorant"), "getmempoolentry", &json!([tb])).await.unwrap();
+        let tx = dispatch(&s, Some("cormorant"), "gettransaction", &json!([ta, true, false])).await.unwrap();
+        assert_eq!(tx["confirmations"], json!(0));
+        assert_eq!(tx["trusted"], json!(false));
+        assert_eq!(tx["walletconflicts"], json!([tb]));
+        let tx = dispatch(&s, Some("cormorant"), "gettransaction", &json!([tb, true, false])).await.unwrap();
+        assert_eq!(tx["trusted"], json!(true));
+        assert_eq!(tx["walletconflicts"], json!([ta]));
+    }
+
+    #[tokio::test]
+    async fn once_the_replacement_confirms_the_replaced_send_is_listed_at_minus_one() {
+        let (s, e, a, b) = replaced_send().await;
+        crate::engine::rbf_support::confirm(&e, &b, 2).await;
+        let (ta, tb) = (a.compute_txid().to_string(), b.compute_txid().to_string());
+        let r = dispatch(&s, Some("cormorant"), "listsinceblock", &json!([null, 1, true, true, true])).await.unwrap();
+        let replaced = listed(&r, &a);
+        // Core lists only its sends: a receive of it at a negative depth is left out.
+        assert!(!replaced.is_empty() && replaced.iter().all(|t| t["category"] == json!("send")), "{r}");
+        for t in &replaced {
+            assert_eq!(t["confirmations"], json!(-1));
+            assert_eq!(t["trusted"], json!(false));
+            assert_eq!(t["walletconflicts"], json!([tb]));
+            assert!(t.get("blockhash").is_none_or(Value::is_null));
+        }
+        for t in &listed(&r, &b) {
+            assert_eq!(t["confirmations"], json!(1));
+            assert!(t.get("trusted").is_none(), "Core prints trusted only unconfirmed");
+            assert_eq!(t["walletconflicts"], json!([ta]));
+        }
+        let tx = dispatch(&s, Some("cormorant"), "gettransaction", &json!([ta, true, false])).await.unwrap();
+        assert_eq!(tx["confirmations"], json!(-1));
+        assert_eq!(tx["walletconflicts"], json!([tb]));
+        assert!(tx["details"].as_array().unwrap().iter().all(|d| d["category"] == json!("send")));
+    }
+
+    #[tokio::test]
+    async fn the_page_counts_a_replaced_send_once() {
+        let (s, _e, _a, _b) = replaced_send().await;
+        let status = dispatch(&s, None, "getscanstatus", &json!([])).await.unwrap();
+        assert_eq!(status[0]["txs"], json!(2), "the funding and the replacement");
     }
 }

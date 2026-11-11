@@ -50,6 +50,7 @@ de cada script quedan en `scenarios/results/<marca de tiempo>/`) e imprime una t
 | `checkpoint`       | Nido muere (SIGKILL) o se apaga (RPC `stop`) a mitad de una recuperación: al arrancar sigue desde el punto de control guardado, con sus bloques pendientes, y la wallet tiene todos sus pagos, también uno fuera del lookahead |
 | `send-no-engine`   | Sin wallets (sin nodo), `sendrawtransaction` da el -9 de Core en lugar de un txid nunca emitido |
 | `mempool`          | Un pago sin confirmar aparece en la wallet (fallo conocido)             |
+| `rbf`              | Un autoenvío reemplazado por otro con más comisión (los dos por Nido) sale como en Core: antes de minar, el reemplazado con `trusted` false y los dos con `walletconflicts`; minado el reemplazo, el reemplazado a −1 confirmaciones |
 
 ## Escenarios con Sparrow
 
@@ -72,6 +73,7 @@ escenarios).
 | `sparrow-gap-limit`    | Un pago en el índice 30 no se ve con gap 20; con gap 50 sí, sin escaneo nuevo |
 | `sparrow-encrypted`    | Con contraseña no queda en claro ni la xpub ni las salidas; al reabrir, Sparrow recibe -28 hasta la contraseña; olvidarla borra las wallets y, al reabrir Sparrow, las vuelve a importar con el mismo saldo |
 | `sparrow-remove-again` | Una wallet borrada en Nido vuelve con el mismo saldo cuando Sparrow se conecta de nuevo (cerrar y abrir la wallet no basta: Cormorant recuerda lo importado mientras dura su conexión) |
+| `sparrow-rbf`          | Un autoenvío que Sparrow ya vio, reemplazado por otro con más comisión: Sparrow lo quita del historial y del saldo, antes y después de minar el reemplazo |
 
 Necesitan `tmux` y Sparrow Server. La ruta se toma de `SPARROW_BIN` y, por defecto, es
 `~/.local/opt/sparrowserver-2.5.6/Sparrow/bin/Sparrow`. Si falta cualquiera de los dos, el

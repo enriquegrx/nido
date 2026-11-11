@@ -5,7 +5,7 @@
 //! transactions, balance) to answer Cormorant, and broadcasts through the scanner's node.
 //! No full node.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -16,7 +16,7 @@ use anyhow::{anyhow, Result};
 use bdk_kyoto::{HashCheckpoint, Requester};
 use bdk_wallet::bitcoin::hashes::{sha256, Hash};
 use bdk_wallet::bitcoin::{consensus, Address, BlockHash, Network, ScriptBuf, Transaction, Txid};
-use bdk_wallet::chain::{ChainPosition, Merge};
+use bdk_wallet::chain::{ChainPosition, ConfirmationBlockTime, Indexer, Merge};
 use bdk_wallet::{ChangeSet, KeychainKind, Wallet};
 
 use tokio::sync::Mutex;
@@ -47,6 +47,15 @@ pub struct TxInfo {
     pub parent_descs: Vec<String>, // keychain descriptor, only on `receive` entries
     pub fee_btc: Option<f64>,      // negative tx fee, only on `send` entries
     pub hex: String,
+    /// Wallet txs spending an input this one spends (Core's `walletconflicts`).
+    pub walletconflicts: Vec<Txid>,
+    /// For a tx out because an ancestor was replaced: what replaced it (Core's
+    /// `mempoolconflicts`).
+    pub mempoolconflicts: Vec<Txid>,
+    /// Core's `trusted`, which it prints only for unconfirmed txs: None once confirmed.
+    pub trusted: Option<bool>,
+    /// Replaced: out of the wallet's view of the chain and mempool, kept only to be listed.
+    pub replaced: bool,
 }
 
 /// A mempool entry as Cormorant's `getmempoolentry` needs it (fields it consumes).
@@ -803,14 +812,20 @@ impl Engine {
         w.local_chain().get(height).map(|cp| cp.hash())
     }
 
-    /// All wallet transactions as per-output `listtransactions` entries.
+    /// All wallet transactions as per-output `listtransactions` entries: those in the
+    /// wallet's view of the chain and mempool, and, as Core keeps them, those replaced.
     pub async fn transactions(&self) -> Vec<TxInfo> {
         let w = self.wallet.lock().await;
         let tip = w.latest_checkpoint().height();
+        let canonical = canonical_confirmations(&w, tip);
         let mut out = Vec::new();
         for wtx in w.transactions() {
-            let tx = wtx.tx_node.tx.as_ref();
-            out.extend(tx_to_entries(&w, tx, &wtx.chain_position, tip));
+            out.extend(standing_entries(&w, wtx.tx_node.tx.as_ref(), Some(&wtx.chain_position), &canonical, tip));
+        }
+        for node in w.tx_graph().full_txs() {
+            if !canonical.contains_key(&node.txid) && w.spk_index().is_tx_relevant(&node.tx) {
+                out.extend(standing_entries(&w, node.tx.as_ref(), None, &canonical, tip));
+            }
         }
         out
     }
@@ -819,9 +834,13 @@ impl Engine {
     pub async fn transaction(&self, txid: Txid) -> Vec<TxInfo> {
         let w = self.wallet.lock().await;
         let tip = w.latest_checkpoint().height();
-        match w.get_tx(txid) {
-            Some(wtx) => tx_to_entries(&w, wtx.tx_node.tx.as_ref(), &wtx.chain_position, tip),
-            None => Vec::new(),
+        let canonical = canonical_confirmations(&w, tip);
+        if let Some(wtx) = w.get_tx(txid) {
+            return standing_entries(&w, wtx.tx_node.tx.as_ref(), Some(&wtx.chain_position), &canonical, tip);
+        }
+        match w.tx_graph().get_tx(txid) {
+            Some(tx) if w.spk_index().is_tx_relevant(&tx) => standing_entries(&w, &tx, None, &canonical, tip),
+            _ => Vec::new(),
         }
     }
 
@@ -836,9 +855,17 @@ impl Engine {
 
     /// Record a transaction as unconfirmed if it is relevant to this wallet.
     /// Irrelevant txs are filtered out by BDK, so calling on every engine is safe.
+    /// A tx sent after one it conflicts with replaced it: it is seen later than that one,
+    /// even within the same second, so the wallet's view keeps the replacement.
     pub async fn track_unconfirmed(&self, tx: Transaction) {
         let mut g = self.wallet.lock().await;
-        g.apply_unconfirmed_txs(vec![(tx, now_unix())]);
+        let graph = g.tx_graph();
+        let seen = graph
+            .direct_conflicts(&tx)
+            .filter_map(|(_, other)| graph.get_tx_node(other)?.last_seen)
+            .map(|last| last + 1)
+            .fold(now_unix(), u64::max);
+        g.apply_unconfirmed_txs(vec![(tx, seen)]);
     }
 
     /// Mempool entry for `txid` if it is in this wallet and unconfirmed, else None.
@@ -900,6 +927,106 @@ impl Engine {
     }
 }
 
+/// Confirmations at `tip` of a tx at `pos`: 0 while unconfirmed.
+fn confirmations(pos: &ChainPosition<impl AnchorHeight>, tip: u32) -> i64 {
+    match pos {
+        ChainPosition::Confirmed { anchor, .. } => (tip as i64 - anchor.anchor_height() as i64 + 1).max(0),
+        _ => 0,
+    }
+}
+
+/// The wallet's view of the chain and mempool: its txs by txid, with their confirmations.
+fn canonical_confirmations(w: &Wallet, tip: u32) -> HashMap<Txid, i64> {
+    w.transactions().map(|wtx| (wtx.tx_node.txid, confirmations(&wtx.chain_position, tip))).collect()
+}
+
+/// Core's `walletconflicts`: the other wallet txs that spend an input of `tx`.
+fn wallet_conflicts(w: &Wallet, tx: &Transaction) -> Vec<Txid> {
+    let graph = w.tx_graph();
+    let mut txids: Vec<Txid> = graph
+        .direct_conflicts(tx)
+        .map(|(_, other)| other)
+        .filter(|other| graph.get_tx(*other).is_some_and(|o| w.spk_index().is_tx_relevant(&o)))
+        .collect();
+    txids.sort();
+    txids.dedup();
+    txids
+}
+
+/// For a tx out of the wallet's view: the txs in it that put it out, by spending an input
+/// of it or of one of its ancestors.
+fn replaced_by(w: &Wallet, tx: &Transaction, canonical: &HashMap<Txid, i64>) -> Vec<Txid> {
+    let graph = w.tx_graph();
+    let mut line: Vec<Arc<Transaction>> = vec![Arc::new(tx.clone())];
+    line.extend(graph.walk_ancestors(tx.clone(), |_, ancestor| Some(ancestor)));
+    let mut txids: Vec<Txid> = line
+        .iter()
+        .flat_map(|t| graph.direct_conflicts(t).map(|(_, other)| other).collect::<Vec<_>>())
+        .filter(|other| canonical.contains_key(other))
+        .collect();
+    txids.sort();
+    txids.dedup();
+    txids
+}
+
+/// Core's `trusted` for an unconfirmed tx in the wallet's view: it spends only the
+/// wallet's own outputs.
+fn spends_only_ours(w: &Wallet, tx: &Transaction) -> bool {
+    tx.input.iter().all(|i| {
+        w.tx_graph()
+            .get_txout(i.previous_output)
+            .is_some_and(|o| w.is_mine(o.script_pubkey.clone()))
+    })
+}
+
+/// The entries of a wallet tx with how it stands against the txs it conflicts with, as
+/// Core lists them: `pos` is its place in the wallet's view, None if it is out of it.
+///
+/// A replaced tx keeps its entries, untrusted, with the txs it conflicts with, and with
+/// minus the confirmations of the one that replaced it once that one confirms (Core shows
+/// -1 at one). A tx out of the view that nothing replaced (never seen, or evicted) stays
+/// out, as before. Cormorant drops from Sparrow a tx listed unconfirmed with conflicts and
+/// not in the mempool, or listed with negative confirmations; one no longer listed it keeps.
+fn standing_entries(
+    w: &Wallet,
+    tx: &Transaction,
+    pos: Option<&ChainPosition<ConfirmationBlockTime>>,
+    canonical: &HashMap<Txid, i64>,
+    tip: u32,
+) -> Vec<TxInfo> {
+    let walletconflicts = wallet_conflicts(w, tx);
+    let mut entries;
+    match pos {
+        Some(pos) => {
+            entries = tx_to_entries(w, tx, pos, tip);
+            let trusted = (!pos.is_confirmed()).then(|| spends_only_ours(w, tx));
+            for e in &mut entries {
+                e.walletconflicts = walletconflicts.clone();
+                e.trusted = trusted;
+            }
+        }
+        None => {
+            let by = replaced_by(w, tx, canonical);
+            if by.is_empty() && walletconflicts.is_empty() {
+                return Vec::new();
+            }
+            let depth = by.iter().filter_map(|t| canonical.get(t)).copied().max().unwrap_or(0);
+            // Out because an ancestor was replaced: Core names the replacement here.
+            let mempoolconflicts = if walletconflicts.is_empty() && depth == 0 { by } else { Vec::new() };
+            let unconfirmed = ChainPosition::<ConfirmationBlockTime>::Unconfirmed { first_seen: None, last_seen: None };
+            entries = tx_to_entries(w, tx, &unconfirmed, tip);
+            for e in &mut entries {
+                e.confirmations = -depth;
+                e.walletconflicts = walletconflicts.clone();
+                e.mempoolconflicts = mempoolconflicts.clone();
+                e.trusted = Some(false);
+                e.replaced = true;
+            }
+        }
+    }
+    entries
+}
+
 /// Build the per-output `listtransactions` entries for a tx, matching Bitcoin Core.
 ///
 /// When the wallet funded the tx (`is_send`), Core emits a `send` entry for every
@@ -918,13 +1045,10 @@ fn tx_to_entries(
     let (sent, _received) = wallet.sent_and_received(tx);
     let is_send = sent.to_sat() > 0;
 
-    let (height, blockhash, confirmations) = match pos {
-        ChainPosition::Confirmed { anchor, .. } => {
-            let h = anchor.anchor_height();
-            let bh = anchor.anchor_hash();
-            (Some(h), Some(bh), (tip as i64 - h as i64 + 1).max(0))
-        }
-        _ => (None, None, 0),
+    let confirmations = confirmations(pos, tip);
+    let (height, blockhash) = match pos {
+        ChainPosition::Confirmed { anchor, .. } => (Some(anchor.anchor_height()), Some(anchor.anchor_hash())),
+        _ => (None, None),
     };
 
     let hex = consensus::encode::serialize_hex(tx);
@@ -960,6 +1084,10 @@ fn tx_to_entries(
                 parent_descs: Vec::new(),
                 fee_btc,
                 hex: hex.clone(),
+                walletconflicts: Vec::new(),
+                mempoolconflicts: Vec::new(),
+                trusted: None,
+                replaced: false,
             });
         }
 
@@ -980,6 +1108,10 @@ fn tx_to_entries(
                 parent_descs,
                 fee_btc: None,
                 hex: hex.clone(),
+                walletconflicts: Vec::new(),
+                mempoolconflicts: Vec::new(),
+                trusted: None,
+                replaced: false,
             });
         }
     }
@@ -1744,5 +1876,192 @@ mod tests {
     fn thin_update_without_chain_is_a_noop() {
         let thin = thin_update(bdk_wallet::Update::default(), &BTreeSet::new()).unwrap();
         assert!(thin.chain.is_none());
+    }
+}
+
+/// Wallets with a replaced (RBF) send, for the tests of the engine and of the RPC methods.
+#[cfg(test)]
+pub(crate) mod rbf_support {
+    use super::*;
+    use bdk_wallet::bitcoin::{absolute, transaction, Amount, OutPoint, TxIn, TxOut};
+    use bdk_wallet::chain::{BlockId, ConfirmationBlockTime, TxUpdate};
+
+    pub fn block_id(h: u32) -> BlockId {
+        BlockId { height: h, hash: BlockHash::hash(&h.to_le_bytes()) }
+    }
+
+    /// An engine on fixed regtest keys, with no node and no data dir.
+    pub fn engine() -> Engine {
+        use bdk_wallet::bitcoin::bip32::{Xpriv, Xpub};
+        let secp = bdk_wallet::bitcoin::secp256k1::Secp256k1::new();
+        let xpub = Xpub::from_priv(&secp, &Xpriv::new_master(Network::Regtest, &[9; 32]).unwrap());
+        Engine::open(
+            &format!("wpkh({xpub}/0/*)"),
+            &format!("wpkh({xpub}/1/*)"),
+            Network::Regtest,
+            HashCheckpoint::from_genesis(Network::Regtest),
+            10,
+            None,
+            Arc::new(ScanLink::default()),
+        )
+        .unwrap()
+    }
+
+    /// Confirm `tx` in the block at `height`, which becomes the wallet's tip.
+    pub async fn confirm(engine: &Engine, tx: &Transaction, height: u32) {
+        let mut w = engine.wallet.lock().await;
+        let cp = w.latest_checkpoint().insert(block_id(height));
+        let mut tx_update = TxUpdate::default();
+        tx_update
+            .anchors
+            .insert((ConfirmationBlockTime { block_id: block_id(height), confirmation_time: 0 }, tx.compute_txid()));
+        tx_update.txs.push(Arc::new(tx.clone()));
+        w.apply_update(bdk_wallet::Update { tx_update, chain: Some(cp), ..Default::default() }).unwrap();
+    }
+
+    /// A block at `height` with nothing of the wallet: it only moves the tip.
+    pub async fn extend(engine: &Engine, height: u32) {
+        let mut w = engine.wallet.lock().await;
+        let cp = w.latest_checkpoint().insert(block_id(height));
+        w.apply_update(bdk_wallet::Update { chain: Some(cp), ..Default::default() }).unwrap();
+    }
+
+    /// A payment of 50 000 sat to the wallet's first address, confirmed at `height`.
+    pub async fn fund(engine: &Engine, height: u32) -> OutPoint {
+        let spk = engine.wallet.lock().await.peek_address(KeychainKind::External, 0).script_pubkey();
+        let tx = Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![TxIn { previous_output: OutPoint::null(), ..Default::default() }],
+            output: vec![TxOut { value: Amount::from_sat(50_000), script_pubkey: spk }],
+        };
+        confirm(engine, &tx, height).await;
+        OutPoint::new(tx.compute_txid(), 0)
+    }
+
+    /// A replaceable spend of `prev` paying 30 000 sat away and the rest, less `fee`, back
+    /// to the wallet's change.
+    pub async fn spend(engine: &Engine, prev: OutPoint, fee: u64) -> Transaction {
+        let change = engine.wallet.lock().await.peek_address(KeychainKind::Internal, 0).script_pubkey();
+        let away = ScriptBuf::from_hex("00140000000000000000000000000000000000000001").unwrap();
+        Transaction {
+            version: transaction::Version::TWO,
+            lock_time: absolute::LockTime::ZERO,
+            input: vec![TxIn {
+                previous_output: prev,
+                sequence: bdk_wallet::bitcoin::Sequence::ENABLE_RBF_NO_LOCKTIME,
+                ..Default::default()
+            }],
+            output: vec![
+                TxOut { value: Amount::from_sat(30_000), script_pubkey: away },
+                TxOut { value: Amount::from_sat(20_000 - fee), script_pubkey: change },
+            ],
+        }
+    }
+
+    /// `tx` seen unconfirmed at unix time `at`.
+    pub async fn seen_at(engine: &Engine, tx: &Transaction, at: u64) {
+        engine.wallet.lock().await.apply_unconfirmed_txs(vec![(tx.clone(), at)]);
+    }
+}
+
+#[cfg(test)]
+mod rbf_tests {
+    use super::rbf_support::*;
+    use super::*;
+
+    fn of(entries: &[TxInfo], txid: Txid) -> Vec<&TxInfo> {
+        entries.iter().filter(|t| t.txid == txid).collect()
+    }
+
+    #[tokio::test]
+    async fn a_replaced_send_is_listed_with_its_replacement_as_in_core() {
+        let e = engine();
+        let prev = fund(&e, 1).await;
+        let a = spend(&e, prev, 1_000).await;
+        let b = spend(&e, prev, 2_000).await;
+        e.track_unconfirmed(a.clone()).await;
+        e.track_unconfirmed(b.clone()).await;
+        let (ta, tb) = (a.compute_txid(), b.compute_txid());
+
+        let all = e.transactions().await;
+        let replaced = of(&all, ta);
+        assert!(!replaced.is_empty(), "the replaced send is still listed, as Core lists it");
+        for t in &replaced {
+            assert_eq!(t.confirmations, 0);
+            assert_eq!(t.walletconflicts, vec![tb]);
+            assert_eq!(t.trusted, Some(false));
+            assert!(t.replaced);
+        }
+        let replacement = of(&all, tb);
+        assert!(!replacement.is_empty());
+        for t in &replacement {
+            assert_eq!(t.confirmations, 0);
+            assert_eq!(t.walletconflicts, vec![ta]);
+            assert_eq!(t.trusted, Some(true));
+            assert!(!t.replaced);
+        }
+        // gettransaction of either.
+        assert_eq!(e.transaction(ta).await.first().map(|t| t.walletconflicts.clone()), Some(vec![tb]));
+        assert_eq!(e.transaction(tb).await.first().map(|t| t.walletconflicts.clone()), Some(vec![ta]));
+        // The mempool only holds the replacement.
+        assert!(e.mempool_entry(ta).await.is_none());
+        assert!(e.mempool_entry(tb).await.is_some());
+    }
+
+    #[tokio::test]
+    async fn once_the_replacement_confirms_the_replaced_send_goes_negative() {
+        let e = engine();
+        let prev = fund(&e, 1).await;
+        let a = spend(&e, prev, 1_000).await;
+        let b = spend(&e, prev, 2_000).await;
+        e.track_unconfirmed(a.clone()).await;
+        e.track_unconfirmed(b.clone()).await;
+        confirm(&e, &b, 2).await;
+        let (ta, tb) = (a.compute_txid(), b.compute_txid());
+
+        let all = e.transactions().await;
+        assert!(!of(&all, ta).is_empty(), "the replaced send is still listed");
+        for t in of(&all, ta) {
+            assert_eq!(t.confirmations, -1, "Core: minus the confirmations of the replacement");
+            assert_eq!(t.trusted, Some(false));
+            assert_eq!(t.walletconflicts, vec![tb]);
+            assert!(t.blockhash.is_none());
+        }
+        for t in of(&all, tb) {
+            assert_eq!(t.confirmations, 1);
+            assert_eq!(t.trusted, None, "Core prints trusted only for unconfirmed txs");
+            assert_eq!(t.walletconflicts, vec![ta]);
+        }
+        extend(&e, 3).await;
+        let all = e.transactions().await;
+        assert!(of(&all, ta).iter().all(|t| t.confirmations == -2));
+        assert_eq!(e.transaction(ta).await.first().map(|t| t.confirmations), Some(-2));
+    }
+
+    #[tokio::test]
+    async fn a_send_sent_after_the_one_it_replaces_wins_even_in_the_same_second() {
+        let e = engine();
+        let prev = fund(&e, 1).await;
+        let a = spend(&e, prev, 1_000).await;
+        let b = spend(&e, prev, 2_000).await;
+        // The first one seen a little ahead of our clock (or in the same second).
+        seen_at(&e, &a, now_unix() + 100).await;
+        e.track_unconfirmed(b.clone()).await;
+        assert!(e.mempool_entry(b.compute_txid()).await.is_some(), "the later broadcast is the one in the mempool");
+        assert!(e.mempool_entry(a.compute_txid()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_wallet_without_replacements_lists_what_it_listed_before() {
+        let e = engine();
+        let prev = fund(&e, 1).await;
+        let a = spend(&e, prev, 1_000).await;
+        e.track_unconfirmed(a.clone()).await;
+        let all = e.transactions().await;
+        assert_eq!(all.len(), 4, "funding receive + 2 sends + change receive");
+        assert!(all.iter().all(|t| t.walletconflicts.is_empty() && t.mempoolconflicts.is_empty() && !t.replaced));
+        assert!(of(&all, a.compute_txid()).iter().all(|t| t.trusted == Some(true)));
+        assert!(of(&all, prev.txid).iter().all(|t| t.trusted.is_none() && t.confirmations == 1));
     }
 }

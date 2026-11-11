@@ -11,7 +11,8 @@ sys.dont_write_bytecode = True  # no __pycache__ in the repo
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from harness import CORE_WALLET, SCAN_LOG, SCRIPT_TYPES, fail, log, run, wait_until  # noqa: E402,E501
+from harness import (CORE_WALLET, SCAN_LOG, SCRIPT_TYPES, ScenarioFailed, fail, log,  # noqa: E402
+                     run, wait_until)
 
 
 def same_as_bitcoind(bitcoind, wallet):
@@ -312,9 +313,55 @@ def remove_again(bitcoind, nido, sparrow):
     return f"sparrow-remove-again: txs={view['txs']} balance={view['balance'] / 1e8:.8f}"
 
 
+def rbf(bitcoind, nido, sparrow):
+    """A self-send seen by Sparrow, then replaced by a fee bump (both sent through Nido):
+    Sparrow drops the replaced one from its history and balance, before and after the
+    replacement is mined (bug: it kept it and added it to the balance)."""
+    open_wallet_with_history(bitcoind, nido, sparrow)
+    seen = {}
+
+    def shows(txs, balance=None):
+        """`until` predicate that also keeps the last view, for the failure message."""
+        def check(view):
+            seen.update(view)
+            return view["txs"] == txs and (balance is None or view["balance"] == balance)
+        return check
+
+    def wait_view(what, txs, balance=None):
+        try:
+            view = sparrow.transactions("w", until=shows(txs, balance))
+        except ScenarioFailed:
+            fail(f"{what}: Sparrow shows {seen}, expected txs={txs} balance={balance}")
+        log(f"  {what}: Sparrow balance={view['balance']} txs={view['txs']}")
+        return view
+
+    self_address = bitcoind.address("w", "wpkh")
+    a_hex = bitcoind.cli("-named", "send", f'outputs={{"{self_address}": 0.1}}', "fee_rate=2",
+                         "replaceable=true", "add_to_wallet=false", wallet="w")["hex"]
+    a = nido.rpc("sendrawtransaction", [a_hex], wallet="w").get("result")
+    if not a:
+        fail("Nido did not send A")
+    wait_until(lambda: bitcoind._try("getmempoolentry", a), 30, "A in bitcoind's mempool")
+    wait_until(lambda: bitcoind._try("-rpcwallet=w", "gettransaction", a), 30, "A in w")
+    wait_view("A seen", 2)
+    psbt = bitcoind.cli("-named", "psbtbumpfee", f"txid={a}", "fee_rate=10", wallet="w")["psbt"]
+    b_hex = bitcoind.cli("walletprocesspsbt", psbt, wallet="w")["hex"]
+    b = nido.rpc("sendrawtransaction", [b_hex], wallet="w").get("result")
+    if not b:
+        fail("Nido did not send B")
+    wait_until(lambda: bitcoind._try("getmempoolentry", b), 30, "B replacing A in bitcoind")
+    # The funding and B, with bitcoind's balance (B spends only w's coins), before and
+    # after B is mined.
+    wait_view("A replaced by B", 2, bitcoind.balance_sats("w"))
+    bitcoind.mine(1)
+    view = wait_view("B mined", 2, bitcoind.balance_sats("w"))
+    return f"sparrow-rbf: txs={view['txs']} balance={view['balance'] / 1e8:.8f}"
+
+
 SCENARIOS = {"types": types, "live": live, "spend": spend, "opreturn": opreturn,
              "nido-restart": nido_restart, "next-day": next_day, "two-wallets": two_wallets,
-             "gap-limit": gap_limit, "encrypted": encrypted, "remove-again": remove_again}
+             "gap-limit": gap_limit, "encrypted": encrypted, "remove-again": remove_again,
+             "rbf": rbf}
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in SCENARIOS:
