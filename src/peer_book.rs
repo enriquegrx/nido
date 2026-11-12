@@ -56,6 +56,11 @@ const CHECK_EVERY: Duration = Duration::from_secs(15);
 const STARVED_AFTER: Duration = Duration::from_secs(60);
 /// ...this many at a time.
 const MORE_PEERS: usize = 8;
+/// Onion peers that serve filters given to a node through a proxy, at its start and each
+/// time it starves.
+pub const MORE_ONIONS: usize = 4;
+/// At most this many onion peers are kept, in memory only.
+const MAX_ONIONS: usize = 256;
 /// Filters per second ranked for a peer never measured: an ordinary peer, so measured
 /// faster ones go before it and slower ones after.
 const UNMEASURED_SPEED: u32 = 500;
@@ -69,6 +74,9 @@ pub fn kyoto_order(peers: &[IpAddr]) -> Vec<IpAddr> {
     // Kyoto takes them with Vec::pop, last added first.
     peers.iter().rev().copied().collect()
 }
+
+/// An onion service peer: its public key and port.
+pub type Onion = ([u8; 32], u16);
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct Entry {
@@ -99,6 +107,28 @@ pub struct Offer {
     /// The sampled peer Kyoto dials first, if any; if it is not connected after a
     /// minute, the offer failed.
     probed: Vec<IpAddr>,
+    /// Onion peers for `add_peer` after `peers`, so tried before them.
+    pub onions: Vec<Onion>,
+    /// The node goes through a proxy, so it can reach onion peers.
+    proxied: bool,
+}
+
+impl Offer {
+    /// The node goes through a proxy: `onions` go first, since an exit relay often cannot
+    /// reach the IP peers, so the first IP not connecting no longer says it failed.
+    pub fn through_proxy(&mut self, onions: Vec<Onion>) {
+        if !onions.is_empty() {
+            self.probed.clear();
+        }
+        self.onions = onions;
+        self.proxied = true;
+    }
+}
+
+/// A peer for Kyoto at `onion`, as announced in gossip: serving filters.
+pub fn onion_peer((key, port): Onion) -> TrustedPeer {
+    let services = ServiceFlags::NETWORK | ServiceFlags::WITNESS | ServiceFlags::COMPACT_FILTERS;
+    TrustedPeer::new(AddrV2::TorV3(key), Some(port), services)
 }
 
 pub struct PeerBook {
@@ -115,6 +145,11 @@ struct Inner {
     in_use: HashMap<u64, Vec<IpAddr>>,
     /// Peers each running node last reported connected, for the interface.
     connected: HashMap<u64, Vec<AddrV2>>,
+    /// Whether each running node that downloads filters has a filter peer now.
+    fed: HashMap<u64, bool>,
+    /// Onion peers that announced filters in some peer's gossip. Not stored: the file keeps
+    /// IPs, and Tails forgets it anyway.
+    onions: Vec<Onion>,
     next_node: u64,
 }
 
@@ -162,7 +197,7 @@ impl PeerBook {
         // Kyoto dials one peer while behind on headers, and the rest only once
         // synced, so only the first is sure to be tried within the probe.
         let probed = try_order.iter().take(1).filter(|ip| sample.contains(ip)).copied().collect();
-        Offer { node, peers: kyoto_order(&try_order), probed }
+        Offer { node, peers: kyoto_order(&try_order), probed, onions: Vec::new(), proxied: false }
     }
 
     /// Up to `n` more peers known to serve compact filters for `node`, none of the ones
@@ -268,6 +303,38 @@ impl PeerBook {
         let mut inner = self.lock();
         inner.in_use.remove(&node);
         inner.connected.remove(&node);
+        inner.fed.remove(&node);
+    }
+
+    /// Onion peers that announced filters, without repeats, up to `MAX_ONIONS`.
+    pub fn add_onions(&self, onions: &[Onion]) {
+        let mut inner = self.lock();
+        for onion in onions {
+            if inner.onions.len() < MAX_ONIONS && !inner.onions.contains(onion) {
+                inner.onions.push(*onion);
+            }
+        }
+    }
+
+    /// Onion peers kept.
+    pub fn onions(&self) -> usize {
+        self.lock().onions.len()
+    }
+
+    /// Up to `n` onion peers that serve filters at random, none of the ones in `offered`.
+    pub fn more_onions(&self, offered: &[Onion], n: usize) -> Vec<Onion> {
+        let fresh = self.lock().onions.iter().filter(|o| !offered.contains(o)).copied().collect();
+        crate::tor::pick(fresh, n)
+    }
+
+    /// Whether `node`, which downloads filters, has a filter peer now.
+    pub fn set_fed(&self, node: u64, fed: bool) {
+        self.lock().fed.insert(node, fed);
+    }
+
+    /// Some node that downloads filters has none to download them from: it is still looking.
+    pub fn searching(&self) -> bool {
+        self.lock().fed.values().any(|fed| !fed)
     }
 
     /// `node` is connected to `peers` now, onion ones too; cheap, kept in memory only.
@@ -378,29 +445,43 @@ impl Inner {
 }
 
 /// While the node behind `requester` runs, record its peers in `book`, and count a
-/// failed offer for the sampled peers it did not connect to.
-pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer) {
+/// failed offer for the sampled peers it did not connect to. A node that downloads
+/// `filters` also tells the book whether it has a filter peer.
+pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer, filters: bool) {
     tokio::time::sleep(PROBE_AFTER).await;
     let mut first = true;
     let mut offered = offer.peers.clone();
+    let mut offered_onions = offer.onions.clone();
     let mut observed: Option<tokio::time::Instant> = None;
     let mut starved_since: Option<tokio::time::Instant> = None;
     // peer_info fails once the node stops.
     while let Ok(info) = requester.peer_info().await {
         let now = tokio::time::Instant::now();
-        let (fed, filters) = filter_peers(&info);
+        let (fed, serving) = filter_peers(&info);
+        if filters {
+            book.set_fed(offer.node, fed);
+        }
         // Kyoto drops every peer that serves no filters, and once the peers it was given
         // are gone it dials random addresses, most of which serve none: a node left with
-        // no filter peer gets more of the book's.
+        // no filter peer gets more of the book's, and through a proxy more onion ones
+        // (the book has none without one).
         if starved(&mut starved_since, fed, now) {
             let more = book.more_filter_peers(offer.node, &offered, MORE_PEERS);
-            if !more.is_empty() {
-                tracing::info!(target: crate::logs::SAFE, "un nodo sin peers de filtros desde hace {} s; le doy {} de la libreta", STARVED_AFTER.as_secs(), more.len());
+            let onions = if offer.proxied { book.more_onions(&offered_onions, MORE_ONIONS) } else { Vec::new() };
+            if !more.is_empty() || !onions.is_empty() {
+                tracing::info!(target: crate::logs::SAFE,
+                    "un nodo sin peers de filtros desde hace {} s; le doy {} de la libreta y {} .onion",
+                    STARVED_AFTER.as_secs(), more.len(), onions.len()
+                );
             }
             for ip in &more {
                 let _ = requester.add_peer(TrustedPeer::from_ip(*ip));
             }
+            for onion in &onions {
+                let _ = requester.add_peer(onion_peer(*onion));
+            }
             offered.extend(more);
+            offered_onions.extend(onions);
         }
         book.set_connected(offer.node, &info.iter().map(|(addr, _)| addr.clone()).collect::<Vec<_>>());
         let connected: Vec<IpAddr> = info.into_iter().filter_map(|(addr, _)| ip_of(addr)).collect();
@@ -411,7 +492,7 @@ pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer) {
                 first = false;
             }
             book.observe(offer.node, &connected);
-            book.serves_filters(&filters);
+            book.serves_filters(&serving);
             observed = Some(now);
         }
         tokio::time::sleep(CHECK_EVERY).await;
@@ -432,6 +513,11 @@ fn starved(since: &mut Option<tokio::time::Instant>, has_filter_peers: bool, now
     }
     *since = Some(now);
     true
+}
+
+/// Whether any of a node's peers (`peer_info`) serves filters, onion ones included.
+pub fn has_filter_peer(info: &[(AddrV2, ServiceFlags)]) -> bool {
+    filter_peers(info).0
 }
 
 /// Whether any peer serves filters, onion ones included, and the IPs of those that do: the
@@ -595,6 +681,50 @@ mod tests {
         assert_eq!(filter_peers(&[onion.clone(), plain.clone()]), (true, vec![]), "fed by an onion: not starved");
         assert_eq!(filter_peers(&[plain.clone()]), (false, vec![]));
         assert_eq!(filter_peers(&[onion, plain, served]), (true, ips(&["1.2.3.4"])), "the book keeps IPs");
+    }
+
+    #[test]
+    fn onion_peers_from_gossip_are_kept_once_and_offered_once_per_node() {
+        let dir = Scratch::new("onions");
+        let book = dir.book(&[]);
+        let (a, b) = (([7; 32], 8333), ([8; 32], 8333));
+        book.add_onions(&[a, b]);
+        book.add_onions(&[a]);
+        assert_eq!(book.onions(), 2);
+        let mut first = book.more_onions(&[], 4);
+        first.sort();
+        assert_eq!(first, vec![a, b]);
+        assert_eq!(book.more_onions(&[a], 4), vec![b], "none offered twice to a node");
+        assert_eq!(dir.book(&[]).onions(), 0, "kept in memory only: the file holds IPs");
+    }
+
+    #[test]
+    fn through_a_proxy_onion_peers_go_first_and_the_first_ip_is_not_judged() {
+        let dir = Scratch::new("proxied");
+        let book = dir.book(&[]);
+        book.observe(book.offer(1).node, &ips(&["1.2.3.4"]));
+        book.serves_filters(&ips(&["1.2.3.4"]));
+        let mut offer = book.offer_filter_peers(1);
+        offer.through_proxy(vec![([7; 32], 8333)]);
+        assert_eq!(offer.onions, vec![([7; 32], 8333)]);
+        assert!(offer.probed.is_empty(), "Kyoto dials the onion first, so the IP missing says nothing");
+        let mut plain = book.offer_filter_peers(1);
+        plain.through_proxy(Vec::new());
+        assert_eq!(plain.probed, ips(&["1.2.3.4"]), "no onion yet: the IP is dialed first as before");
+    }
+
+    #[test]
+    fn the_book_is_searching_while_a_filter_node_has_no_filter_peer() {
+        let dir = Scratch::new("searching");
+        let book = dir.book(&[]);
+        assert!(!book.searching(), "no node yet");
+        let (a, b) = (book.offer(1).node, book.offer(1).node);
+        book.set_fed(a, true);
+        assert!(!book.searching());
+        book.set_fed(b, false);
+        assert!(book.searching());
+        book.release(b);
+        assert!(!book.searching(), "a node that stopped no longer counts");
     }
 
     #[test]

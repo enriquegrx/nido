@@ -11,7 +11,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use bdk_wallet::bitcoin::consensus::{deserialize_partial, serialize};
-use bdk_wallet::bitcoin::p2p::address::Address;
+use bdk_wallet::bitcoin::p2p::address::{AddrV2, AddrV2Message, Address};
 use bdk_wallet::bitcoin::p2p::message::{NetworkMessage, RawNetworkMessage};
 use bdk_wallet::bitcoin::p2p::message_network::VersionMessage;
 use bdk_wallet::bitcoin::p2p::{Magic, ServiceFlags};
@@ -20,7 +20,7 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
 
-use crate::peer_book::PeerBook;
+use crate::peer_book::{Onion, PeerBook};
 use crate::tor::Target;
 
 /// Stop probing once the book holds this many filter peers.
@@ -52,15 +52,25 @@ const MAINNET_SEEDS: &[&str] = &[
 ];
 
 /// Fill `book` with filter peers, up to `TARGET`: from the DNS seeds, or through `proxy`
-/// from the gossip of onion peers. Only mainnet has seeds that filter by service.
+/// from the gossip of onion peers, which also gives the onion peers that serve filters (kept
+/// whatever the book holds: through Tor, IP peers often refuse the exit relay). Only mainnet
+/// has seeds that filter by service.
 pub async fn discover(book: Arc<PeerBook>, network: Network, proxy: Option<SocketAddr>) {
-    if network != Network::Bitcoin || book.filter_peers() >= TARGET {
+    if network != Network::Bitcoin || (proxy.is_none() && book.filter_peers() >= TARGET) {
         return;
     }
     let (candidates, source) = match proxy {
         None => (seed_candidates(MAINNET_SEEDS).await, "las semillas DNS"),
-        Some(_) => (gossip_candidates(network, proxy).await, "nodos .onion"),
+        Some(_) => {
+            let found = gossip_candidates(network, proxy).await;
+            book.add_onions(&found.onions);
+            tracing::info!(target: crate::logs::SAFE, "{} nodos .onion con filtros en la libreta", book.onions());
+            (found.ips, "nodos .onion")
+        }
     };
+    if book.filter_peers() >= TARGET {
+        return;
+    }
     let total = candidates.len();
     tracing::info!(target: crate::logs::SAFE, "sondeo de peers con filtros: {total} candidatas de {source}");
     let found = probe_into(&book, candidates, network, proxy, TARGET).await;
@@ -94,26 +104,42 @@ async fn seed_candidates(seeds: &[&str]) -> Vec<SocketAddr> {
     out
 }
 
+/// The addresses a peer's gossip gives that announce filters.
+#[derive(Debug, Default, PartialEq)]
+struct Gossip {
+    /// On the network's port: the book keeps IPs, and Kyoto dials that port.
+    ips: Vec<SocketAddr>,
+    /// Onion services, reached inside Tor with no exit relay, which often blocks peers.
+    onions: Vec<Onion>,
+}
+
 // Ask GOSSIP_PEERS of Core's onion peers, at once, for addresses that announce filters.
-async fn gossip_candidates(network: Network, proxy: Option<SocketAddr>) -> Vec<SocketAddr> {
+async fn gossip_candidates(network: Network, proxy: Option<SocketAddr>) -> Gossip {
     let mut asks = JoinSet::new();
     for peer in crate::tor::pick(crate::tor::onion_names(network), GOSSIP_PEERS) {
         asks.spawn(gossip(peer, network, proxy));
     }
-    let mut out: Vec<SocketAddr> = Vec::new();
+    let mut out = Gossip::default();
     while let Some(result) = asks.join_next().await {
-        for addr in result.unwrap_or_default() {
-            if !out.contains(&addr) {
-                out.push(addr);
+        let found = result.unwrap_or_default();
+        for addr in found.ips {
+            if !out.ips.contains(&addr) {
+                out.ips.push(addr);
+            }
+        }
+        for onion in found.onions {
+            if !out.onions.contains(&onion) {
+                out.onions.push(onion);
             }
         }
     }
-    crate::tor::pick(out, usize::MAX)
+    out.ips = crate::tor::pick(out.ips, usize::MAX);
+    out
 }
 
-// Complete the handshake with `peer`, send getaddr and keep the addresses of its answer that
-// announce filters on the network's port: the book keeps IPs, and Kyoto dials that port.
-async fn gossip(peer: Target, network: Network, proxy: Option<SocketAddr>) -> Vec<SocketAddr> {
+// Complete the handshake with `peer`, asking for addresses in addrv2 (the only format that
+// carries onion ones), send getaddr and keep the addresses of its answer that announce filters.
+async fn gossip(peer: Target, network: Network, proxy: Option<SocketAddr>) -> Gossip {
     let ask = async {
         let mut stream = dial(&peer, proxy).await?;
         let magic = Magic::from(network);
@@ -123,25 +149,49 @@ async fn gossip(peer: Target, network: Network, proxy: Option<SocketAddr>) -> Ve
         loop {
             let Some(message) = read_message(&mut stream, magic, MAX_ADDR_PAYLOAD).await? else { continue };
             match message {
-                NetworkMessage::Version(_) => stream.write_all(&send(NetworkMessage::Verack)).await.ok()?,
+                // BIP155: sendaddrv2 goes before the verack, or the peer ignores it.
+                NetworkMessage::Version(_) => {
+                    let reply = [send(NetworkMessage::SendAddrV2), send(NetworkMessage::Verack)].concat();
+                    stream.write_all(&reply).await.ok()?
+                }
                 NetworkMessage::Verack if !asked => {
                     asked = true;
                     stream.write_all(&send(NetworkMessage::GetAddr)).await.ok()?
                 }
                 NetworkMessage::Ping(nonce) => stream.write_all(&send(NetworkMessage::Pong(nonce))).await.ok()?,
                 // A single entry is the peer announcing itself, not the answer.
-                NetworkMessage::Addr(list) if list.len() > 1 => return Some(list),
+                NetworkMessage::Addr(list) if list.len() > 1 => {
+                    return Some(list.into_iter().filter_map(|(_, a)| v2_of(a)).collect::<Vec<_>>())
+                }
+                NetworkMessage::AddrV2(list) if list.len() > 1 => return Some(list),
                 _ => {}
             }
         }
     };
     let port = crate::tor_p2p::p2p_port(network);
     let list = tokio::time::timeout(step_timeout(proxy) * 4, ask).await.ok().flatten().unwrap_or_default();
-    list.into_iter()
-        .filter(|(_, a)| a.services.has(ServiceFlags::COMPACT_FILTERS) && a.services.has(ServiceFlags::WITNESS))
-        .filter_map(|(_, a)| a.socket_addr().ok())
-        .filter(|a| a.port() == port)
-        .collect()
+    let mut out = Gossip::default();
+    let serving = |s: ServiceFlags| s.has(ServiceFlags::COMPACT_FILTERS) && s.has(ServiceFlags::WITNESS);
+    for entry in list.into_iter().filter(|e| serving(e.services)) {
+        match entry.addr {
+            AddrV2::TorV3(key) => out.onions.push((key, entry.port)),
+            _ => match entry.socket_addr() {
+                Ok(addr) if addr.port() == port => out.ips.push(addr),
+                _ => {}
+            },
+        }
+    }
+    out
+}
+
+// An addr (v1) entry in the addrv2 shape, for a peer that ignored sendaddrv2.
+fn v2_of(entry: Address) -> Option<AddrV2Message> {
+    let addr = entry.socket_addr().ok()?;
+    let ip = match addr.ip() {
+        IpAddr::V4(v4) => AddrV2::Ipv4(v4),
+        IpAddr::V6(v6) => AddrV2::Ipv6(v6),
+    };
+    Some(AddrV2Message { time: 0, services: entry.services, addr: ip, port: addr.port() })
 }
 
 fn step_timeout(proxy: Option<SocketAddr>) -> Duration {
@@ -405,7 +455,54 @@ mod tests {
         let without: SocketAddr = "5.6.7.8:8333".parse().unwrap();
         let other_port: SocketAddr = "9.9.9.9:18333".parse().unwrap();
         let peer = gossiping_peer(vec![(with, filters()), (without, ServiceFlags::NETWORK), (other_port, filters())]).await;
-        assert_eq!(gossip(Target::Ip(peer), Network::Bitcoin, None).await, vec![with]);
+        assert_eq!(gossip(Target::Ip(peer), Network::Bitcoin, None).await, Gossip { ips: vec![with], onions: vec![] });
+    }
+
+    // A peer that answers `getaddr` in addrv2, as Core does once asked with `sendaddrv2`
+    // before the verack; without it, the onion entries could not be sent at all.
+    async fn addrv2_peer(entries: Vec<(AddrV2, u16, ServiceFlags)>) -> SocketAddr {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut stream, _) = listener.accept().await.unwrap();
+            let magic = Magic::from(Network::Bitcoin);
+            let send = |m: NetworkMessage| serialize(&RawNetworkMessage::new(magic, m));
+            let mut v2 = false;
+            while let Some(Some(message)) = read_message(&mut stream, magic, MAX_ADDR_PAYLOAD).await {
+                let reply = match message {
+                    NetworkMessage::Version(_) => {
+                        [send(NetworkMessage::Version(our_version(addr))), send(NetworkMessage::Verack)].concat()
+                    }
+                    NetworkMessage::SendAddrV2 => {
+                        v2 = true;
+                        continue;
+                    }
+                    NetworkMessage::GetAddr if v2 => {
+                        let list = entries
+                            .iter()
+                            .map(|(a, port, services)| AddrV2Message { time: 0, services: *services, addr: a.clone(), port: *port })
+                            .collect();
+                        send(NetworkMessage::AddrV2(list))
+                    }
+                    _ => continue,
+                };
+                let _ = stream.write_all(&reply).await;
+            }
+        });
+        addr
+    }
+
+    #[tokio::test]
+    async fn a_peer_s_gossip_gives_the_onion_peers_that_announce_filters() {
+        let ip = AddrV2::Ipv4("1.2.3.4".parse().unwrap());
+        let peer = addrv2_peer(vec![
+            (AddrV2::TorV3([7; 32]), 8333, filters()),
+            (AddrV2::TorV3([8; 32]), 8333, ServiceFlags::NETWORK | ServiceFlags::WITNESS),
+            (ip, 8333, filters()),
+        ])
+        .await;
+        let found = gossip(Target::Ip(peer), Network::Bitcoin, None).await;
+        assert_eq!(found, Gossip { ips: vec!["1.2.3.4:8333".parse().unwrap()], onions: vec![([7; 32], 8333)] });
     }
 
     #[tokio::test]

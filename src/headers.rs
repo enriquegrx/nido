@@ -311,7 +311,7 @@ async fn follow(
         let (node, client) = builder.build();
         let Client { requester, mut info_rx, mut warn_rx, mut event_rx } = client;
         let running = tokio::spawn(node.run());
-        tokio::spawn(peer_book::watch(peer_book.clone(), requester.clone(), offer));
+        tokio::spawn(peer_book::watch(peer_book.clone(), requester.clone(), offer, false));
         // Drain the logging channels so the node never waits on them.
         tokio::spawn(async move { while info_rx.recv().await.is_some() {} });
         tokio::spawn(async move {

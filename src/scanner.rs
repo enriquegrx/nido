@@ -53,6 +53,9 @@ const BLOCK_TIMEOUT: Duration = Duration::from_secs(2 * 60);
 /// stopped and another started, with fresh peers. The slowest start seen on mainnet, with
 /// no filter peer yet, took 3 min 20 s.
 const STALL_AFTER: Duration = Duration::from_secs(5 * 60);
+/// The same for a node with no filter peer yet: it is still looking for one (through Tor that
+/// can take many minutes), and a new node would start looking again from nothing.
+const SEARCH_STALL_AFTER: Duration = Duration::from_secs(20 * 60);
 /// How often the shared node is checked for a stall.
 const STALL_CHECK: Duration = Duration::from_secs(30);
 /// Filters checked again below where a stopped pass was, in case those blocks were
@@ -239,7 +242,10 @@ impl NodeConfig {
         // hand it the fastest peers the book knows serve filters, so the trial starts with
         // them. Once every one was tried, it tries them again rather than random addresses,
         // most of which do not serve filters.
-        let offer = self.peer_book.offer_filter_peers(1 + BOOK_PEERS);
+        let mut offer = self.peer_book.offer_filter_peers(1 + BOOK_PEERS);
+        if self.socks5.is_some() {
+            offer.through_proxy(self.peer_book.more_onions(&[], peer_book::MORE_ONIONS));
+        }
         let mut builder = Builder::new(self.network)
             .retry_whitelist()
             .maximum_connection_time(peer_book::ROTATE_AFTER);
@@ -252,6 +258,9 @@ impl NodeConfig {
         }
         for ip in &offer.peers {
             builder = builder.add_peer(TrustedPeer::from_ip(*ip));
+        }
+        for onion in &offer.onions {
+            builder = builder.add_peer(peer_book::onion_peer(*onion));
         }
         let headers = match (&self.headers, snapshot) {
             (Some(chain), true) => chain.snapshot_from(start.height).await,
@@ -273,7 +282,7 @@ impl NodeConfig {
             let _ = node.run().await;
         });
         let bip157::Client { requester, info_rx, warn_rx: _, event_rx } = client;
-        tokio::spawn(peer_book::watch(self.peer_book.clone(), requester.clone(), offer));
+        tokio::spawn(peer_book::watch(self.peer_book.clone(), requester.clone(), offer, !headers_only));
         let source = BlockSource { requester: requester.clone(), tor: self.tor.clone() };
         Started { requester, source, events: event_rx, info: info_rx }
     }
@@ -821,7 +830,15 @@ impl Task {
             return;
         }
         let idle = self.link.idle_secs();
-        if stalled(node.at_tip.is_some(), idle) {
+        // Only ask for the peers once it has gone the shorter limit.
+        if !stalled(node.at_tip.is_some(), idle, true) {
+            return;
+        }
+        let fed = match node.requester.peer_info().await {
+            Ok(info) => peer_book::has_filter_peer(&info),
+            Err(_) => true,
+        };
+        if stalled(node.at_tip.is_some(), idle, fed) {
             tracing::warn!(target: crate::logs::SAFE, "el nodo Kyoto compartido lleva {} s sin avanzar; lo arranco de nuevo", idle.unwrap_or(0));
             self.restart().await;
         }
@@ -1638,9 +1655,11 @@ fn record_info(peer_book: &PeerBook, link: &ScanLink, info: Info) {
 }
 
 /// Whether a node is stuck: still scanning toward the tip and `STALL_AFTER` without moving
-/// on. At the tip, no new filter only means no new block.
-fn stalled(at_tip: bool, idle_secs: Option<u64>) -> bool {
-    !at_tip && idle_secs.is_some_and(|idle| idle >= STALL_AFTER.as_secs())
+/// on, or `SEARCH_STALL_AFTER` while it has no filter peer (not `fed`). At the tip, no new
+/// filter only means no new block.
+fn stalled(at_tip: bool, idle_secs: Option<u64>, fed: bool) -> bool {
+    let limit = if fed { STALL_AFTER } else { SEARCH_STALL_AFTER };
+    !at_tip && idle_secs.is_some_and(|idle| idle >= limit.as_secs())
 }
 
 /// Where to ask for `hash`: a block carried from a stopped node, to the node started below
@@ -1728,10 +1747,19 @@ mod tests {
     #[test]
     fn a_node_is_stalled_only_while_scanning_toward_the_tip() {
         let limit = STALL_AFTER.as_secs();
-        assert!(!stalled(false, None), "no node yet");
-        assert!(!stalled(false, Some(limit - 1)));
-        assert!(stalled(false, Some(limit)));
-        assert!(!stalled(true, Some(limit * 10)), "at the tip it waits for the next block");
+        assert!(!stalled(false, None, true), "no node yet");
+        assert!(!stalled(false, Some(limit - 1), true));
+        assert!(stalled(false, Some(limit), true));
+        assert!(!stalled(true, Some(limit * 10), true), "at the tip it waits for the next block");
+    }
+
+    #[test]
+    fn a_node_still_looking_for_a_filter_peer_is_given_longer() {
+        let (limit, searching) = (STALL_AFTER.as_secs(), SEARCH_STALL_AFTER.as_secs());
+        assert!(!stalled(false, Some(limit), false), "a new node would start looking again");
+        assert!(!stalled(false, Some(searching - 1), false));
+        assert!(stalled(false, Some(searching), false), "a node stuck looking gets a fresh sample in the end");
+        assert!(!stalled(true, Some(searching * 10), false));
     }
 
     #[test]

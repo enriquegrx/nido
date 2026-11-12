@@ -781,11 +781,15 @@ pub async fn dispatch(
             tracing::info!(target: crate::logs::SAFE, "wallet olvidada; quedan {}", guard.len());
             Ok(json!(true))
         }
-        // Nido's own: the P2P peers, for a graphical client.
+        // Nido's own: the P2P peers, for a graphical client. `searching`: a node that
+        // downloads filters has no peer to download them from yet; `proxy`: through one.
         "getpeerstatus" => Ok(json!({
             "connected": state.peer_book.connected(),
             "known": state.peer_book.known(),
             "filter_peers": state.peer_book.filter_peers(),
+            "onion_filter_peers": state.peer_book.onions(),
+            "searching": state.peer_book.searching(),
+            "proxy": state.socks5.is_some(),
         })),
         // Nido's own: what the data dir takes on disk (headers, wallets, peers, filters).
         // Nido's own: what the data dir takes on disk, by kind, and the most it ever took.
@@ -2486,7 +2490,21 @@ mod tests {
         s.peer_book.set_connected(offer.node, &[bip157::AddrV2::Ipv4("1.2.3.4".parse().unwrap())]);
         s.peer_book.observe(offer.node, &["1.2.3.4".parse().unwrap()]);
         let status = dispatch(&s, None, "getpeerstatus", &json!([])).await.unwrap();
-        assert_eq!(status, json!({"connected": 1, "known": 1, "filter_peers": 0}));
+        assert_eq!(
+            status,
+            json!({"connected": 1, "known": 1, "filter_peers": 0, "onion_filter_peers": 0, "searching": false, "proxy": false})
+        );
+    }
+
+    #[tokio::test]
+    async fn peer_status_says_when_a_node_is_still_looking_for_filter_peers_through_a_proxy() {
+        let mut s = state();
+        s.socks5 = Some("127.0.0.1:9050".parse().unwrap());
+        let offer = s.peer_book.offer_filter_peers(1);
+        s.peer_book.set_fed(offer.node, false);
+        s.peer_book.add_onions(&[([7; 32], 8333)]);
+        let status = dispatch(&s, None, "getpeerstatus", &json!([])).await.unwrap();
+        assert_eq!((&status["searching"], &status["proxy"], &status["onion_filter_peers"]), (&json!(true), &json!(true), &json!(1)));
     }
 
     // Sparrow's "Scan for previous transactions?" re-imports the SAME descriptor with an

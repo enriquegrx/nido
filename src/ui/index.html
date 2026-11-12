@@ -530,6 +530,11 @@ const EN = {
   "Descargando las cabeceras de la cadena. Después Nido podrá buscar las transacciones de tus wallets.": "Downloading the chain's headers. Then Nido can look for your wallets' transactions.",
   "esperando red": "waiting for network",
   "La red tarda en responder; Nido lo sigue intentando con otros nodos.": "The network is slow to answer; Nido keeps trying with other nodes.",
+  "buscando nodos": "looking for nodes",
+  "Nido sigue buscando nodos que den filtros compactos por Tor. En Tails o Whonix puede tardar varios minutos; no se ha colgado.": "Nido is still looking for nodes that serve compact filters over Tor. On Tails or Whonix this can take several minutes; it has not hung.",
+  "Nido sigue buscando nodos que den filtros compactos. Puede tardar unos minutos; no se ha colgado.": "Nido is still looking for nodes that serve compact filters. This can take a few minutes; it has not hung.",
+  "Buscando nodos que den filtros desde hace {d}. Nido lo sigue intentando, también con nodos .onion.": "Looking for nodes that serve filters for {d}. Nido keeps trying, onion nodes too.",
+  "Buscando nodos que den filtros desde hace {d}. Nido lo sigue intentando con otros nodos.": "Looking for nodes that serve filters for {d}. Nido keeps trying with other nodes.",
   "sincronizando": "syncing",
   "Buscando las transacciones de {what}. Sparrow las mostrará al terminar; puedes cerrar esta página.": "Looking for the transactions of {what}. Sparrow will show them when it is done; you can close this page.",
   "una wallet": "one wallet",
@@ -1062,8 +1067,13 @@ function renderDetail() {
     parts.unshift(tabs);
   }
   if (w.idle_secs >= 60) {
-    parts.push(el("div", "notice",
-      t("No llegan datos de la red desde hace {d}. Nido cambiará de nodo él solo si sigue así.", { d: duration(w.idle_secs) })));
+    const d = duration(w.idle_secs);
+    const text = !view.peers?.searching
+      ? t("No llegan datos de la red desde hace {d}. Nido cambiará de nodo él solo si sigue así.", { d })
+      : view.peers.proxy
+        ? t("Buscando nodos que den filtros desde hace {d}. Nido lo sigue intentando, también con nodos .onion.", { d })
+        : t("Buscando nodos que den filtros desde hace {d}. Nido lo sigue intentando con otros nodos.", { d });
+    parts.push(el("div", "notice", text));
   }
   box.replaceChildren(...parts);
 }
@@ -1118,6 +1128,12 @@ function overall() {
   const busy = wallets.filter((w) => w.state !== "synced");
   if (chain.headers === 0 || (chain.initialblockdownload && !wallets.length)) {
     return { cls: "warn", label: t("cabeceras"), text: t("Descargando las cabeceras de la cadena. Después Nido podrá buscar las transacciones de tus wallets.") };
+  }
+  // Still looking for a filter peer is slow, not broken: say so, or it looks hung.
+  if (busy.length && view.peers?.searching) {
+    return { cls: "warn", label: t("buscando nodos"), text: view.peers.proxy
+      ? t("Nido sigue buscando nodos que den filtros compactos por Tor. En Tails o Whonix puede tardar varios minutos; no se ha colgado.")
+      : t("Nido sigue buscando nodos que den filtros compactos. Puede tardar unos minutos; no se ha colgado.") };
   }
   if (wallets.some((w) => w.idle_secs >= 60)) return { cls: "bad", label: t("esperando red"), text: t("La red tarda en responder; Nido lo sigue intentando con otros nodos.") };
   if (busy.length) {
