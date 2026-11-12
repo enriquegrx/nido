@@ -861,6 +861,8 @@ pub async fn dispatch(
                 .map(|n| (n.to_string(), json!(crate::desktop::default_port(n))))
                 .collect();
             Ok(json!({
+                // Shown in the top bar, so a screenshot tells which version a tester runs.
+                "version": env!("CARGO_PKG_VERSION"),
                 "switchable": state.desktop.is_some(),
                 "password_changeable": state.password_dir.is_some(),
                 "supervised": state.desktop.as_ref().is_some_and(|d| d.supervised),
@@ -1925,6 +1927,13 @@ mod tests {
         let info = dispatch(&state(), None, "getappinfo", &json!([])).await.unwrap();
         assert_eq!(info["password_changeable"], json!(false));
         assert!(crate::rpc::authorized(&state(), &basic("u:p")));
+    }
+
+    #[tokio::test]
+    async fn the_app_info_says_which_version_runs_even_while_locked() {
+        let info = dispatch(&state(), None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["version"], json!(env!("CARGO_PKG_VERSION")));
+        assert!(ALLOWED_WHILE_LOCKED.contains(&"getappinfo"));
     }
 
     #[tokio::test]

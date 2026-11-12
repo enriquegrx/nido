@@ -85,6 +85,7 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 .ws button.on { color: var(--bg); background: var(--accent); font-weight: 700; }
 .ws button .n { opacity: .75; margin-right: 4px; }
 .ws button.on .n { opacity: 1; }
+.ver { opacity: .6; font-size: .9em; white-space: nowrap; }
 .clock { position: absolute; left: 50%; transform: translateX(-50%); color: var(--fg-bright); }
 .tray { margin-left: auto; display: flex; gap: 14px; color: var(--fg-dim); }
 .tray span b { color: var(--fg); font-weight: 400; }
@@ -253,6 +254,7 @@ ol li { margin: 0 0 6px; }
     <button data-ws="2"><span class="n">2</span><span class="t">nido</span></button>
     <button data-ws="3"><span class="n">3</span><span class="t">conectar</span></button>
   </div>
+  <span class="ver" id="bar-version"></span>
   <div class="clock" id="clock"></div>
   <div class="tray">
     <button class="opt trayb" id="tray-lang" title="idioma · language"></button>
@@ -1876,6 +1878,7 @@ async function refresh() {
   try {
     // Locked, the rest waits for the password.
     const app = await rpc("getappinfo");
+    $("bar-version").textContent = app.version ? `v${app.version}` : "";
     if (app.supervised && view.zoom === undefined) {
       applyZoom(app.zoom || 1);
       $("zoom-keys").textContent = /Mac/.test(navigator.platform) ? "⌘ + · − · 0" : "ctrl + · − · 0";
