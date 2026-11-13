@@ -674,6 +674,7 @@ pub async fn dispatch(
         // Nido's own: where the scan of each wallet stands, for a graphical client.
         "getscanstatus" => {
             let mut out = Vec::new();
+            let stored = state.all_descriptors();
             for e in engines(state).await {
                 let mut v = match e.scan_state().await {
                     ScanState::Scanning { from, height, tip } => {
@@ -705,6 +706,15 @@ pub async fn dispatch(
                 v["fingerprint"] = json!(fingerprint_of(e.external()));
                 v["start"] = json!(e.start_height());
                 v["full_from"] = json!(full_scan_from(e.external(), state.network_kind).0);
+                // Imported with "now" (Sparrow had no birth date for it): Nido looks only for
+                // new payments, and the page says so in case the wallet already had funds.
+                let plain = |d: &str| d.split('#').next().unwrap_or("").to_string();
+                let own: Vec<Value> = stored
+                    .iter()
+                    .filter(|d| d.get("desc").and_then(Value::as_str).map(plain) == Some(plain(e.external())))
+                    .cloned()
+                    .collect();
+                v["since_now"] = json!(state.birthday.is_none() && pair_birthday(state, &own) == Some(Birthday::Now));
                 // The accounts of one seed share `seed`, so the page shows them as one wallet.
                 if let Some((seed, n)) = account_of(e.external()) {
                     v["seed"] = json!(seed.to_string());
@@ -1600,6 +1610,26 @@ mod tests {
         dispatch(&s, Some("cormorant"), "importdescriptors", &json!([both])).await.unwrap();
         let status = dispatch(&s, None, "getscanstatus", &json!([])).await.unwrap();
         assert_eq!(status.as_array().unwrap().len(), 2, "account 1 is not left out: {status}");
+    }
+
+    #[tokio::test]
+    async fn a_wallet_imported_without_a_birth_date_says_so() {
+        let s = state();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+        let both: Vec<Value> = [account(7, 0, json!("now")), account(8, 0, json!(1_600_000_000))].concat();
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([both])).await.unwrap();
+        let status = dispatch(&s, None, "getscanstatus", &json!([])).await.unwrap();
+        let since_now = |seed: u8| {
+            let desc = account(seed, 0, json!(0))[0]["desc"].clone();
+            let id = engines_now(&s, &desc);
+            status.as_array().unwrap().iter().find(|w| w["wallet"] == json!(id)).unwrap()["since_now"].clone()
+        };
+        assert_eq!(since_now(7), json!(true), "imported with now: {status}");
+        assert_eq!(since_now(8), json!(false), "imported with a date: {status}");
+    }
+
+    fn engines_now(s: &AppState, desc: &Value) -> String {
+        s.engines.try_read().unwrap().iter().find(|e| e.external() == desc).unwrap().id().to_string()
     }
 
     #[tokio::test]

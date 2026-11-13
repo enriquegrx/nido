@@ -664,6 +664,7 @@ const EN = {
   "escanear todo": "scan everything",
   "volver a escanear": "scan again",
   "escanea desde {since}": "scans from {since}",
+  "Sparrow no dio la fecha de creación de esta wallet, así que Nido solo busca pagos desde que la añadiste. Si ya tenía fondos, escanéala desde {since}. ": "Sparrow gave no creation date for this wallet, so Nido only looks for payments since you added it. If it already had funds, scan it from {since}. ",
   "el bloque {n}": "block {n}",
   "Nido ya escanea esta wallet desde {since}, el primer bloque en que su tipo de dirección pudo recibir pagos. ": "Nido already scans this wallet from {since}, the first block in which its address type could receive payments. ",
   "Nido ya escaneó {name} desde {since}. ¿Seguro que quieres volver a escanearla desde el mismo punto? Nido olvida lo que encontró y la escanea de nuevo: tarda lo mismo que la primera vez. Tus fondos no se tocan.": "Nido already scanned {name} from {since}. Are you sure you want to scan it again from the same point? Nido forgets what it found and scans it anew: it takes as long as the first time. Your funds are not touched.",
@@ -1056,7 +1057,15 @@ function renderDetail() {
     el("span", "", t("huella")), el("span", "", w.fingerprint ? secret(w.fingerprint) : "—"));
 
   const parts = [nameRow, big, sats, el("div", "hr"), scan, el("div", "hr"), el("div", "section", "## wallet"), info];
-  if (w.start != null && w.full_from != null) {
+  // Sparrow imported it with "now": a wallet that already had funds shows none until scanned.
+  if (w.since_now && canScanAll(w)) {
+    const r = shortcut(t("r escanear todo"));
+    r.onclick = () => scanAll(w);
+    const notice = el("div", "notice", t("Sparrow no dio la fecha de creación de esta wallet, así que Nido solo busca pagos desde que la añadiste. Si ya tenía fondos, escanéala desde {since}. ", { since: since(w.full_from) }));
+    notice.append(r);
+    parts.splice(3, 0, notice);
+  }
+  if (w.start != null && w.full_from != null && !(w.since_now && canScanAll(w))) {
     const all = el("div", "label");
     const r = shortcut(t("r escanear todo"));
     r.onclick = () => scanAll(w);
