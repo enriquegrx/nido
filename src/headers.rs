@@ -63,8 +63,12 @@ pub fn floor_checkpoint(desc: &str, network: Network) -> HashCheckpoint {
 }
 
 /// First height to scan for `birthday`: `tip - NOW_DEPTH` for "now"; otherwise the
-/// last block whose header time is <= birthday - 2 h, raised to the script-type
-/// `floor`. `time_at(h)` returns the header time at height `h` (h >= 1).
+/// last block whose median time past is <= birthday - 2 h, less `MEDIAN_LAG`, raised to
+/// the script-type `floor`. `time_at(h)` returns the header time at height `h`.
+///
+/// Header times can go back (testnet4 has runs of them), so a search over them lands on
+/// a different block for each tip, and a later start reads as an earlier birthday that
+/// drops the saved wallet. The median time past never goes back.
 pub async fn start_height<F, Fut>(birthday: Birthday, tip: u32, floor: u32, mut time_at: F) -> Result<u32>
 where
     F: FnMut(u32) -> Fut,
@@ -82,14 +86,24 @@ where
     let (mut lo, mut hi) = (1u32, tip);
     while lo < hi {
         let mid = lo + (hi - lo + 1) / 2;
-        if time_at(mid).await? <= target {
+        let mut times = Vec::with_capacity(11);
+        for h in mid.saturating_sub(10)..=mid {
+            times.push(time_at(h).await? as u32);
+        }
+        if i64::from(median_time(times)) <= target {
             lo = mid;
         } else {
             hi = mid - 1;
         }
     }
-    Ok(lo.max(floor).min(tip))
+    // Every block is older than the birthday: start at the tip, as for a wallet made now.
+    let start = if lo == tip { tip } else { lo.saturating_sub(MEDIAN_LAG) };
+    Ok(start.max(floor).min(tip))
 }
+
+/// Blocks the median of 11 header times trails the newest of them by: stepping back as
+/// many puts the start where the header times would on a chain whose times only go up.
+const MEDIAN_LAG: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
 enum SyncState {
@@ -493,6 +507,20 @@ mod tests {
         assert_eq!(start(Birthday::At(time(500)), 1_000, 0).await, 488);
         // Between blocks: still the last block at or before the target.
         assert_eq!(start(Birthday::At(time(500) + 299), 1_000, 0).await, 488);
+    }
+
+    #[tokio::test]
+    async fn the_start_does_not_move_with_the_tip_when_header_times_go_back() {
+        // Testnet4: runs of blocks 1201 s apart whose times then jump back. A start that
+        // moves with the tip reads as an earlier birthday, and the saved wallet is dropped.
+        let sawtooth = |h: u32| 1_000_000 + 600 * h as i64 + 1201 * (h % 7) as i64;
+        let birthday = Birthday::At(sawtooth(500) + 2 * 60 * 60);
+        let mut starts = Vec::new();
+        for tip in 1_000..1_040 {
+            starts.push(start_height(birthday, tip, 0, |h| async move { Ok(sawtooth(h)) }).await.unwrap());
+        }
+        starts.dedup();
+        assert_eq!(starts.len(), 1, "starts {starts:?}");
     }
 
     #[tokio::test]
