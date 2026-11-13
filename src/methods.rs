@@ -730,6 +730,28 @@ pub async fn dispatch(
                 return Err(RpcError::new(-18, "Unknown wallet: use an id from getscanstatus"));
             };
             let external = engine.external().to_string();
+            // Forced: what Nido saved of the wallet goes, so it is scanned again even from
+            // the start it already had.
+            if params.get(1).and_then(Value::as_bool) == Some(true) {
+                drop(engine);
+                let mut guard = state.engines.write().await;
+                if let Some(pos) = guard.iter().position(|e| e.id() == id) {
+                    let old = guard.remove(pos);
+                    old.shutdown().await;
+                    state.scanner.leave(old.clone());
+                    if let Some(dir) = &state.data_dir {
+                        for file in old.files(dir) {
+                            match std::fs::remove_file(&file) {
+                                Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
+                                    return Err(RpcError::new(-1, &format!("{}: {e}", file.display())));
+                                }
+                                _ => {}
+                            }
+                        }
+                    }
+                    tracing::info!(target: crate::logs::SAFE, "re-escaneo forzado de una wallet");
+                }
+            }
             let (_, birthday) = full_scan_from(&external, state.network_kind);
             let entries = state.set_birthday(&[&external, &external.replace("/0/*", "/1/*")], birthday);
             let Some(pair) = descriptor_pairs(&entries).into_iter().next() else {
@@ -1839,6 +1861,18 @@ mod tests {
         let stamps: Vec<&Value> = descs["descriptors"].as_array().unwrap().iter().map(|d| &d["timestamp"]).collect();
         assert_eq!(stamps, vec![&json!(0), &json!(0)]);
         assert_eq!(engines(&s).await.len(), 1, "still one wallet");
+
+        // Already from there, a plain request keeps the wallet and what it found.
+        let before = engines(&s).await[0].clone();
+        dispatch(&s, None, "rescanwallet", &json!([id])).await.unwrap();
+        assert!(Arc::ptr_eq(&before, &engines(&s).await[0]), "same wallet, not scanned again");
+        // Forced, it drops what Nido saved of it and scans it again from the same start.
+        let r = dispatch(&s, None, "rescanwallet", &json!([id, true])).await.unwrap();
+        assert_eq!(r, json!({ "wallet": id, "from": 0 }));
+        let after = engines(&s).await;
+        assert_eq!(after.len(), 1, "still one wallet");
+        assert!(!Arc::ptr_eq(&before, &after[0]), "a new scan of the wallet");
+        assert_eq!(after[0].id(), id);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

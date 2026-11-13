@@ -662,6 +662,11 @@ const EN = {
   "el principio de la cadena": "the start of the chain",
   "Nido escaneará {name} desde {since}, el primer bloque en que su tipo de dirección pudo recibir pagos. Tarda: con la wallet de prueba, unos 10 min sin Tor y más de 30 con Tor, y más si la wallet tiene muchas transacciones. Mientras, Sparrow sigue funcionando y los pagos que aparezcan le llegarán solos.": "Nido will scan {name} from {since}, the first block in which its address type could receive payments. With the test wallet it took about 10 min without Tor and over 30 with Tor, longer if the wallet has many transactions. Meanwhile Sparrow keeps working, and the payments found reach it on their own.",
   "escanear todo": "scan everything",
+  "volver a escanear": "scan again",
+  "escanea desde {since}": "scans from {since}",
+  "el bloque {n}": "block {n}",
+  "Nido ya escanea esta wallet desde {since}, el primer bloque en que su tipo de dirección pudo recibir pagos. ": "Nido already scans this wallet from {since}, the first block in which its address type could receive payments. ",
+  "Nido ya escaneó {name} desde {since}. ¿Seguro que quieres volver a escanearla desde el mismo punto? Nido olvida lo que encontró y la escanea de nuevo: tarda lo mismo que la primera vez. Tus fondos no se tocan.": "Nido already scanned {name} from {since}. Are you sure you want to scan it again from the same point? Nido forgets what it found and scans it anew: it takes as long as the first time. Your funds are not touched.",
   "{name}: escaneando desde {since}": "{name}: scanning from {since}",
   "Se borrará todo lo que Nido sabe de tus wallets y su contraseña. Tus claves y tus fondos no se tocan: están en Sparrow. Después cierra Sparrow y vuelve a abrirlo: importará tus wallets otra vez y Nido las escaneará de nuevo.": "Everything Nido knows about your wallets, and their password, will be deleted. Your keys and funds are not touched: they are in Sparrow. Then close Sparrow and open it again: it will import your wallets again and Nido will scan them again.",
   "borrar y empezar de cero": "delete and start over",
@@ -1008,6 +1013,8 @@ function renderDetail() {
   const line = el("div");
   line.append(el("span", d.cls || "", d.what));
   scan.append(el("div", "section", t("## escaneo")), line, meter(d.pct, d.kind), el("div", "label", d.when));
+  // Where it starts tells the wallet's age: not in the private view.
+  if (w.start != null && !view.private) scan.append(el("div", "label", t("escanea desde {since}", { since: scanStart(w) })));
   // The blocks the filters matched: while the filters go on, they are applied as they come
   // and only the queue is shown, since more can still match; then how many are in.
   if (w.blocks_pending > 0 && w.state !== "synced") {
@@ -1049,11 +1056,13 @@ function renderDetail() {
     el("span", "", t("huella")), el("span", "", w.fingerprint ? secret(w.fingerprint) : "—"));
 
   const parts = [nameRow, big, sats, el("div", "hr"), scan, el("div", "hr"), el("div", "section", "## wallet"), info];
-  if (canScanAll(w)) {
+  if (w.start != null && w.full_from != null) {
     const all = el("div", "label");
     const r = shortcut(t("r escanear todo"));
     r.onclick = () => scanAll(w);
-    all.append(t("¿No encuentras tus fondos? Nido puede escanear esta wallet desde {since}. ", { since: since(w.full_from) }), r);
+    all.append(canScanAll(w)
+      ? t("¿No encuentras tus fondos? Nido puede escanear esta wallet desde {since}. ", { since: since(w.full_from) })
+      : t("Nido ya escanea esta wallet desde {since}, el primer bloque en que su tipo de dirección pudo recibir pagos. ", { since: since(w.full_from) }), r);
     parts.push(all);
   }
   const group = groupOf(w);
@@ -1658,11 +1667,21 @@ function since(height) {
   return when ? t("el bloque {n} ({when})", { n: num(height), when }) : t("el principio de la cadena");
 }
 
+// Where this wallet's scan starts, in words.
+function scanStart(w) {
+  return w.start === w.full_from ? since(w.start) : t("el bloque {n}", { n: num(w.start) });
+}
+
 async function scanAll(w) {
   const name = w.name ? `«${walletName(w)}»` : t("esta wallet");
-  if (!(await ask(t("Nido escaneará {name} desde {since}, el primer bloque en que su tipo de dirección pudo recibir pagos. Tarda: con la wallet de prueba, unos 10 min sin Tor y más de 30 con Tor, y más si la wallet tiene muchas transacciones. Mientras, Sparrow sigue funcionando y los pagos que aparezcan le llegarán solos.", { name, since: since(w.full_from) }), t("escanear todo")))) return;
+  // Already from there: scanned again from scratch, after a plainer warning.
+  const again = !canScanAll(w);
+  const text = again
+    ? t("Nido ya escaneó {name} desde {since}. ¿Seguro que quieres volver a escanearla desde el mismo punto? Nido olvida lo que encontró y la escanea de nuevo: tarda lo mismo que la primera vez. Tus fondos no se tocan.", { name, since: since(w.full_from) })
+    : t("Nido escaneará {name} desde {since}, el primer bloque en que su tipo de dirección pudo recibir pagos. Tarda: con la wallet de prueba, unos 10 min sin Tor y más de 30 con Tor, y más si la wallet tiene muchas transacciones. Mientras, Sparrow sigue funcionando y los pagos que aparezcan le llegarán solos.", { name, since: since(w.full_from) });
+  if (!(await ask(text, again ? t("volver a escanear") : t("escanear todo")))) return;
   try {
-    await rpc("rescanwallet", [w.wallet]);
+    await rpc("rescanwallet", again ? [w.wallet, true] : [w.wallet]);
   } catch (e) {
     toast(e.message, true);
     return;
@@ -1992,7 +2011,7 @@ document.addEventListener("keydown", (e) => {
     case "c": if (view.ws === 1 && w?.first_address) copy(w.first_address); break;
     case "o": if (view.ws === 1) togglePrivate(); break;
     case "x": if (view.ws === 1 && w) removeWallet(w); break;
-    case "r": if (view.ws === 1 && w && canScanAll(w)) scanAll(w); break;
+    case "r": if (view.ws === 1 && w && w.start != null && w.full_from != null) scanAll(w); break;
     case "t": {
       const cur = THEMES.indexOf(document.documentElement.dataset.theme);
       setTheme(THEMES[(cur + 1) % THEMES.length], true);
