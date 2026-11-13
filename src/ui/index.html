@@ -355,7 +355,7 @@ ol li { margin: 0 0 6px; }
   </section>
 </div>
 <div class="tour" id="tour">
-  <section class="win focus"><div class="title">visita · <span id="tour-step"></span></div>
+  <section class="win focus"><div class="title">tour guiado · <span id="tour-step"></span></div>
     <div>
       <p id="tour-text"></p>
       <div class="choices"><button class="key" id="tour-next"></button> <button class="key" id="tour-skip">saltar</button></div>
@@ -446,9 +446,9 @@ const EN = {
   "abrir": "open",
   "la he olvidado": "I forgot it",
   "apagar nido": "shut down nido",
-  "visita ·": "tour ·",
-  "## visita": "## tour",
-  "ver la visita": "see the tour",
+  "tour guiado ·": "guided tour ·",
+  "## tour guiado": "## guided tour",
+  "Ver el tour guiado de Nido": "See Nido's guided tour",
   "Lo que hay en cada escritorio y dónde ver la contraseña para Sparrow.": "What each desktop holds and where to see the password for Sparrow.",
   "saltar": "skip",
   "siguiente": "next",
@@ -1310,8 +1310,8 @@ function renderNido() {
   if (app?.encryptable) renderEncryption(box, app);
   renderLogs(box);
 
-  box.append(el("div", "hr"), el("div", "section", t("## visita")));
-  const again = el("button", "key", t("ver la visita"));
+  box.append(el("div", "hr"), el("div", "section", t("## tour guiado")));
+  const again = el("button", "key", t("Ver el tour guiado de Nido"));
   again.onclick = () => tour(0);
   box.append(el("div", "choices"), el("p", "label", t("Lo que hay en cada escritorio y dónde ver la contraseña para Sparrow.")));
   box.lastChild.previousSibling.append(again);
