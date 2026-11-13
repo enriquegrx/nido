@@ -66,6 +66,26 @@ async fn engines(state: &AppState) -> Vec<Arc<Engine>> {
     state.engines.read().await.clone()
 }
 
+/// The tip Sparrow is told: the highest of the header chain and the wallets. A wallet scanned
+/// again starts below it (at the genesis block until its first update), and a lower tip is a
+/// reorg to Sparrow, which then drops the wallet's history.
+async fn reported_tip(state: &AppState, engs: &[Arc<Engine>]) -> (u32, BlockHash) {
+    let mut best = match &state.headers {
+        Some(headers) => {
+            let (h, hash, _) = headers.tip().await;
+            Some((h, hash))
+        }
+        None => None,
+    };
+    for e in engs {
+        let tip = e.tip().await;
+        if best.is_none_or(|(h, _)| tip.0 > h) {
+            best = Some(tip);
+        }
+    }
+    best.expect("reported_tip needs the header chain or a wallet")
+}
+
 /// One listsinceblock entry. Matches Core: `parent_descs` only on `receive` entries
 /// (absent on sends, so Cormorant's descriptor filter keeps them), `fee` only on sends.
 /// A mempool entry as Core gives it, with the fields Cormorant reads.
@@ -621,16 +641,10 @@ pub async fn dispatch(
                     "size_on_disk": 0, "warnings": [],
                 }));
             }
-            let mut best_h = 0u32;
-            let mut best_hash = String::new();
+            let (best_h, best_hash) = reported_tip(state, &engs).await;
             let mut all_synced = true;
             let mut min_prog = 100.0_f64;
             for e in &engs {
-                let (h, hash) = e.tip().await;
-                if h >= best_h {
-                    best_h = h;
-                    best_hash = hash.to_string();
-                }
                 if !e.is_synced() {
                     all_synced = false;
                     min_prog = min_prog.min(e.progress());
@@ -646,7 +660,7 @@ pub async fn dispatch(
                 "chain": state.network,
                 "blocks": best_h,
                 "headers": best_h,
-                "bestblockhash": best_hash,
+                "bestblockhash": best_hash.to_string(),
                 "difficulty": 1,
                 "time": time,
                 "mediantime": mediantime,
@@ -1210,10 +1224,8 @@ pub async fn dispatch(
                 return Ok(json!({"transactions": [], "removed": [], "lastblock": hash}));
             }
             let mut txs = Vec::new();
-            let mut lastblock = String::new();
+            let lastblock = reported_tip(state, &engs).await.1.to_string();
             for e in &engs {
-                let (_, hash) = e.tip().await;
-                lastblock = hash.to_string();
                 let wallet_txs = e.transactions().await;
                 let indexes = block_indexes(&wallet_txs);
                 for t in wallet_txs.iter().filter(|t| core_lists(t)) {

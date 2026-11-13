@@ -29,7 +29,7 @@ SCENARIOS=(engine persistence reconnect send-change multiwallet wallet-states la
 # Sparrow tier: a real Sparrow Server driven through tmux (scenarios/sparrow/). Skipped when
 # SPARROW_BIN (default below) is missing.
 SPARROW_SCENARIOS=(sparrow-types sparrow-live sparrow-spend sparrow-opreturn sparrow-nido-restart
-  sparrow-next-day sparrow-two-wallets sparrow-gap-limit sparrow-encrypted sparrow-remove-again sparrow-rbf)
+  sparrow-next-day sparrow-two-wallets sparrow-gap-limit sparrow-encrypted sparrow-remove-again sparrow-reimport-tip sparrow-rbf)
 SPARROW_BIN="${SPARROW_BIN:-$HOME/.local/opt/sparrowserver-2.5.6/Sparrow/bin/Sparrow}"
 export SPARROW_BIN
 # Known failures: reported as "known-fail", flagged as "better" if they start passing.

@@ -6,6 +6,8 @@ Usage: python3 -I scenarios/sparrow/scenarios.py <scenario>
 
 import re
 import sys
+import threading
+import time
 
 sys.dont_write_bytecode = True  # no __pycache__ in the repo
 from pathlib import Path
@@ -313,6 +315,48 @@ def remove_again(bitcoind, nido, sparrow):
     return f"sparrow-remove-again: txs={view['txs']} balance={view['balance'] / 1e8:.8f}"
 
 
+def reimport_tip(bitcoind, nido, sparrow):
+    """SP10: a wallet scanned again from its start while Sparrow is connected (a forced rescan
+    here; a re-import that restarts the engine does the same) never takes the tip Sparrow is
+    told back. Bug: getblockchaininfo and listsinceblock's lastblock gave the new engine's tip,
+    the genesis block at first, and Sparrow took it for a reorg and dropped the history."""
+    open_wallet_with_history(bitcoind, nido, sparrow)
+    bitcoind.mine(10)
+    sparrow.wait_for(rf"Connected at {bitcoind.height()}\b", 60, "Sparrow at the tip")
+    nido.wait_settled()
+    tip = bitcoind.height()
+    sparrow_log = sparrow.home / "sparrow.log"
+    mark = len(sparrow_log.read_text(errors="replace"))
+    seen = []
+    stop = threading.Event()
+
+    def watch():
+        while not stop.is_set():
+            info = nido.rpc("getblockchaininfo")["result"]
+            last = nido.rpc("listsinceblock", wallet=CORE_WALLET)["result"]["lastblock"]
+            seen.append((info["blocks"], nido.rpc("getblockheader", [last])["result"]["height"]))
+            time.sleep(0.05)
+
+    watcher = threading.Thread(target=watch)
+    watcher.start()
+    try:
+        [w] = nido.rpc("getscanstatus")["result"]
+        reply = nido.rpc("rescanwallet", [w["wallet"], True])
+        if reply.get("error") or not nido.rpc("getscanstatus")["result"]:
+            fail(f"the forced rescan did not start: {reply}")
+        nido.wait_settled()
+    finally:
+        stop.set()
+        watcher.join()
+    low = [s for s in seen if min(s) < tip]
+    if low:
+        fail(f"tip {tip} reported lower during the rescan (blocks, lastblock): {sorted(set(low))[:5]}")
+    view = sparrow.transactions("w", until=same_as_bitcoind(bitcoind, "w"))
+    if "Reorg detected" in sparrow_log.read_text(errors="replace")[mark:]:
+        fail("Sparrow detected a reorg during the rescan")
+    return f"sparrow-reimport-tip: txs={view['txs']} balance={view['balance'] / 1e8:.8f} ({len(seen)} tips read)"
+
+
 def rbf(bitcoind, nido, sparrow):
     """A self-send seen by Sparrow, then replaced by a fee bump (both sent through Nido):
     Sparrow drops the replaced one from its history and balance, before and after the
@@ -361,7 +405,7 @@ def rbf(bitcoind, nido, sparrow):
 SCENARIOS = {"types": types, "live": live, "spend": spend, "opreturn": opreturn,
              "nido-restart": nido_restart, "next-day": next_day, "two-wallets": two_wallets,
              "gap-limit": gap_limit, "encrypted": encrypted, "remove-again": remove_again,
-             "rbf": rbf}
+             "reimport-tip": reimport_tip, "rbf": rbf}
 
 if __name__ == "__main__":
     if len(sys.argv) != 2 or sys.argv[1] not in SCENARIOS:
