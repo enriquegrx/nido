@@ -137,6 +137,14 @@ const RESTART_DELAY: Duration = Duration::from_secs(30);
 /// Peers the headers node keeps once its first download is done, so a peer that is
 /// behind is overtaken by the others.
 const HEADER_PEERS: u8 = 3;
+/// Stored headers a headers node downloads again instead of taking from the snapshot.
+/// Kyoto 0.8 only accepts a reorg on a test network when it comes as an extension of its
+/// own chain: a branch beside its tip keeps its first header's difficulty and is refused
+/// at the next block with another one (the testnet4 orphan at 161156, 2026-11-13). Below
+/// a tip that lost such a race, the winning branch arrives as an extension.
+const REFETCH_DEPTH: u32 = 6;
+/// Kyoto's text for that refusal (`HeaderSyncError::InvalidBits`).
+const BRANCH_REFUSED: &str = "does not adhere to basic transition requirements";
 
 /// Root of the snapshot a Kyoto node starts from: below the first header of the
 /// PREVIOUS difficulty period, and at least `REORG_DEPTH` below the tip. Kyoto takes
@@ -309,7 +317,7 @@ async fn follow(
             let s = store.read().unwrap_or_else(|e| e.into_inner());
             (snapshot_root(s.tip(), network), s.tip())
         };
-        let snapshot = store.read().unwrap_or_else(|e| e.into_inner()).snapshot(root);
+        let snapshot = read(&store).snapshot_to(root, tip.saturating_sub(REFETCH_DEPTH));
         let required = if network == Network::Regtest { 1 } else { HEADER_PEERS };
         // Each new node gets a fresh sample from the book.
         let offer = peer_book.offer(required as usize);
@@ -328,9 +336,19 @@ async fn follow(
         tokio::spawn(peer_book::watch(peer_book.clone(), requester.clone(), offer, false));
         // Drain the logging channels so the node never waits on them.
         tokio::spawn(async move { while info_rx.recv().await.is_some() {} });
-        tokio::spawn(async move {
-            while let Some(w) = warn_rx.recv().await {
-                tracing::debug!(target: crate::logs::SAFE, "cabeceras: {w}");
+        // A branch refused for its difficulty on a test network is the reorg Kyoto cannot
+        // follow from its tip: replace the node, which starts `REFETCH_DEPTH` lower.
+        let refused = Arc::new(tokio::sync::Notify::new());
+        let min_difficulty = network.params().allow_min_difficulty_blocks;
+        tokio::spawn({
+            let refused = refused.clone();
+            async move {
+                while let Some(w) = warn_rx.recv().await {
+                    tracing::debug!(target: crate::logs::SAFE, "cabeceras: {w}");
+                    if min_difficulty && w.to_string().contains(BRANCH_REFUSED) {
+                        refused.notify_one();
+                    }
+                }
             }
         });
 
@@ -347,6 +365,14 @@ async fn follow(
                     Some(event) => event,
                     None => break,
                 },
+                _ = refused.notified() => {
+                    tracing::warn!(target: crate::logs::SAFE,
+                        "un peer trae una rama que el nodo no sigue desde su punta; lo reinicio {REFETCH_DEPTH} cabeceras más abajo"
+                    );
+                    replace = true;
+                    let _ = requester.shutdown();
+                    break;
+                }
                 _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {
                     stale_since = None;
                     let minutes = STALE_GRACE.as_secs() / 60;

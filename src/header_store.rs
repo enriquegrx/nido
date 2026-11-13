@@ -111,7 +111,13 @@ impl HeaderStore {
 
     /// Headers from `from` to the tip, to seed a Kyoto node (the first is its root).
     pub fn snapshot(&self, from: u32) -> Vec<IndexedHeader> {
-        (from.min(self.tip)..=self.tip)
+        self.snapshot_to(from, self.tip)
+    }
+
+    /// Headers from `from` to `to` (at most the tip, at least the root).
+    pub fn snapshot_to(&self, from: u32, to: u32) -> Vec<IndexedHeader> {
+        let from = from.min(self.tip);
+        (from..=to.clamp(from, self.tip))
             .filter_map(|height| Some(IndexedHeader { height, header: self.header_at(height)? }))
             .collect()
     }
@@ -366,6 +372,19 @@ mod tests {
         assert_eq!(heights_and_hashes(&snap), heights_and_hashes(&chain[14..]));
         assert_eq!(s.snapshot(0)[0].header.block_hash(), genesis_hash());
         assert_eq!(s.snapshot(99).len(), 1, "a root past the tip is the tip");
+    }
+
+    #[test]
+    fn snapshot_to_stops_below_the_tip() {
+        let dir = Scratch::new("snapshot-to");
+        let chain = chain_from(genesis_hash(), 1, 20, 1);
+        let mut s = open(&dir.path());
+        put_all(&mut s, &chain);
+
+        let snap = s.snapshot_to(15, 17);
+        assert_eq!(heights_and_hashes(&snap), heights_and_hashes(&chain[14..17]));
+        assert_eq!(s.snapshot_to(15, 99).len(), 6, "an end past the tip is the tip");
+        assert_eq!(s.snapshot_to(15, 10).len(), 1, "an end below the root is the root");
     }
 
     #[test]
