@@ -37,7 +37,7 @@ tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 zeroize = "1.9.1"
 
-# Fork de bip157 (Kyoto), rama feat/peer-speed de semillabitcoin/kyoto, fijado a un commit:
+# Fork de bip157 (Kyoto), rama feat/peer-speed de git.semillabitcoin.com/semillabitcoin/kyoto, fijado a un commit:
 # sobre el fix de conexiones repetidas al mismo peer (93f8830, fix/peer-selection), añade la
 # carrera de peers para los filtros, las cabeceras de filtros por checkpoints, el reintento
 # de los peers configurados, varios bloques en vuelo, el tope en bytes de los filtros por
@@ -45,7 +45,7 @@ zeroize = "1.9.1"
 # principal que se desconecta. Pendiente de PR upstream. Para probar cambios en ../kyoto,
 # cambia esta línea por `bip157 = { path = "../kyoto" }`.
 [patch.crates-io]
-bip157 = { git = "https://github.com/semillabitcoin/kyoto", rev = "846027ecceeb32c62a3e4117771fcc36b0411bcf" }
+bip157 = { git = "https://git.semillabitcoin.com/semillabitcoin/kyoto", rev = "74b30ba646d93f085da1fd505dccd3af3393bb27" }
 
 # malloc_trim: hand freed memory back to the OS after replacing a Kyoto node.
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
