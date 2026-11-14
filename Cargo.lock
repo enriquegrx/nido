@@ -2662,7 +2662,7 @@ dependencies = [
 
 [[package]]
 name = "neutrino"
-version = "0.0.4-alpha"
+version = "0.1.0-beta"
 dependencies = [
  "anyhow",
  "argon2",
