@@ -25,6 +25,7 @@ mod state;
 mod test_hooks;
 mod tor;
 mod tor_p2p;
+mod traffic;
 mod ui;
 mod vault;
 mod wallet_names;

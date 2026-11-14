@@ -397,6 +397,12 @@ async fn follow(
             let synced = *tx.borrow() == SyncState::Synced;
             match event {
                 Event::ChainUpdate(changes) => {
+                    let new = match &changes {
+                        BlockHeaderChanges::Connected(_) => 1,
+                        BlockHeaderChanges::Reorganized { accepted, .. } => accepted.len() as u64,
+                        BlockHeaderChanges::ForkAdded(_) => 1,
+                    };
+                    crate::traffic::DOWNLOADED.add(new * crate::traffic::HEADER_BYTES);
                     if saving {
                         let mut s = store.write().unwrap_or_else(|e| e.into_inner());
                         if let Err(e) = save_changes(&mut s, changes) {

@@ -240,6 +240,7 @@ campos que faltan rompen**.
 | `savelogs` | `["<nombre>"]` | solo para la ventana de la app, que no descarga nada por sí misma: guarda el registro anónimo en la carpeta Descargas del usuario con ese nombre de archivo, sin sustituir ninguno (añade -2, -3…). Responde `{path}`. Error -8 fuera de la app |
 | `setwalletname` | `["<wallet>", "<nombre>"]` | pone a la wallet un nombre para reconocerla (Sparrow no manda los suyos: solo llegan descriptores). Se guarda en `<data-dir>/wallet-names.json`; sin `--data-dir`, solo en memoria. Hasta 64 caracteres, sin espacios al principio ni al final; un nombre vacío lo quita. Responde `{wallet, name}`. Error -18 si el id no es de una wallet cargada, -8 si el nombre es demasiado largo |
 | `getfilterstoreinfo` | `[]` | `enabled` (si Nido corre con `--filter-store`), `start` y `tip` (primera y última altura guardadas, `null` mientras está vacío) y `filter_bytes` |
+| `getdownloadinfo` | `[]` | lo que Nido ha bajado de la red desde que arrancó: `bytes` (cabeceras, filtros y bloques, sin el protocolo P2P alrededor, las cabeceras de filtro ni el tráfico propio de Tor, así que algo menos de lo que pasó por la red) y `rate` (bytes por segundo, la media de los últimos 10 s; 0 si no baja nada) |
 
 Estados de `getscanstatus`:
 

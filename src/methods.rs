@@ -838,6 +838,12 @@ pub async fn dispatch(
             "searching": state.peer_book.searching(),
             "proxy": state.socks5.is_some(),
         })),
+        // Nido's own: what it downloaded from the network since it started, and how fast
+        // over the last seconds, in bytes and bytes per second.
+        "getdownloadinfo" => {
+            let (bytes, rate) = crate::traffic::DOWNLOADED.read();
+            Ok(json!({ "bytes": bytes, "rate": rate }))
+        }
         // Nido's own: what the data dir takes on disk (headers, wallets, peers, filters).
         // Nido's own: what the data dir takes on disk, by kind, and the most it ever took.
         "getdiskusage" => {
@@ -2518,6 +2524,15 @@ mod tests {
         assert!(s.locked());
         assert_eq!(dispatch(&s, None, "stop", &json!([])).await.unwrap(), json!("Nido stopping"));
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn download_info_reports_what_came_from_the_network() {
+        crate::traffic::DOWNLOADED.add(1_000);
+        let info = dispatch(&state(), None, "getdownloadinfo", &json!([])).await.unwrap();
+        // Other tests download too: at least what this one added.
+        assert!(info["bytes"].as_u64().unwrap() >= 1_000, "{info}");
+        assert!(info["rate"].as_u64().unwrap() >= 100, "{info}");
     }
 
     #[tokio::test]

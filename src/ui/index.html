@@ -566,6 +566,9 @@ const EN = {
   "saldo total": "total balance",
   "bloque": "block",
   "disco": "disk",
+  "velocidad": "speed",
+  "descargado": "downloaded",
+  "(esta sesión)": "(this session)",
   "? atajos · t tema · j/k elegir": "? shortcuts · t theme · j/k select",
   "red": "network",
   "último": "latest",
@@ -1194,6 +1197,8 @@ function renderSummary() {
     el("span", "", "wallets"), el("span", "", num(groups().length)),
     el("span", "", t("bloque")), el("span", "", view.chain ? num(view.chain.blocks) : "—"),
     el("span", "", "peers"), el("span", "", view.peers ? num(view.peers.connected) : "—"),
+    el("span", "", t("velocidad")), el("span", "", view.download?.rate ? `${bytes(view.download.rate)}/s` : "—"),
+    el("span", "", t("descargado")), el("span", "", view.download ? `${bytes(view.download.bytes)} ${t("(esta sesión)")}` : "—"),
     el("span", "", t("disco")), el("span", "", view.disk?.data_dir ? bytes(view.disk.bytes) : "—"),
   );
   const hints = el("div", "hints", t("? atajos · t tema · j/k elegir"));
@@ -1955,16 +1960,16 @@ async function refresh() {
       refresh.timer = setTimeout(refresh, POLL_MS);
       return;
     }
-    const [chain, wallets, uptime, peers, filters, disk] = await Promise.all([
+    const [chain, wallets, uptime, peers, filters, disk, download] = await Promise.all([
       rpc("getblockchaininfo"), rpc("getscanstatus"), rpc("uptime"), rpc("getpeerstatus"), rpc("getfilterstoreinfo"),
-      rpc("getdiskusage"),
+      rpc("getdiskusage"), rpc("getdownloadinfo"),
     ]);
     // The language the app keeps wins over this window's own storage.
     if (app.language && app.language !== lang) {
       applyLanguage(app.language);
       store.set("nido.lang", lang);
     }
-    Object.assign(view, { chain, wallets, uptime, peers, filters, disk, app });
+    Object.assign(view, { chain, wallets, uptime, peers, filters, disk, download, app });
     showProtect(app);
     $("change-pass").hidden = !app?.password_changeable;
     refresh.failed = false;

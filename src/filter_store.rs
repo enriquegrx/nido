@@ -463,7 +463,9 @@ async fn fill(
                 if height > s.next_height() {
                     break Err(anyhow!("falta el filtro {} (llegó el {height})", s.next_height()));
                 }
-                s.append(height, &filter.into_contents())?;
+                let contents = filter.into_contents();
+                crate::traffic::DOWNLOADED.add(contents.len() as u64);
+                s.append(height, &contents)?;
                 if height % SYNC_EVERY == 0 {
                     s.sync()?;
                     tracing::info!(target: crate::logs::SAFE, "almacén de filtros en la altura {height}, {} MB", s.filter_bytes() / 1_000_000);

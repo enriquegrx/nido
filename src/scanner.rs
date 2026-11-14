@@ -853,6 +853,7 @@ impl Task {
     async fn event(&mut self, event: Event) {
         match event {
             Event::IndexedFilter(filter) => {
+                count_filter(&filter);
                 let height = filter.height();
                 self.filter(filter);
                 self.apply_ready();
@@ -1211,6 +1212,7 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, carry: Option<GapCarr
         };
         match event {
             Some(Event::IndexedFilter(filter)) => {
+                count_filter(&filter);
                 stall_at = Instant::now() + STALL_AFTER;
                 let height = filter.height();
                 if first {
@@ -1584,12 +1586,22 @@ pub struct BlockSource {
 impl BlockSource {
     /// Ask for `hash` now, to await it later; none if the request could not be sent.
     fn request(&self, hash: BlockHash) -> Option<BlockReceiver> {
-        let Some(tor) = self.tor.clone() else { return self.requester.request_block(hash).ok() };
         let (tx, rx) = oneshot::channel();
-        let requester = self.requester.clone();
-        tokio::spawn(async move {
-            let _ = tx.send(through_tor(&requester, &tor, hash).await);
-        });
+        match self.tor.clone() {
+            Some(tor) => {
+                let requester = self.requester.clone();
+                tokio::spawn(async move {
+                    let _ = tx.send(counted(through_tor(&requester, &tor, hash).await));
+                });
+            }
+            None => {
+                let pending = self.requester.request_block(hash).ok()?;
+                tokio::spawn(async move {
+                    let came = pending.await.unwrap_or(Err(FetchBlockError::RecvError));
+                    let _ = tx.send(counted(came));
+                });
+            }
+        }
         Some(rx)
     }
 
@@ -1599,11 +1611,24 @@ impl BlockSource {
     }
 
     async fn get(&self, hash: BlockHash) -> Result<IndexedBlock, FetchBlockError> {
-        match &self.tor {
+        counted(match &self.tor {
             Some(tor) => through_tor(&self.requester, tor, hash).await,
             None => self.requester.get_block(hash).await,
-        }
+        })
     }
+}
+
+/// A block that came, added to what Nido downloaded.
+fn counted(came: Result<IndexedBlock, FetchBlockError>) -> Result<IndexedBlock, FetchBlockError> {
+    if let Ok(block) = &came {
+        crate::traffic::DOWNLOADED.add(block.block.total_size() as u64);
+    }
+    came
+}
+
+/// A filter that came, added to what Nido downloaded.
+pub fn count_filter(filter: &IndexedFilter) {
+    crate::traffic::DOWNLOADED.add(filter.clone().into_contents().len() as u64);
 }
 
 /// A block through Tor, once the node's chain holds it: its height comes from there, and a
