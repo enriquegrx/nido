@@ -594,11 +594,12 @@ pub async fn dispatch(
         // --- node / handshake ---
         "getnetworkinfo" => Ok(json!({
             "version": 310100,
-            // Sparrow prints it under "Server Banner" when testing the connection.
+            // Sparrow prints it under "Server Banner" when testing the connection, wrapped to
+            // its box: one paragraph, with no line breaks of ours.
             "subversion": concat!(
                 "/Nido:", env!("CARGO_PKG_VERSION"), "/\n",
-                "Consulta tu saldo y tus transacciones sin dar tus direcciones a ningún servidor:\n",
-                "Nido baja de la red de Bitcoin los filtros compactos de bloques (BIP 157/158) y\n",
+                "Consulta tu saldo y tus transacciones sin dar tus direcciones a ningún servidor: ",
+                "Nido baja de la red de Bitcoin los filtros compactos de bloques (BIP 157/158) y ",
                 "solo los bloques que pueden ser tuyos. Tus claves nunca salen de Sparrow."
             ),
             "protocolversion": 70016,
@@ -2635,6 +2636,8 @@ mod tests {
         let (agent, about) = banner.split_once('\n').expect("the agent, then what Nido is");
         assert_eq!(agent, format!("/Nido:{}/", env!("CARGO_PKG_VERSION")));
         assert!(about.contains("BIP 157/158") && about.contains("Sparrow"), "{about}");
+        // Sparrow wraps it to its box: a line break of ours would leave a short line behind.
+        assert!(!about.contains('\n'), "one paragraph: {about:?}");
         let e = dispatch(&s, None, "nosuchmethod", &json!([])).await.unwrap_err();
         assert_eq!(e.code, -32601);
     }
