@@ -222,7 +222,7 @@ ol li { margin: 0 0 6px; }
 }
 .float.on { display: grid; }
 /* nothing of the wallets shows behind the lock */
-#lock, #protect, #welcome { background: var(--bg-darker); align-content: center; gap: 24px; }
+#lock, #protect, #welcome, #tails { background: var(--bg-darker); align-content: center; gap: 24px; }
 #welcome p + p { margin-top: 12px; }
 a.out { color: var(--accent); text-decoration: none; }
 a.out:hover { text-decoration: underline; }
@@ -324,6 +324,16 @@ a.out:hover { text-decoration: underline; }
       <p>Las wallets de Nido están cifradas. Escribe su contraseña para abrirlas.</p>
       <p><input id="lock-input" type="password" autocomplete="current-password" aria-label="contraseña de las wallets"></p>
       <div class="choices"><button class="key" id="lock-open">abrir</button> <button class="key" id="lock-forget">la he olvidado</button> <button class="key" id="lock-stop">apagar nido</button></div>
+    </div>
+  </section>
+  <div class="credit"></div>
+</div>
+<div class="float" id="tails">
+  <section class="win focus"><div class="title">tails</div>
+    <div>
+      <p id="tails-available">Tails borra todo al reiniciar: también lo que Nido ha descargado, tus wallets y la contraseña que Sparrow usa para conectarse. Si guardas los datos de Nido en la carpeta persistente de Tails, los conservarás. Nido se reiniciará.</p>
+      <p id="tails-missing" hidden>Tails borrará al reiniciar lo que Nido ha descargado, tus wallets y la contraseña que Sparrow usa para conectarse. Para conservarlos, activa el almacenamiento persistente de Tails con la carpeta persistente, desbloquéalo al arrancar y vuelve a abrir Nido.</p>
+      <div class="choices"><button class="key" id="tails-go">guardar ahí</button> <button class="key" id="tails-skip">ahora no</button></div>
     </div>
   </section>
   <div class="credit"></div>
@@ -467,7 +477,7 @@ const EN = {
   "saltar": "skip",
   "siguiente": "next",
   "empezar": "start",
-  "Escritorio 1 · wallets. Aquí aparecen las wallets que abras en Sparrow, con su saldo, sus cuentas y cómo va su escaneo. Pulsa ? para ver los atajos de teclado.": "Desktop 1 · wallets. The wallets you open in Sparrow show up here, with their balance, their accounts and how their scan is going. Press ? to see the keyboard shortcuts.",
+  "Escritorio 1 · wallets. Aquí aparecen las wallets que abras en Sparrow, con su saldo, sus cuentas y cómo va su escaneo. Al terminar esta guía, pulsa ? para ver los atajos de teclado.": "Desktop 1 · wallets. The wallets you open in Sparrow show up here, with their balance, their accounts and how their scan is going. When this guide ends, press ? to see the keyboard shortcuts.",
   "Escritorio 2 · nido. La cadena de bloques, los peers a los que se conecta Nido y sus ajustes: idioma, red, Tor, la contraseña de las wallets y el registro.": "Desktop 2 · nido. The block chain, the peers Nido connects to and its settings: language, network, Tor, the password of the wallets and the log.",
   "Escritorio 3 · conectar. Los datos que Sparrow necesita para usar Nido. La contraseña está oculta: pulsa el ojo para verla o «copiar» para pegarla en Sparrow.": "Desktop 3 · connect. The details Sparrow needs to use Nido. The password is hidden: click the eye to see it, or «copy» to paste it into Sparrow.",
   "bienvenida": "welcome",
@@ -475,6 +485,10 @@ const EN = {
   'Sin un nodo propio, Sparrow consulta servidores públicos y les enseña tus direcciones y tus transacciones. Nido lo evita. <a class="out" href="https://casa.semillabitcoin.com/material/spy-pool" target="_blank" rel="noopener">más sobre esto</a>': 'Without a node of its own, Sparrow asks public servers and shows them your addresses and your transactions. Nido avoids that. <a class="out" href="https://casa.semillabitcoin.com/material/spy-pool" target="_blank" rel="noopener">more about this</a>',
   "Nido no es un nodo: es un puente hasta que tengas el tuyo, sin sacrificar privacidad.": "Nido is not a node: it is a bridge until you have your own, without giving up privacy.",
   "empecemos": "let's start",
+  "Tails borra todo al reiniciar: también lo que Nido ha descargado, tus wallets y la contraseña que Sparrow usa para conectarse. Si guardas los datos de Nido en la carpeta persistente de Tails, los conservarás. Nido se reiniciará.": "Tails wipes everything on reboot: also what Nido has downloaded, your wallets and the password Sparrow uses to connect. If you keep Nido's data in Tails' Persistent Folder, you keep them. Nido will restart.",
+  "Tails borrará al reiniciar lo que Nido ha descargado, tus wallets y la contraseña que Sparrow usa para conectarse. Para conservarlos, activa el almacenamiento persistente de Tails con la carpeta persistente, desbloquéalo al arrancar y vuelve a abrir Nido.": "Tails will wipe on reboot what Nido has downloaded, your wallets and the password Sparrow uses to connect. To keep them, turn on Tails' Persistent Storage with the Persistent Folder, unlock it at startup and open Nido again.",
+  "guardar ahí": "keep them there",
+  "entendido": "got it",
   "protege tus wallets": "protect your wallets",
   "Con una contraseña, quien use este ordenador con Nido cerrado no podrá ver tus wallets: Nido te la pedirá cada vez que lo abras. Si la olvidas, solo podrás borrar lo que Nido sabe de ellas y volver a escanearlas; tus claves y tus fondos siguen en Sparrow.": "With a password, whoever uses this computer while Nido is closed cannot see your wallets: Nido will ask for it every time you open it. If you forget it, you can only delete what Nido knows about them and scan them again; your keys and funds stay in Sparrow.",
   "otra vez": "again",
@@ -1568,18 +1582,49 @@ const PLAIN_WALLETS = "Nido ya tenía wallets guardadas sin cifrar. Se cifrarán
 // The app's window offers a password while the wallets have none, until «ahora no».
 function showProtect(app) {
   const on = !!app.offerpassword;
-  view.protecting = on;
+  // On Tails, before anything else, once per window: whether its data survives a reboot.
+  // Moving it restarts Nido, so it comes before the welcome.
+  const tails = (app.tails === "available" || app.tails === "missing") && !view.tailsSeen;
+  view.protecting = on || tails;
   // The first time, a welcome comes before it; it comes back while no choice was made.
   const welcome = on && !view.welcomed;
-  const shown = welcome ? "welcome" : on ? "protect" : null;
+  const shown = tails ? "tails" : welcome ? "welcome" : on ? "protect" : null;
   const was = view.protectShown;
   view.protectShown = shown;
+  $("tails").classList.toggle("on", shown === "tails");
   $("welcome").classList.toggle("on", shown === "welcome");
   $("protect").classList.toggle("on", shown === "protect");
+  const movable = app.tails === "available";
+  $("tails-available").hidden = !movable;
+  $("tails-missing").hidden = movable;
+  $("tails-go").style.display = movable ? "" : "none";
+  $("tails-skip").textContent = t(movable ? "ahora no" : "entendido");
   $("protect-plain").hidden = !app.plainwallets;
   $("protect-plain").textContent = t(PLAIN_WALLETS);
-  if (shown !== was) shown === "welcome" ? $("welcome-go").focus() : shown && $("protect-input").focus();
+  if (shown === was || !shown) return;
+  ({ tails: movable ? $("tails-go") : $("tails-skip"), welcome: $("welcome-go"), protect: $("protect-input") })[shown].focus();
 }
+async function usePersistent() {
+  try {
+    await rpc("usepersistent");
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  view.tailsSeen = true;
+  showProtect({});
+  view.stopped = true;
+  clearTimeout(refresh.timer);
+  $("tray-status").textContent = t("reiniciando");
+  $("system").replaceChildren(el("p", "label", t("Reiniciando Nido…")));
+  // The app with its own window opens it again; a browser tab reloads itself.
+  if (!view.app.supervised) setTimeout(() => location.reload(), 2500);
+}
+$("tails-go").onclick = usePersistent;
+$("tails-skip").onclick = () => {
+  view.tailsSeen = true;
+  showProtect(view.app || {});
+};
 function welcomed() {
   view.welcomed = true;
   showProtect(view.app || {});
@@ -1626,7 +1671,7 @@ async function skipProtect() {
 // Once, right after «protege tus wallets»: what each desktop holds, ending where Sparrow's
 // password is. «saltar» or esc ends it at any step.
 const TOUR = [
-  { ws: 1, spot: '[data-win="list"]', text: "Escritorio 1 · wallets. Aquí aparecen las wallets que abras en Sparrow, con su saldo, sus cuentas y cómo va su escaneo. Pulsa ? para ver los atajos de teclado." },
+  { ws: 1, spot: '[data-win="list"]', text: "Escritorio 1 · wallets. Aquí aparecen las wallets que abras en Sparrow, con su saldo, sus cuentas y cómo va su escaneo. Al terminar esta guía, pulsa ? para ver los atajos de teclado." },
   { ws: 2, spot: '[data-win="system"]', text: "Escritorio 2 · nido. La cadena de bloques, los peers a los que se conecta Nido y sus ajustes: idioma, red, Tor, la contraseña de las wallets y el registro." },
   { ws: 3, spot: "#show-pass", text: "Escritorio 3 · conectar. Los datos que Sparrow necesita para usar Nido. La contraseña está oculta: pulsa el ojo para verla o «copiar» para pegarla en Sparrow." },
 ];

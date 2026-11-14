@@ -146,13 +146,86 @@ pub struct SystemTor {
     pub proxy: SocketAddr,
 }
 
+fn is_tails(root: &Path) -> bool {
+    let os_release = std::fs::read_to_string(root.join("etc/os-release")).unwrap_or_default();
+    os_release.contains("TAILS_PRODUCT_NAME") || root.join("etc/amnesia/version").exists()
+}
+
+/// What Tails keeps of Nido's folder across reboots: only what is in the Persistent Folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TailsStorage {
+    /// Nido already keeps its data in the Persistent Folder.
+    Persistent,
+    /// The Persistent Folder (the path) is there: Nido can move its data into it.
+    Available(PathBuf),
+    /// No Persistent Folder: everything Nido keeps goes away at the next reboot.
+    Missing,
+}
+
+/// The Persistent Folder, `~/Persistent`, while the Persistent Storage is unlocked: before
+/// that, or without the Persistent Folder feature, writing there would still go to memory.
+fn persistent_folder(root: &Path, home: &Path) -> Option<PathBuf> {
+    let folder = home.join("Persistent");
+    (root.join("live/persistence/TailsData_unlocked").is_dir() && folder.is_dir()).then_some(folder)
+}
+
+/// On Tails, Nido's folder in the Persistent Folder, once the user moved it there. A folder
+/// chosen with XDG_DATA_HOME wins.
+pub fn persistent_base(root: &Path, env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
+    if env("XDG_DATA_HOME").is_some_and(|d| !d.is_empty()) || !is_tails(root) {
+        return None;
+    }
+    let dir = persistent_folder(root, Path::new(&env("HOME")?))?.join("nido");
+    dir.is_dir().then_some(dir)
+}
+
+/// Whether Tails keeps `base` across reboots, when Nido runs on Tails.
+pub fn tails_storage(root: &Path, home: &Path, base: &Path) -> Option<TailsStorage> {
+    if !is_tails(root) {
+        return None;
+    }
+    let folder = persistent_folder(root, home);
+    Some(match folder {
+        Some(f) if base == f.join("nido") => TailsStorage::Persistent,
+        Some(f) => TailsStorage::Available(f),
+        None => TailsStorage::Missing,
+    })
+}
+
+/// Copy everything in `base` to `persistent`/nido. It is copied beside first and renamed at
+/// the end, so a copy cut halfway never becomes the folder the next start picks.
+pub fn move_into(base: &Path, persistent: &Path) -> std::io::Result<PathBuf> {
+    let target = persistent.join("nido");
+    let partial = persistent.join("nido.partial");
+    let _ = std::fs::remove_dir_all(&partial);
+    copy_tree(base, &partial)?;
+    std::fs::rename(&partial, &target)?;
+    Ok(target)
+}
+
+// Folders keep their permissions (Tor refuses a folder others can read); anything that is
+// neither a file nor a folder (sockets, links) stays behind.
+fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    std::fs::set_permissions(to, std::fs::metadata(from)?.permissions())?;
+    for entry in std::fs::read_dir(from)? {
+        let entry = entry?;
+        let kind = entry.file_type()?;
+        if kind.is_dir() {
+            copy_tree(&entry.path(), &to.join(entry.file_name()))?;
+        } else if kind.is_file() {
+            std::fs::copy(entry.path(), to.join(entry.file_name()))?;
+        }
+    }
+    Ok(())
+}
+
 /// The system's own Tor, when Nido runs under `root` on Tails or on a Whonix Workstation.
 /// Tails: the system-wide SocksPort 9050 (tails.net, design/stream_isolation). Whonix:
 /// the Gateway's port for custom applications, 9153; on Qubes-Whonix the Gateway is the
 /// address qubesdb gives (whonix.org/wiki/Stream_Isolation).
 pub fn system_tor(root: &Path) -> Option<SystemTor> {
-    let os_release = std::fs::read_to_string(root.join("etc/os-release")).unwrap_or_default();
-    if os_release.contains("TAILS_PRODUCT_NAME") || root.join("etc/amnesia/version").exists() {
+    if is_tails(root) {
         return Some(SystemTor { name: "Tails", proxy: SocketAddr::from(([127, 0, 0, 1], 9050)) });
     }
     if !root.join("usr/share/anon-ws-base-files/workstation").exists() {
@@ -379,6 +452,83 @@ mod tests {
         let root = root_with("tails", &[("etc/os-release", "NAME=\"Tails\"\nTAILS_PRODUCT_NAME=\"Tails\"\n")]);
         let found = system_tor(&root).expect("Tails");
         assert_eq!((found.name, found.proxy), ("Tails", "127.0.0.1:9050".parse().unwrap()));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    // A Tails root and its home: with the Persistent Storage unlocked and the Persistent
+    // Folder on when `persistent`.
+    fn tails_with(name: &str, persistent: bool) -> (PathBuf, PathBuf) {
+        let root = root_with(name, &[("etc/os-release", "TAILS_PRODUCT_NAME=\"Tails\"\n")]);
+        let home = root.join("home/amnesia");
+        std::fs::create_dir_all(&home).unwrap();
+        if persistent {
+            std::fs::create_dir_all(root.join("live/persistence/TailsData_unlocked")).unwrap();
+            std::fs::create_dir_all(home.join("Persistent")).unwrap();
+        }
+        (root, home)
+    }
+
+    #[test]
+    fn on_tails_the_persistent_folder_is_offered_and_used_once_nido_moved_there() {
+        let (root, home) = tails_with("persist", true);
+        let env = |k: &str| (k == "HOME").then(|| home.to_string_lossy().into_owned());
+        let ram = home.join(".local/share/nido");
+        assert_eq!(persistent_base(&root, env), None, "not moved yet");
+        assert_eq!(tails_storage(&root, &home, &ram), Some(TailsStorage::Available(home.join("Persistent"))));
+
+        std::fs::create_dir_all(ram.join("mainnet/tor")).unwrap();
+        std::fs::write(ram.join("rpc-password"), "secreto\n").unwrap();
+        std::fs::write(ram.join("mainnet/headers"), [7u8; 80]).unwrap();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            std::fs::set_permissions(ram.join("mainnet/tor"), std::fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        std::fs::create_dir_all(home.join("Persistent/nido.partial/viejo")).unwrap();
+        let moved = move_into(&ram, &home.join("Persistent")).unwrap();
+
+        assert_eq!(moved, home.join("Persistent/nido"));
+        assert_eq!(std::fs::read_to_string(moved.join("rpc-password")).unwrap(), "secreto\n", "Sparrow's password goes too");
+        assert_eq!(std::fs::read(moved.join("mainnet/headers")).unwrap(), vec![7u8; 80]);
+        assert!(!moved.join("viejo").exists(), "a copy cut halfway before is not mixed in");
+        assert!(!home.join("Persistent/nido.partial").exists());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = std::fs::metadata(moved.join("mainnet/tor")).unwrap().permissions().mode();
+            assert_eq!(mode & 0o777, 0o700, "Tor's folder stays private");
+        }
+        assert_eq!(persistent_base(&root, env), Some(moved.clone()));
+        assert_eq!(tails_storage(&root, &home, &moved), Some(TailsStorage::Persistent));
+        let elsewhere = |k: &str| match k {
+            "HOME" => Some(home.to_string_lossy().into_owned()),
+            "XDG_DATA_HOME" => Some("/media/usb".to_string()),
+            _ => None,
+        };
+        assert_eq!(persistent_base(&root, elsewhere), None, "a folder chosen by hand wins");
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn on_tails_without_a_persistent_folder_nido_says_its_data_goes_at_reboot() {
+        let (root, home) = tails_with("ram", false);
+        // A Persistent folder in memory, with the storage still locked, is not persistent.
+        std::fs::create_dir_all(home.join("Persistent/nido")).unwrap();
+        let env = |k: &str| (k == "HOME").then(|| home.to_string_lossy().into_owned());
+        assert_eq!(persistent_base(&root, env), None);
+        assert_eq!(tails_storage(&root, &home, &home.join(".local/share/nido")), Some(TailsStorage::Missing));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
+
+    #[test]
+    fn outside_tails_nothing_changes_where_nido_keeps_its_data() {
+        let root = root_with("no-tails", &[("etc/os-release", "ID=debian\n")]);
+        let home = root.join("home/ana");
+        std::fs::create_dir_all(home.join("Persistent/nido")).unwrap();
+        std::fs::create_dir_all(root.join("live/persistence/TailsData_unlocked")).unwrap();
+        let env = |k: &str| (k == "HOME").then(|| home.to_string_lossy().into_owned());
+        assert_eq!(persistent_base(&root, env), None);
+        assert_eq!(tails_storage(&root, &home, &home.join(".local/share/nido")), None);
         std::fs::remove_dir_all(&root).unwrap();
     }
 

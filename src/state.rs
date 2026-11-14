@@ -47,6 +47,10 @@ pub struct AppState {
     pub tx_tor: Option<Arc<crate::tor::Tor>>,
     /// The system's own Tor, on Tails or Whonix: the app offers it as a Tor level.
     pub system_tor: Option<crate::desktop::SystemTor>,
+    /// On Tails, whether its Persistent Folder keeps the app's data across reboots.
+    pub tails: Option<crate::desktop::TailsStorage>,
+    /// Set with the restart when the app's data moves into Tails' Persistent Folder (the path).
+    pub move_to: Mutex<Option<PathBuf>>,
     /// Headers-only node that turns birthdays into start checkpoints. None in unit
     /// tests (no network), where every wallet recovers from genesis.
     pub headers: Option<HeaderChain>,
@@ -127,6 +131,8 @@ impl AppState {
             tor: None,
             tx_tor: None,
             system_tor: None,
+            tails: None,
+            move_to: Mutex::new(None),
             vault: None,
             unlocked: tokio::sync::Notify::new(),
             names: crate::wallet_names::WalletNames::open(data_dir.as_deref()),

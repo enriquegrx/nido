@@ -932,7 +932,23 @@ pub async fn dispatch(
                 "zoom": state.desktop.as_ref().map_or(1.0, |d| crate::desktop::saved_zoom(&d.base)),
                 "language": state.desktop.as_ref().and_then(|d| crate::desktop::saved_language(&d.base)),
                 "tor": tor_info(state),
+                // On Tails: whether its Persistent Folder keeps Nido's data across reboots.
+                "tails": state.tails.as_ref().map(|t| match t {
+                    crate::desktop::TailsStorage::Persistent => "persistent",
+                    crate::desktop::TailsStorage::Available(_) => "available",
+                    crate::desktop::TailsStorage::Missing => "missing",
+                }),
             }))
+        }
+        // On Tails, move the app's data into the Persistent Folder and start again from there.
+        "usepersistent" => {
+            let Some(crate::desktop::TailsStorage::Available(folder)) = &state.tails else {
+                return Err(RpcError::new(-8, "Only the app on Tails, with the Persistent Folder on, moves its data there"));
+            };
+            *state.move_to.lock().unwrap() = Some(folder.clone());
+            state.restart.store(true, std::sync::atomic::Ordering::SeqCst);
+            state.shutdown.notify_one();
+            Ok(json!({"restarting": true}))
         }
         // Whether the app starts with Tor, kept for every network: Nido starts again with it.
         "settor" => {
@@ -2052,6 +2068,42 @@ mod tests {
         assert_eq!(info["network"], json!("regtest"));
         let err = dispatch(&state(), None, "setnetwork", &json!(["signet"])).await.unwrap_err();
         assert_eq!(err.code, -8);
+    }
+
+    #[tokio::test]
+    async fn on_tails_the_app_moves_its_data_to_the_persistent_folder_and_restarts() {
+        let info = dispatch(&state(), None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["tails"], json!(null), "outside Tails nothing is offered");
+        let err = dispatch(&state(), None, "usepersistent", &json!([])).await.unwrap_err();
+        assert_eq!(err.code, -8);
+
+        let mut s = AppState::new("mainnet", "u", "p", vec![], None, None, None);
+        s.tails = Some(crate::desktop::TailsStorage::Missing);
+        let s = Arc::new(s);
+        let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["tails"], json!("missing"));
+        let err = dispatch(&s, None, "usepersistent", &json!([])).await.unwrap_err();
+        assert_eq!(err.code, -8, "no Persistent Folder to move to");
+        assert!(!s.restart.load(std::sync::atomic::Ordering::SeqCst));
+
+        let folder = std::path::PathBuf::from("/home/amnesia/Persistent");
+        let mut s = AppState::new("mainnet", "u", "p", vec![], None, None, None);
+        s.tails = Some(crate::desktop::TailsStorage::Available(folder.clone()));
+        let s = Arc::new(s);
+        let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["tails"], json!("available"));
+        let reply = dispatch(&s, None, "usepersistent", &json!([])).await.unwrap();
+        assert_eq!(reply, json!({"restarting": true}));
+        assert_eq!(*s.move_to.lock().unwrap(), Some(folder));
+        assert!(s.restart.load(std::sync::atomic::Ordering::SeqCst));
+        tokio::time::timeout(std::time::Duration::from_secs(1), s.shutdown.notified())
+            .await
+            .expect("moving restarts Nido");
+
+        let mut s = AppState::new("mainnet", "u", "p", vec![], None, None, None);
+        s.tails = Some(crate::desktop::TailsStorage::Persistent);
+        let info = dispatch(&Arc::new(s), None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["tails"], json!("persistent"));
     }
 
     #[tokio::test]

@@ -175,7 +175,8 @@ fn with_app_defaults(mut args: Args, env: impl Fn(&str) -> Option<String>) -> Ar
     if !args.app {
         return args;
     }
-    let base = desktop::base_dir(env);
+    // On Tails, the Persistent Folder once the user moved Nido there: the rest goes at reboot.
+    let base = desktop::persistent_base(std::path::Path::new("/"), &env).or_else(|| desktop::base_dir(&env));
     if args.network.is_none() {
         let saved = base.as_deref().and_then(desktop::saved_network);
         args.network = Some(saved.unwrap_or_else(|| desktop::DEFAULT_NETWORK.to_string()));
@@ -300,6 +301,9 @@ async fn main() {
     if let (true, Some(base)) = (args.switchable, args.base.clone()) {
         state.desktop = Some(state::Desktop { base, supervised });
         state.system_tor = desktop::system_tor(std::path::Path::new("/"));
+        if let (Some(home), Some(base)) = (std::env::var_os("HOME"), &args.base) {
+            state.tails = desktop::tails_storage(std::path::Path::new("/"), std::path::Path::new(&home), base);
+        }
     }
     // The app keeps one password for the wallets of every network; Nido alone, for its data dir.
     if let Some(data_dir) = args.data_dir.clone() {
@@ -397,6 +401,14 @@ async fn main() {
     if let Some(vault) = &state.vault {
         if let Err(e) = vault.hand_over(&secret) {
             tracing::warn!(target: crate::logs::SAFE, "no se pudo pasar la clave de las wallets al nuevo Nido: {e}");
+        }
+    }
+    // Into Tails' Persistent Folder: the next start finds it there and keeps using it.
+    let move_to = state.move_to.lock().unwrap().take();
+    if let (Some(persistent), Some(base)) = (move_to, &args.base) {
+        match desktop::move_into(base, &persistent) {
+            Ok(dir) => tracing::info!(target: crate::logs::SAFE, "datos de Nido copiados a la carpeta persistente: {}", dir.display()),
+            Err(e) => tracing::warn!(target: crate::logs::SAFE, "no se pudieron copiar los datos a la carpeta persistente: {e}"),
         }
     }
     if supervised {
