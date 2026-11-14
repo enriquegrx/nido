@@ -2,6 +2,7 @@
 name = "nido-app"
 version = "0.0.4-alpha"
 edition = "2021"
+license = "MIT"
 description = "Nido in its own window: starts nido behind the scenes and shows its interface"
 publish = false
 

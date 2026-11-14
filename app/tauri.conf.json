@@ -16,6 +16,8 @@
     "active": true,
     "targets": "all",
     "category": "Finance",
+    "license": "MIT",
+    "copyright": "Copyright (c) 2026 Semilla Bitcoin",
     "shortDescription": "El RPC de Bitcoin Core para Sparrow sobre filtros compactos",
     "icon": [
       "icons/32x32.png",
