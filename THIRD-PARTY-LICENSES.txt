@@ -7291,7 +7291,7 @@ SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- neutrino 0.1.0-beta
+- neutrino 0.1.1-beta
 
 MIT License
 
@@ -12517,7 +12517,7 @@ SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- nido-app 0.1.0-beta
+- nido-app 0.1.1-beta
 - block2 0.6.2 <https://github.com/madsmtm/objc2>
 - brotli-decompressor 6.2.0 <https://github.com/dropbox/rust-brotli-decompressor>
 - cesu8 1.1.0 <https://github.com/emk/cesu8-rs>
