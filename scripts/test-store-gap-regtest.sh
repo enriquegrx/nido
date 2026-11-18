@@ -102,7 +102,8 @@ REPLAYED=$(sed -n 's/.*relleno aplicado; \([0-9]*\) bloques.*/\1/p' "$TDIR/neutr
 # filters were, with that block carried, instead of filling the gap again from its start.
 if [ -n "${GAP_FAIL:-}" ]; then
   grep -q "prueba: el bloque del relleno falla" "$TDIR/neutrino.log" || fail "el fallo de prueba del relleno no ocurrió"
-  RESUMED=$(sed -n 's/.*el relleno sigue desde la altura \([0-9]*\), con \([0-9]*\) bloques.*/\1 \2/p' "$TDIR/neutrino.log" | head -1)
+  # The resume that follows the injected failure: an earlier try may have stopped on its own.
+  RESUMED=$(sed -n '/prueba: el bloque del relleno falla/,$ s/.*el relleno sigue desde la altura \([0-9]*\), con \([0-9]*\) bloques.*/\1 \2/p' "$TDIR/neutrino.log" | head -1)
   [ -n "$RESUMED" ] || fail "tras el fallo el relleno volvió a empezar en lugar de seguir"
   read -r RESUMED_AT CARRIED <<< "$RESUMED"
   [ "$RESUMED_AT" -gt "$GAP_FROM" ] || fail "el relleno siguió desde $RESUMED_AT, no por encima de su inicio $GAP_FROM"
