@@ -600,7 +600,8 @@ pub async fn dispatch(
                 "/Nido:", env!("CARGO_PKG_VERSION"), "/\n",
                 "Consulta tu saldo y tus transacciones sin dar tus direcciones a ningún servidor: ",
                 "Nido baja de la red de Bitcoin los filtros compactos de bloques (BIP 157/158) y ",
-                "solo los bloques que pueden ser tuyos. Tus claves nunca salen de Sparrow."
+                "solo los bloques que pueden ser tuyos. Tus claves nunca salen de Sparrow. ",
+                "Nido es un proyecto de Semilla Bitcoin: semillabitcoin.com"
             ),
             "protocolversion": 70016,
             "localrelay": true,
@@ -2703,6 +2704,7 @@ mod tests {
         let (agent, about) = banner.split_once('\n').expect("the agent, then what Nido is");
         assert_eq!(agent, format!("/Nido:{}/", env!("CARGO_PKG_VERSION")));
         assert!(about.contains("BIP 157/158") && about.contains("Sparrow"), "{about}");
+        assert!(about.ends_with("Nido es un proyecto de Semilla Bitcoin: semillabitcoin.com"), "who makes it: {about}");
         // Sparrow wraps it to its box: a line break of ours would leave a short line behind.
         assert!(!about.contains('\n'), "one paragraph: {about:?}");
         let e = dispatch(&s, None, "nosuchmethod", &json!([])).await.unwrap_err();
