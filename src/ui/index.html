@@ -513,13 +513,13 @@ const EN = {
   "sincronizada {ago}": "synced {ago}",
   "sincronización inicial: {d} · por Tor": "first sync: {d} · over Tor",
   "sincronización inicial: {d} · sin Tor": "first sync: {d} · without Tor",
-  "Buscando transacciones · {pct} %": "Looking for transactions · {pct} %",
+  "Paso 1/2: Buscando transacciones en filtros compactos · {pct} %": "Step 1/2: Looking for transactions in compact filters · {pct} %",
   "bloque {h} de {tip}": "block {h} of {tip}",
   "quedan ~{d}": "~{d} left",
   "en cola": "queued",
   "En cola": "Queued",
   "revisará los bloques {from} a {to}": "will check blocks {from} to {to}",
-  "Revisando bloques anteriores · {pct} %": "Checking earlier blocks · {pct} %",
+  "Paso 1/2: Buscando en los filtros compactos de bloques anteriores · {pct} %": "Step 1/2: Looking in the compact filters of earlier blocks · {pct} %",
   "bajando {n}": "downloading {n}",
   "bloques · {done} de {total} · al terminar, la wallet estará al día": "blocks · {done} of {total} · when done, the wallet is up to date",
   "bloques · se revisan mientras avanzan los filtros · {n} en cola": "blocks · checked as the filters go on · {n} queued",
@@ -529,7 +529,7 @@ const EN = {
   "Nido dejará de escanear las {n} cuentas de {name} y borrará lo que sabe de ellas. Tus claves y tus fondos no se tocan: están en Sparrow. Si Sparrow la tiene abierta, la volverá a importar la próxima vez que se conecte a Nido: al reiniciar Sparrow o al desconectar y volver a conectar el servidor (cerrar y abrir la wallet no basta). Para que no vuelva, ciérrala antes en Sparrow.": "Nido will stop scanning the {n} accounts of {name} and delete what it knows about them. Your keys and funds are not touched: they are in Sparrow. If Sparrow has it open, it will import it again the next time it connects to Nido: when Sparrow restarts or disconnects from the server and connects again (closing and opening the wallet is not enough). To keep it out, close it in Sparrow first.",
   "borrarlas": "remove them",
   "bajando {n} bloques": "downloading {n} blocks",
-  "Bajando bloques · quedan {n}": "Downloading blocks · {n} left",
+  "Paso 2/2: Bajando bloques candidatos a tener txs tuyas · quedan {n}": "Step 2/2: Downloading blocks that may hold your txs · {n} left",
   "Los filtros ya están revisados. El saldo se actualizará al llegar todos los bloques, que por Tor tardan más.": "The filters are checked. The balance will update once every block is in, which takes longer over Tor.",
   "Los filtros ya están revisados. El saldo se actualizará al llegar todos los bloques.": "The filters are checked. The balance will update once every block is in.",
   "sin nombre": "unnamed",
@@ -891,7 +891,7 @@ function downloading(w, scan) {
   if (scan.pct < 100 || !(w.blocks_pending > 0)) return scan;
   const n = num(w.blocks_pending);
   return {
-    ...scan, short: t("bajando {n}", { n }), what: t("Bajando bloques · quedan {n}", { n }), blocks: true,
+    ...scan, short: t("bajando {n}", { n }), what: t("Paso 2/2: Bajando bloques candidatos a tener txs tuyas · quedan {n}", { n }), blocks: true,
     when: view.app?.tor?.enabled ? t("Los filtros ya están revisados. El saldo se actualizará al llegar todos los bloques, que por Tor tardan más.")
       : t("Los filtros ya están revisados. El saldo se actualizará al llegar todos los bloques."),
   };
@@ -908,7 +908,7 @@ function describe(w) {
       const left = eta(w);
       const pct = Math.round(w.progress * 100);
       return downloading(w, {
-        short: `${pct} %`, what: t("Buscando transacciones · {pct} %", { pct }), cls: "warn",
+        short: `${pct} %`, what: t("Paso 1/2: Buscando transacciones en filtros compactos · {pct} %", { pct }), cls: "warn",
         when: t("bloque {h} de {tip}", { h: num(w.height), tip: num(w.tip) }) + (left ? ` · ${t("quedan ~{d}", { d: duration(left) })}` : ""), pct,
       });
     }
@@ -918,7 +918,7 @@ function describe(w) {
     case "filling": {
       const pct = Math.round(w.progress * 100);
       return downloading(w, {
-        short: `${pct} %`, what: t("Revisando bloques anteriores · {pct} %", { pct }), cls: "warn",
+        short: `${pct} %`, what: t("Paso 1/2: Buscando en los filtros compactos de bloques anteriores · {pct} %", { pct }), cls: "warn",
         when: t("bloque {h} de {tip}", { h: num(w.height ?? w.from), tip: num(w.to) }), pct,
       });
     }
