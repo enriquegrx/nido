@@ -23,6 +23,8 @@ PKG="$STAGE/nido"
 install -D -m 0755 target/release/neutrino "$PKG/usr/bin/nido"
 install -D -m 0644 "$HERE/nido.service" "$PKG/lib/systemd/system/nido.service"
 install -D -m 0644 "$HERE/nido.default" "$PKG/etc/default/nido"
+install -D -m 0644 LICENSE "$PKG/usr/share/doc/nido/copyright"
+install -D -m 0644 THIRD-PARTY-LICENSES.txt "$PKG/usr/share/doc/nido/THIRD-PARTY-LICENSES.txt"
 install -d "$PKG/DEBIAN"
 for script in postinst prerm postrm; do
     install -m 0755 "$HERE/$script" "$PKG/DEBIAN/$script"

@@ -21,6 +21,7 @@ mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 install -m 0755 "$BIN" "$APP/Contents/MacOS/nido"
 install -m 0755 "$HERE/launch" "$APP/Contents/MacOS/launch"
 install -m 0644 "$HERE/Nido.icns" "$APP/Contents/Resources/Nido.icns"
+install -m 0644 "$HERE/../../LICENSE" "$HERE/../../THIRD-PARTY-LICENSES.txt" "$APP/Contents/Resources/"
 sed -e "s/@VERSION@/$VERSION/" -e "s/@SHORT_VERSION@/$SHORT_VERSION/" "$HERE/Info.plist" > "$APP/Contents/Info.plist"
 plutil -lint "$APP/Contents/Info.plist" >/dev/null
 codesign --force --sign - "$APP/Contents/MacOS/nido"
