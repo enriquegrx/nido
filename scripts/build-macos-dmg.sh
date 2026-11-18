@@ -10,6 +10,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 TAURI_CLI="@tauri-apps/cli@2.12.4"
+# Rust embeds the source paths of every crate (panic messages): without this the binaries
+# carry the builder's home folder, and with it their macOS user name.
+export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/home/builder --remap-path-prefix=$PWD=/src"
 
 rustup target add aarch64-apple-darwin x86_64-apple-darwin
 cargo build --release --locked --target aarch64-apple-darwin
