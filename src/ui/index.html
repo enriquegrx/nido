@@ -517,9 +517,9 @@ const EN = {
   "bloque {h} de {tip}": "block {h} of {tip}",
   "quedan ~{d}": "~{d} left",
   "en cola": "queued",
-  "En cola": "Queued",
-  "revisará los bloques {from} a {to}": "will check blocks {from} to {to}",
-  "Paso 1/2: Buscando en los filtros compactos de bloques anteriores · {pct} %": "Step 1/2: Looking in the compact filters of earlier blocks · {pct} %",
+  "En cola para revisar lo anterior a cuando la añadiste": "Queued to check what came before you added it",
+  "revisará los bloques {from} a {to}; el escaneo ya iba por delante al añadirla": "will check blocks {from} to {to}; the scan was already past them when you added it",
+  "Paso 1/2: Revisando los filtros compactos de antes de añadirla · {pct} %": "Step 1/2: Checking the compact filters from before you added it · {pct} %",
   "bajando {n}": "downloading {n}",
   "bloques · {done} de {total} · al terminar, la wallet estará al día": "blocks · {done} of {total} · when done, the wallet is up to date",
   "bloques · se revisan mientras avanzan los filtros · {n} en cola": "blocks · checked as the filters go on · {n} queued",
@@ -913,12 +913,12 @@ function describe(w) {
       });
     }
     case "queued":
-      return { short: t("en cola"), what: t("En cola"), cls: "warn", when: t("revisará los bloques {from} a {to}", { from: num(w.from), to: num(w.to) })
+      return { short: t("en cola"), what: t("En cola para revisar lo anterior a cuando la añadiste"), cls: "warn", when: t("revisará los bloques {from} a {to}; el escaneo ya iba por delante al añadirla", { from: num(w.from), to: num(w.to) })
         + (w.blocks_pending > 0 ? ` · ${t("bajando {n} bloques", { n: num(w.blocks_pending) })}` : ""), pct: 0, kind: "queued" };
     case "filling": {
       const pct = Math.round(w.progress * 100);
       return downloading(w, {
-        short: `${pct} %`, what: t("Paso 1/2: Buscando en los filtros compactos de bloques anteriores · {pct} %", { pct }), cls: "warn",
+        short: `${pct} %`, what: t("Paso 1/2: Revisando los filtros compactos de antes de añadirla · {pct} %", { pct }), cls: "warn",
         when: t("bloque {h} de {tip}", { h: num(w.height ?? w.from), tip: num(w.to) }), pct,
       });
     }

@@ -5,7 +5,7 @@
 //! one start a single node, from the lowest of their start heights. A wallet that joins a
 //! running node is checked from the next filter on. When it starts below that filter, the
 //! stretch from its start up to there (its gap) waits in a queue: once the shared scan
-//! reaches the tip, a second node fills one gap at a time and stops at its end, and the
+//! reaches the tip, up to `GAP_FILLS` other nodes fill them, each stopping at its end, and the
 //! blocks the shared scan matched for that wallet meanwhile are applied again, so spends of
 //! outputs received in the gap are not lost. Once synced, a node that holds more than
 //! `COMPACT_AFTER` headers is restarted from the wallets' tips to free them.
@@ -74,6 +74,9 @@ const SHUTDOWN_SAVE: Duration = Duration::from_secs(10);
 /// circuits each time, before the node is restarted for it: with Tor, the circuit failed,
 /// not the node, and a restart would drop every download in flight.
 const TOR_ROUNDS: u32 = 3;
+/// How many gaps are filled at once, each by a node of its own. Wallets imported together
+/// into a running scan would otherwise wait for each other's whole scan in turn.
+const GAP_FILLS: usize = 3;
 
 type BlockReceiver = oneshot::Receiver<Result<IndexedBlock, FetchBlockError>>;
 
@@ -114,10 +117,10 @@ impl Scanner {
             info: None,
             start_at: None,
             gaps: VecDeque::new(),
-            filling: None,
+            filling: Vec::new(),
             scanned: false,
             carry: None,
-            gap_carry: None,
+            gap_carry: Vec::new(),
             held: false,
             headers_wait: None,
         };
@@ -193,11 +196,12 @@ pub struct NodeConfig {
     gap_save: Arc<GapSave>,
 }
 
-/// A shutdown's request to the gap fill under way to save its checkpoint, and its answer.
+/// A shutdown's request to the gap fills under way to save their checkpoints, and how many
+/// of them did.
 #[derive(Default)]
 struct GapSave {
     asked: std::sync::atomic::AtomicBool,
-    done: tokio::sync::Notify,
+    saved: std::sync::atomic::AtomicUsize,
 }
 
 /// A node just started: its requester and the channels it talks through.
@@ -378,16 +382,16 @@ struct Task {
     start_at: Option<Instant>,
     /// Wallets waiting to fill their gap, in the order they joined.
     gaps: VecDeque<Arc<Engine>>,
-    /// The wallet whose gap is being filled.
-    filling: Option<Arc<Engine>>,
+    /// The wallets whose gaps are being filled, at most `GAP_FILLS`.
+    filling: Vec<Arc<Engine>>,
     /// Whether the shared scan reached the tip once. The gaps wait for it, and not again
     /// after a node restart: with Tor, a block that fails restarts the node, and the gap
     /// queued behind would wait for a whole new pass.
     scanned: bool,
     /// Where the next node goes on, after one stopped on its way to the tip.
     carry: Option<Carry>,
-    /// What the last gap fill did before it stopped, for its next try to go on from.
-    gap_carry: Option<GapCarry>,
+    /// What each gap fill that stopped did before, for its next try to go on from.
+    gap_carry: Vec<GapCarry>,
     /// Test only: the shared scan stopped taking the node's events.
     held: bool,
     /// Until when the first node waits for Nido's headers, for a wallet's checkpoint.
@@ -455,6 +459,7 @@ impl Task {
             Command::Leave(engine) => {
                 self.slots.retain(|s| !Arc::ptr_eq(&s.engine, &engine));
                 self.gaps.retain(|e| !Arc::ptr_eq(e, &engine));
+                self.gap_carry.retain(|c| !Arc::ptr_eq(&c.engine, &engine));
                 self.rebuild_union();
             }
             Command::Gossip(tx) => {
@@ -468,11 +473,14 @@ impl Task {
             Command::Replay(engine) => self.replay(engine).await,
             Command::Checkpoint(done) => {
                 self.save_checkpoints().await;
-                // The gap fill runs on its own: it saves at its next filter.
-                if self.filling.is_some() {
+                // The gap fills run on their own: each saves at its next filter.
+                if !self.filling.is_empty() {
                     let gap_save = self.config.gap_save.clone();
                     gap_save.asked.store(true, std::sync::atomic::Ordering::SeqCst);
-                    let _ = tokio::time::timeout(SHUTDOWN_SAVE / 2, gap_save.done.notified()).await;
+                    let until = Instant::now() + SHUTDOWN_SAVE / 2;
+                    while gap_save.saved.load(std::sync::atomic::Ordering::SeqCst) < self.filling.len() && Instant::now() < until {
+                        tokio::time::sleep(Duration::from_millis(50)).await;
+                    }
                 }
                 let _ = done.send(());
             }
@@ -1040,7 +1048,7 @@ impl Task {
         self.link.set_filter_height(update.tip.height);
         self.link.set_chain_tip(update.tip.height);
         let all_synced = self.slots.iter().all(|s| s.engine.is_synced());
-        if all_synced && self.filling.is_none() && update.tip.height > node_from + COMPACT_AFTER {
+        if all_synced && self.filling.is_empty() && update.tip.height > node_from + COMPACT_AFTER {
             for slot in &mut self.slots {
                 slot.start = slot.engine.resume_from_tip().await;
                 slot.from = slot.start.height;
@@ -1053,21 +1061,27 @@ impl Task {
         self.next_gap();
     }
 
-    /// Fill the next gap in the queue, one at a time and once the shared scan reached the
-    /// tip a first time, so the gaps do not slow down the first scan of the wallets. A node
-    /// restarted later (a failed block, a stall) does not hold them back again.
+    /// Fill the next gaps in the queue, up to `GAP_FILLS` at once, once the shared scan
+    /// reached the tip a first time, so the gaps do not slow down the first scan of the
+    /// wallets. A node restarted later (a failed block, a stall) does not hold them back again.
     fn next_gap(&mut self) {
-        if self.filling.is_some() || !self.scanned {
+        if !self.scanned {
             return;
         }
-        let Some(engine) = self.gaps.pop_front() else { return };
-        self.filling = Some(engine.clone());
-        let carry = self.gap_carry.take().filter(|c| Arc::ptr_eq(&c.engine, &engine));
-        tokio::spawn(fill_gap(self.config.clone(), engine, carry, self.tx.clone()));
+        while self.filling.len() < GAP_FILLS {
+            let Some(engine) = self.gaps.pop_front() else { return };
+            self.filling.push(engine.clone());
+            let carry = self
+                .gap_carry
+                .iter()
+                .position(|c| Arc::ptr_eq(&c.engine, &engine))
+                .map(|i| self.gap_carry.swap_remove(i));
+            tokio::spawn(fill_gap(self.config.clone(), engine, carry, self.tx.clone()));
+        }
     }
 
     async fn gap_done(&mut self, engine: Arc<Engine>, filled: Result<bdk_wallet::Update, GapCarry>) {
-        self.filling = None;
+        self.filling.retain(|e| !Arc::ptr_eq(e, &engine));
         let Some(slot) = self.slots.iter_mut().find(|s| Arc::ptr_eq(&s.engine, &engine)) else {
             self.next_gap();
             return;
@@ -1076,7 +1090,8 @@ impl Task {
             Ok(update) => update,
             Err(carry) => {
                 tracing::warn!(target: crate::logs::SAFE, "no se pudo rellenar; lo intento de nuevo en {} s", RETRY_AFTER.as_secs());
-                self.gap_carry = Some(carry);
+                self.gap_carry.retain(|c| !Arc::ptr_eq(&c.engine, &engine));
+                self.gap_carry.push(carry);
                 self.gaps.push_front(engine);
                 retry(&self.tx, Command::NextGap);
                 return;
@@ -1201,6 +1216,7 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, carry: Option<GapCarr
     let mut first = true;
     let mut stall_at = Instant::now() + STALL_AFTER;
     let mut saved_at = Instant::now();
+    let mut answered = false;
     let reached_end = loop {
         let event = match tokio::time::timeout_at(stall_at, events.recv()).await {
             Ok(event) => event,
@@ -1232,13 +1248,13 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, carry: Option<GapCarr
                 if !apply_ready_gap(&mut blocks, &source, &mut scan, &engine) {
                     break false;
                 }
-                save_gap_checkpoint(&config, &engine, &scan, &blocks, next, height, &mut saved_at).await;
+                save_gap_checkpoint(&config, &engine, &scan, &blocks, next, height, &mut saved_at, &mut answered).await;
                 if crate::test_hooks::gap_hold_at(height) {
                     tracing::warn!(target: crate::logs::SAFE, "prueba: el relleno se detiene en la altura {height}");
                     // Still saving its checkpoint when Nido shuts down.
                     loop {
                         tokio::time::sleep(Duration::from_millis(200)).await;
-                        save_gap_checkpoint(&config, &engine, &scan, &blocks, next, height, &mut saved_at).await;
+                        save_gap_checkpoint(&config, &engine, &scan, &blocks, next, height, &mut saved_at, &mut answered).await;
                     }
                 }
             }
@@ -1356,6 +1372,7 @@ async fn fill_gap_from_store(
     let mut complete = true;
     let mut next = gap.until;
     let mut saved_at = Instant::now();
+    let mut answered = false;
     // Below `checked_below`, the try before checked them: what they matched is carried.
     for height in checked_below.max(first)..gap.until {
         let read = store.lock().unwrap().as_ref().map(|s| s.read(height));
@@ -1397,7 +1414,7 @@ async fn fill_gap_from_store(
         if height % 1_000 == 0 {
             engine.gap_progress(height);
         }
-        save_gap_checkpoint(config, engine, &scan, &blocks, height + 1, height, &mut saved_at).await;
+        save_gap_checkpoint(config, engine, &scan, &blocks, height + 1, height, &mut saved_at, &mut answered).await;
     }
     while complete {
         let Some((hash, pending)) = blocks.pop(|hash| source.request(hash)) else { break };
@@ -1442,15 +1459,17 @@ async fn save_gap_checkpoint(
     next: u32,
     height: u32,
     saved_at: &mut Instant,
+    answered: &mut bool,
 ) {
-    let asked = config.gap_save.asked.swap(false, std::sync::atomic::Ordering::SeqCst);
+    let asked = !*answered && config.gap_save.asked.load(std::sync::atomic::Ordering::SeqCst);
     if !asked && saved_at.elapsed() < CHECKPOINT_EVERY && !crate::test_hooks::gap_checkpoint_at(height) {
         return;
     }
     engine.save_checkpoint(scan.snapshot(), next, blocks.hashes().collect()).await;
     *saved_at = Instant::now();
     if asked {
-        config.gap_save.done.notify_one();
+        *answered = true;
+        config.gap_save.saved.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
