@@ -16,7 +16,7 @@ use serde_json::{json, Value};
 
 use crate::engine::{Engine, ScanState, TxInfo};
 use crate::headers::Birthday;
-use crate::state::AppState;
+use crate::state::{canonical_desc, AppState};
 
 #[derive(Debug)]
 pub struct RpcError {
@@ -345,14 +345,45 @@ pub async fn restore_wallets(state: &AppState) {
     for (name, entries) in state.restore_wallets() {
         let pairs = descriptor_pairs(&entries);
         tracing::info!("wallet {name} recuperada del disco con {} wallets", pairs.len());
+        let wanted = pairs.len();
         for pair in pairs {
             maybe_start_engine(state, &pair).await;
+        }
+        // Said in the anonymous log too: a wallet that does not come back is otherwise seen
+        // nowhere once the wallets are encrypted.
+        let running = state.engines.read().await.len();
+        if running < wanted {
+            tracing::warn!(target: crate::logs::SAFE, "solo {running} de {wanted} wallets guardadas arrancaron; el motivo está en nido.log si las wallets no están cifradas");
+        } else {
+            tracing::info!(target: crate::logs::SAFE, "{wanted} wallets guardadas arrancadas");
         }
     }
 }
 
+/// `text` with every key, fingerprint or other long base58 or hex word replaced by `…`, so an
+/// error that quotes a descriptor can go to the anonymous log.
+fn without_keys(text: &str) -> String {
+    let mut out = String::new();
+    let mut word = String::new();
+    let flush = |word: &mut String, out: &mut String| {
+        let key = word.len() >= 20 || (word.len() >= 8 && word.chars().any(|c| c.is_ascii_digit()));
+        out.push_str(if key { "…" } else { word.as_str() });
+        word.clear();
+    };
+    for c in text.chars() {
+        if c.is_ascii_alphanumeric() {
+            word.push(c);
+        } else {
+            flush(&mut word, &mut out);
+            out.push(c);
+        }
+    }
+    flush(&mut word, &mut out);
+    out
+}
+
 /// The imported entries as external and change pairs, one per Sparrow wallet: the change
-/// descriptor is the external one with `/1/*` for `/0/*`.
+/// descriptor is the external one with `/1/*` for `/0/*`, keys of a `sortedmulti` in any order.
 fn descriptor_pairs(entries: &[Value]) -> Vec<Vec<Value>> {
     let desc = |e: &Value| e.get("desc").and_then(Value::as_str).unwrap_or("").split('#').next().unwrap_or("").to_string();
     let internal = |e: &Value| e.get("internal").and_then(Value::as_bool).unwrap_or(false);
@@ -360,8 +391,8 @@ fn descriptor_pairs(entries: &[Value]) -> Vec<Vec<Value>> {
         .iter()
         .filter(|e| !internal(e) && desc(e).contains("/0/*"))
         .filter_map(|ext| {
-            let wanted = desc(ext).replace("/0/*", "/1/*");
-            let change = entries.iter().find(|e| internal(e) && desc(e) == wanted)?;
+            let wanted = canonical_desc(&desc(ext).replace("/0/*", "/1/*"));
+            let change = entries.iter().find(|e| internal(e) && canonical_desc(&desc(e)) == wanted)?;
             Some(vec![ext.clone(), change.clone()])
         })
         .collect()
@@ -416,7 +447,10 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
             state.scanner.join(eng, state.headers.clone());
             tracing::info!("motor Kyoto arrancado ({} en total) external={external}", guard.len());
         }
-        Err(e) => tracing::error!("no se pudo arrancar el motor: {e}"),
+        Err(e) => {
+            tracing::error!("no se pudo arrancar el motor: {e}");
+            tracing::warn!(target: crate::logs::SAFE, "una wallet no arrancó: {}", without_keys(&e.to_string()));
+        }
     }
 }
 
@@ -1716,6 +1750,137 @@ mod tests {
         restore_wallets(&again).await;
         assert_eq!(engines(&again).await.iter().map(|e| e.id()).collect::<Vec<_>>(), vec![ids.into_iter().find(|i| *i != id).unwrap()]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// External and change descriptors of a 2-of-2 segwit multisig of `seeds`, as Sparrow
+    /// imports them: keys without origin, `sortedmulti`, birthday "now".
+    fn multisig(seeds: [u8; 2]) -> Vec<Value> {
+        multisig_of(2, &seeds, json!("now"))
+    }
+
+    /// A `threshold`-of-`seeds.len()` segwit multisig with birthday `ts`, as Sparrow imports it.
+    fn multisig_of(threshold: usize, seeds: &[u8], ts: Value) -> Vec<Value> {
+        use bdk_wallet::bitcoin::bip32::{DerivationPath, Xpriv, Xpub};
+        let secp = bdk_wallet::bitcoin::secp256k1::Secp256k1::new();
+        let path = DerivationPath::from_str("m/48'/1'/0'/2'").unwrap();
+        let keys: Vec<String> = seeds
+            .iter()
+            .map(|seed| {
+                let master = Xpriv::new_master(Network::Testnet, &[*seed; 32]).unwrap();
+                Xpub::from_priv(&secp, &master.derive_priv(&secp, &path).unwrap()).to_string()
+            })
+            .collect();
+        let desc = |chain: u8| {
+            let keys: Vec<String> = keys.iter().map(|k| format!("{k}/{chain}/*")).collect();
+            format!("wsh(sortedmulti({threshold},{}))", keys.join(","))
+        };
+        vec![
+            json!({"desc": desc(0), "active": true, "internal": false, "timestamp": ts, "range": 1000}),
+            json!({"desc": desc(1), "active": false, "internal": true, "timestamp": ts, "range": 1000}),
+        ]
+    }
+
+    #[test]
+    fn an_error_for_the_anonymous_log_loses_its_keys() {
+        let e = "invalid descriptor wsh(sortedmulti(2,[9eeaa76d/48h/1h/0h/2h]tpubDEXoxETWAcvDKWX6Phty/0/*)): bad key";
+        assert_eq!(without_keys(e), "invalid descriptor wsh(sortedmulti(2,[…/48h/1h/0h/2h]…/0/*)): bad key");
+    }
+
+    #[tokio::test]
+    async fn multisig_wallets_come_back_after_a_restart_without_sparrow() {
+        let dir = vault_dir("multisig-restart");
+        let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+        let big: Vec<u8> = (10..24).collect();
+        let imports = [
+            account(7, 0, json!(0)),
+            account(8, 0, json!(0)),
+            multisig([1, 2]),
+            multisig_of(12, &big, json!(1652306400)),
+            multisig_of(2, &[30, 31, 32], json!(1668726000)),
+        ];
+        for import in imports {
+            dispatch(&s, Some("cormorant"), "importdescriptors", &json!([import])).await.unwrap();
+        }
+        let mut ids: Vec<String> = engines(&s).await.iter().map(|e| e.id()).collect();
+        assert_eq!(ids.len(), 5);
+        drop(s);
+
+        let again = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        restore_wallets(&again).await;
+        let mut back: Vec<String> = engines(&again).await.iter().map(|e| e.id()).collect();
+        ids.sort();
+        back.sort();
+        assert_eq!(back, ids, "every wallet is back, the multisig ones too");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// `pair` with the keys of its change descriptor in reverse order: Sparrow saves a
+    /// multisig's change descriptor with its keys in another order than the receive one.
+    fn change_keys_reordered(mut pair: Vec<Value>) -> Vec<Value> {
+        let desc = pair[1]["desc"].as_str().unwrap().to_string();
+        let (head, rest) = desc.split_once("sortedmulti(").unwrap();
+        let inner = rest.trim_end_matches("))");
+        let (threshold, keys) = inner.split_once(',').unwrap();
+        let mut keys: Vec<&str> = keys.split(',').collect();
+        keys.reverse();
+        pair[1]["desc"] = json!(format!("{head}sortedmulti({threshold},{}))", keys.join(",")));
+        assert_ne!(pair[1]["desc"].as_str().unwrap(), desc);
+        pair
+    }
+
+    #[tokio::test]
+    async fn a_multisig_whose_change_keys_come_in_another_order_comes_back_and_goes_away() {
+        let dir = vault_dir("multisig-orden");
+        let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+        let big: Vec<u8> = (10..24).collect();
+        for import in [change_keys_reordered(multisig_of(12, &big, json!(1652306400))), change_keys_reordered(multisig([1, 2]))] {
+            dispatch(&s, Some("cormorant"), "importdescriptors", &json!([import])).await.unwrap();
+        }
+        let mut ids: Vec<String> = engines(&s).await.iter().map(|e| e.id()).collect();
+        assert_eq!(ids.len(), 2);
+        drop(s);
+
+        let again = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        restore_wallets(&again).await;
+        let mut back: Vec<String> = engines(&again).await.iter().map(|e| e.id()).collect();
+        ids.sort();
+        back.sort();
+        assert_eq!(back, ids, "both multisigs are back");
+
+        dispatch(&again, None, "removewallet", &json!([ids[0]])).await.unwrap();
+        assert_eq!(again.all_descriptors().len(), 2, "its change descriptor goes away too");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn encrypted_multisig_wallets_come_back_after_a_restart() {
+        for password_first in [true, false] {
+            let dir = vault_dir(if password_first { "multisig-cifradas-antes" } else { "multisig-cifradas-despues" });
+            let s = encryptable(&dir);
+            if password_first {
+                dispatch(&s, None, "setwalletspassword", &json!(["secreta"])).await.unwrap();
+            }
+            dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+            for import in [account(7, 0, json!(0)), account(8, 0, json!(0)), multisig([1, 2]), multisig([3, 4])] {
+                dispatch(&s, Some("cormorant"), "importdescriptors", &json!([import])).await.unwrap();
+            }
+            if !password_first {
+                dispatch(&s, None, "setwalletspassword", &json!(["secreta"])).await.unwrap();
+            }
+            let mut ids: Vec<String> = engines(&s).await.iter().map(|e| e.id()).collect();
+            drop(s);
+
+            let again = encryptable(&dir);
+            dispatch(&again, None, "unlockwallets", &json!(["secreta"])).await.unwrap();
+            restore_wallets(&again).await;
+            let mut back: Vec<String> = engines(&again).await.iter().map(|e| e.id()).collect();
+            ids.sort();
+            back.sort();
+            assert_eq!(back, ids, "password first: {password_first}");
+            std::fs::remove_dir_all(&dir).unwrap();
+        }
     }
 
     #[tokio::test]

@@ -202,26 +202,24 @@ impl AppState {
         self.wallets.lock().unwrap().get(name).cloned().unwrap_or_default()
     }
 
-    /// Remove the given descriptors (compared without their checksum) from every Core wallet.
+    /// Remove the given descriptors (compared as `canonical_desc`) from every Core wallet.
     pub fn forget_descriptors(&self, descs: &[&str]) {
-        let bare = |d: &str| d.split('#').next().unwrap_or("").to_string();
-        let gone: Vec<String> = descs.iter().map(|d| bare(d)).collect();
+        let gone: Vec<String> = descs.iter().map(|d| canonical_desc(d)).collect();
         let mut wallets = self.wallets.lock().unwrap();
         for list in wallets.values_mut() {
-            list.retain(|e| !gone.contains(&bare(e.get("desc").and_then(Value::as_str).unwrap_or(""))));
+            list.retain(|e| !gone.contains(&canonical_desc(e.get("desc").and_then(Value::as_str).unwrap_or(""))));
         }
         self.save_wallets(&wallets);
     }
 
-    /// Give the given descriptors (compared without their checksum) the birthday `timestamp`
+    /// Give the given descriptors (compared as `canonical_desc`) the birthday `timestamp`
     /// in every Core wallet, and return their entries as they are now.
     pub fn set_birthday(&self, descs: &[&str], timestamp: i64) -> Vec<Value> {
-        let bare = |d: &str| d.split('#').next().unwrap_or("").to_string();
-        let wanted: Vec<String> = descs.iter().map(|d| bare(d)).collect();
+        let wanted: Vec<String> = descs.iter().map(|d| canonical_desc(d)).collect();
         let mut wallets = self.wallets.lock().unwrap();
         let mut changed = Vec::new();
         for entry in wallets.values_mut().flatten() {
-            if wanted.contains(&bare(entry.get("desc").and_then(Value::as_str).unwrap_or(""))) {
+            if wanted.contains(&canonical_desc(entry.get("desc").and_then(Value::as_str).unwrap_or(""))) {
                 entry["timestamp"] = json!(timestamp);
                 changed.push(entry.clone());
             }
@@ -284,6 +282,28 @@ impl AppState {
             tracing::warn!("no se pudieron guardar las wallets en {path:?}: {e}");
         }
     }
+}
+
+/// `desc` without its checksum and with the keys of every `sortedmulti` sorted, so two
+/// descriptors that differ only in the order of those keys compare equal: Sparrow saves a
+/// multisig's change descriptor with its keys in another order than the receive one.
+pub fn canonical_desc(desc: &str) -> String {
+    let mut rest = desc.split('#').next().unwrap_or("");
+    let mut out = String::new();
+    while let Some(start) = rest.find("sortedmulti(") {
+        let args_at = start + "sortedmulti(".len();
+        out.push_str(&rest[..args_at]);
+        rest = &rest[args_at..];
+        let Some(end) = rest.find(')') else { break };
+        let mut args: Vec<&str> = rest[..end].split(',').collect();
+        if args.len() > 1 {
+            args[1..].sort_unstable();
+        }
+        out.push_str(&args.join(","));
+        rest = &rest[end..];
+    }
+    out.push_str(rest);
+    out
 }
 
 #[cfg(test)]
