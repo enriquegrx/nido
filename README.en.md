@@ -1,0 +1,124 @@
+<p align="center">
+  <img src="assets/nido-512.png" alt="Nido" width="160">
+</p>
+
+<h1 align="center">Nido</h1>
+
+<p align="center">
+  <strong>Your Sparrow Wallet companion: privacy without running a node.</strong><br>
+  A <a href="https://semillabitcoin.com">Semilla Bitcoin</a> project · <a href="README.md">Español</a>
+</p>
+
+---
+
+Without a node of its own, Sparrow asks public servers and shows them your addresses and your
+transactions. Nido avoids that: it runs on your computer, Sparrow connects to it as if it were
+Bitcoin Core, and Nido finds your transactions on the Bitcoin network without telling anyone
+which ones are yours.
+
+Nido is not a full node: it neither downloads nor validates the whole chain. It is a bridge until
+you have your own, without giving up privacy.
+
+> **Beta.** Nido is under active development. Use it with small amounts and always keep your
+> seed: your keys live in Sparrow, not in Nido.
+
+## How it works
+
+- **Compact block filters ([BIP 157/158](https://github.com/bitcoin/bips/blob/master/bip-0158.mediawiki)).**
+  Nido downloads the chain's headers and a filter that summarizes each block, the same for
+  everyone. With them it works out, on your computer, which blocks hold something of yours, and
+  downloads only those.
+- **Built-in Tor.** By default, your wallets' blocks and the transactions you send go out through
+  Tor, which ships inside Nido. No node can link what you ask for to your IP. If you always use a
+  VPN, you can choose to download blocks in the clear, which is faster; transactions still go out
+  through Tor.
+- **Tails and Whonix.** When the system already sends everything through Tor, Nido detects it and
+  uses that Tor for everything. On Tails it offers to keep its data in the Persistent Folder.
+- **Sparrow talks to Nido as it does to Bitcoin Core.** Nido answers the RPC calls Sparrow uses:
+  importing descriptors, balances and history, sending transactions (RBF included).
+- **Your keys never leave Sparrow.** Nido only knows your public descriptors.
+
+## What you can do
+
+- Use several wallets at once, multisig included, and scan them in parallel.
+- Switch between mainnet, testnet4 and signet from the app. Each network keeps its data apart.
+- Encrypt what Nido knows about your wallets with a password.
+- Keep the filters on disk, so a new wallet is scanned without downloading them again.
+- Download an anonymous log to report bugs, without your wallets or your IP.
+
+## Install
+
+Download the latest version from the
+[releases](https://git.semillabitcoin.com/semillabitcoin/nido/releases) page:
+
+| System | File |
+|---|---|
+| Linux | `.AppImage` (any distribution) or `.deb` (Debian, Ubuntu) |
+| Windows | `Nido_x.y.z_x64-setup.exe` |
+| macOS | `.dmg` (Apple Silicon and Intel) |
+
+The installers are not signed yet: Windows and macOS warn you the first time you open Nido. On
+macOS, open it with right-click → Open.
+
+## Connect Sparrow
+
+1. Open Nido. The first time, it asks where to download blocks from and whether to protect your
+   wallets with a password.
+2. Go to Nido's desktop 3 ("connect"): the URL, user and password are there.
+3. In Sparrow, open **Preferences → Server**, choose **Bitcoin Core** and paste them.
+4. Open your wallets in Sparrow. Nido scans them, and Sparrow shows the balance and history when
+   it is done.
+
+| Network | Port |
+|---|---|
+| mainnet | 8335 |
+| testnet4 | 48335 |
+| signet | 38335 |
+
+The ports differ from Bitcoin Core's, so both can run side by side.
+
+## Build
+
+Nido is written in Rust (2024 edition). The server, web interface included, is the `neutrino`
+binary:
+
+```sh
+cargo build --release
+target/release/neutrino --network signet
+```
+
+It opens the interface in the browser. `target/release/neutrino --help` lists every option.
+
+The desktop app (`app/`) is a [Tauri](https://tauri.app) window that runs `neutrino` behind the
+scenes. On a Mac, `scripts/build-macos-dmg.sh` builds the `.dmg`.
+
+### Tests
+
+```sh
+cargo test           # unit tests
+scenarios/run.sh     # end-to-end scenarios on regtest, Sparrow included
+```
+
+The scenarios need Bitcoin Core in `bin/` (see `scenarios/run.sh`).
+
+## Layout
+
+| Folder | What it holds |
+|---|---|
+| `src/` | The server: Bitcoin Core compatible RPC, filter scanning, Tor, encryption |
+| `src/ui/` | The web interface |
+| `app/` | The desktop app (Tauri) |
+| `scenarios/`, `scripts/` | End-to-end tests on regtest and signet |
+| `docs/` | Spec of the calls Sparrow uses, and sync measurements |
+| `packaging/` | Packaging for Linux, macOS and Windows |
+
+## Thanks to
+
+Nido builds on [Kyoto](https://github.com/2140-dev/kyoto) (a BIP 157/158 light client),
+[BDK](https://bitcoindevkit.org) and [Arti](https://gitlab.torproject.org/tpo/core/arti) (Tor in
+Rust). It uses a Kyoto fork with changes still to be proposed upstream.
+
+## License
+
+[MIT](LICENSE) © Semilla Bitcoin. The licenses of the dependencies are in
+[THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).
