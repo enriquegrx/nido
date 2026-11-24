@@ -537,6 +537,8 @@ const ALLOWED_WHILE_LOCKED: [&str; 5] = ["getappinfo", "unlockwallets", "forgetw
 /// and how far it is.
 fn tor_info(state: &AppState) -> Value {
     let saved = state.desktop.as_ref().is_some_and(|d| crate::desktop::saved_tor(&d.base));
+    // Outside the app, the command line chose: there is nothing to offer.
+    let chosen = state.desktop.as_ref().is_none_or(|d| crate::desktop::tor_level_chosen(&d.base));
     let level = tor_level(state);
     let saved_level = match &state.desktop {
         Some(d) if crate::desktop::saved_system_proxy(&d.base).is_some() => "system",
@@ -547,7 +549,7 @@ fn tor_info(state: &AppState) -> Value {
     };
     let Some(tor) = &state.tor else {
         let mut info = json!({"enabled": false, "saved": saved, "proxy": state.socks5.is_some(),
-            "level": level, "saved_level": saved_level});
+            "level": level, "saved_level": saved_level, "chosen": chosen});
         if let Some(system) = &state.system_tor {
             info["system"] = json!({"name": system.name, "proxy": system.proxy.to_string()});
         }
@@ -568,7 +570,7 @@ fn tor_info(state: &AppState) -> Value {
     };
     let n = |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed);
     let opened = json!({"onion": n(&tor.opened.onion), "ip": n(&tor.opened.ip), "name": n(&tor.opened.name)});
-    let mut info = json!({"enabled": true, "saved": saved, "opened": opened, "level": level, "saved_level": saved_level});
+    let mut info = json!({"enabled": true, "saved": saved, "opened": opened, "level": level, "saved_level": saved_level, "chosen": chosen});
     if let Some(system) = &state.system_tor {
         info["system"] = json!({"name": system.name, "proxy": system.proxy.to_string()});
     }
@@ -2506,7 +2508,7 @@ mod tests {
             s
         };
         let info = dispatch(&app("signet", None), None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"], json!({"enabled": false, "saved": false, "proxy": false, "level": "clearnet", "saved_level": "tx", "tx": {"tor": false, "saved": true}}));
+        assert_eq!(info["tor"], json!({"enabled": false, "saved": true, "proxy": false, "level": "clearnet", "saved_level": "all", "chosen": false, "tx": {"tor": false, "saved": true}}));
 
         let off = app("signet", None);
         let on = dispatch(&off, None, "settor", &json!([true])).await.unwrap();
@@ -2522,12 +2524,12 @@ mod tests {
 
         let starting = app("signet", Some(crate::tor::Status::Starting(0.25)));
         let info = dispatch(&starting, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "tx_saved": true, "level": "all", "saved_level": "all", "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "starting", "progress": 0.25}));
+        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "tx_saved": true, "level": "all", "saved_level": "all", "chosen": true, "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "starting", "progress": 0.25}));
         let same = dispatch(&starting, None, "settor", &json!([true])).await.unwrap();
         assert_eq!(same, json!({"tor": true, "restarting": false}), "already with Tor: no restart");
         let failed = app("signet", Some(crate::tor::Status::Failed("sin red".into())));
         let info = dispatch(&failed, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "tx_saved": true, "level": "all", "saved_level": "all", "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "failed", "error": "sin red"}));
+        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "tx_saved": true, "level": "all", "saved_level": "all", "chosen": true, "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "failed", "error": "sin red"}));
         let ready = app("signet", Some(crate::tor::Status::Ready));
         let info = dispatch(&ready, None, "getappinfo", &json!([])).await.unwrap();
         assert_eq!(info["tor"]["state"], json!("ready"));
@@ -2562,7 +2564,7 @@ mod tests {
         let info = dispatch(&starting, None, "getappinfo", &json!([])).await.unwrap();
         assert_eq!(
             info["tor"],
-            json!({"enabled": false, "saved": false, "proxy": false, "level": "tx", "saved_level": "tx", "tx": {"tor": true, "saved": true, "state": "starting", "progress": 0.5}})
+            json!({"enabled": false, "saved": true, "proxy": false, "level": "tx", "saved_level": "all", "chosen": false, "tx": {"tor": true, "saved": true, "state": "starting", "progress": 0.5}})
         );
         let failed = app(Some(crate::tor::Status::Failed("sin red".into())));
         let info = dispatch(&failed, None, "getappinfo", &json!([])).await.unwrap();
@@ -2640,7 +2642,8 @@ mod tests {
         let level = |info: &Value| (info["tor"]["level"].clone(), info["tor"]["saved_level"].clone());
         let middle = app(false, true);
         let info = dispatch(&middle, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(level(&info), (json!("tx"), json!("tx")), "nothing chosen: transactions through Tor");
+        assert_eq!(level(&info), (json!("tx"), json!("all")), "nothing chosen: the next start goes all through Tor");
+        assert_eq!(info["tor"]["chosen"], json!(false), "the first start offers the choice");
 
         let r = dispatch(&middle, None, "settorlevel", &json!(["all"])).await.unwrap();
         assert_eq!(r, json!({"level": "all", "restarting": true}));
@@ -2649,6 +2652,7 @@ mod tests {
         let all = app(true, false);
         let info = dispatch(&all, None, "getappinfo", &json!([])).await.unwrap();
         assert_eq!(level(&info), (json!("all"), json!("all")));
+        assert_eq!(info["tor"]["chosen"], json!(true), "chosen: not offered again");
 
         let r = dispatch(&all, None, "settorlevel", &json!(["clearnet"])).await.unwrap();
         assert_eq!(r, json!({"level": "clearnet", "restarting": true}));

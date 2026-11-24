@@ -120,6 +120,8 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 .partbar i { display: block; height: 8px; background: var(--accent); }
 .choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .choices .key { font-size: 12px; padding: 2px 8px; }
+.level { margin-top: 12px; }
+.level p { margin: 4px 0 0; color: var(--fg-dim); }
 #ws3 { grid-template-columns: minmax(0, 1fr); }
 
 .win {
@@ -222,7 +224,7 @@ ol li { margin: 0 0 6px; }
 }
 .float.on { display: grid; }
 /* nothing of the wallets shows behind the lock */
-#lock, #protect, #welcome, #tails { background: var(--bg-darker); align-content: center; gap: 24px; }
+#lock, #protect, #welcome, #privacy, #tails { background: var(--bg-darker); align-content: center; gap: 24px; }
 #welcome p + p { margin-top: 12px; }
 a.out { color: var(--accent); text-decoration: none; }
 a.out:hover { text-decoration: underline; }
@@ -345,6 +347,23 @@ a.out:hover { text-decoration: underline; }
       <p>Sin un nodo propio, Sparrow consulta servidores públicos y les enseña tus direcciones y tus transacciones. Nido lo evita. <a class="out" href="https://casa.semillabitcoin.com/material/spy-pool" target="_blank" rel="noopener">más sobre esto</a></p>
       <p>Nido no es un nodo: es un puente hasta que tengas el tuyo, sin sacrificar privacidad.</p>
       <div class="choices"><button class="key" id="welcome-go">empecemos</button></div>
+    </div>
+  </section>
+  <div class="credit"></div>
+</div>
+<div class="float" id="privacy">
+  <section class="win focus"><div class="title">privacidad</div>
+    <div id="privacy-own">
+      <p>¿Por dónde bajará Nido los bloques de tus wallets? Las cabeceras y los filtros son iguales para todos y llegan por la red normal. Las transacciones que envíes saldrán siempre por Tor, que va dentro de Nido.</p>
+      <div class="level"><button class="key" id="privacy-all">bloques por Tor (recomendado)</button>
+        <p>Ningún nodo podrá relacionar los bloques que pides con la IP de este ordenador. La primera sincronización de cada wallet tarda bastante más; después apenas se nota.</p></div>
+      <div class="level"><button class="key" id="privacy-tx">bloques en claro</button>
+        <p>Más rápido, pero los nodos verán la IP desde la que pides los bloques y podrán deducir qué transacciones son tuyas. Elígelo solo si siempre usas una VPN.</p></div>
+      <p class="notice">Puedes cambiarlo cuando quieras en el escritorio 2, en la sección Tor.</p>
+    </div>
+    <div id="privacy-system" hidden>
+      <p id="privacy-system-text"></p>
+      <div class="choices"><button class="key" id="privacy-use-system"></button></div>
     </div>
   </section>
   <div class="credit"></div>
@@ -485,6 +504,15 @@ const EN = {
   'Sin un nodo propio, Sparrow consulta servidores públicos y les enseña tus direcciones y tus transacciones. Nido lo evita. <a class="out" href="https://casa.semillabitcoin.com/material/spy-pool" target="_blank" rel="noopener">más sobre esto</a>': 'Without a node of its own, Sparrow asks public servers and shows them your addresses and your transactions. Nido avoids that. <a class="out" href="https://casa.semillabitcoin.com/material/spy-pool" target="_blank" rel="noopener">more about this</a>',
   "Nido no es un nodo: es un puente hasta que tengas el tuyo, sin sacrificar privacidad.": "Nido is not a node: it is a bridge until you have your own, without giving up privacy.",
   "empecemos": "let's start",
+  "privacidad": "privacy",
+  "¿Por dónde bajará Nido los bloques de tus wallets? Las cabeceras y los filtros son iguales para todos y llegan por la red normal. Las transacciones que envíes saldrán siempre por Tor, que va dentro de Nido.": "How will Nido download your wallets' blocks? Headers and filters are the same for everyone and come over the normal network. The transactions you send will always go out through Tor, which is built into Nido.",
+  "bloques por Tor (recomendado)": "blocks through Tor (recommended)",
+  "Ningún nodo podrá relacionar los bloques que pides con la IP de este ordenador. La primera sincronización de cada wallet tarda bastante más; después apenas se nota.": "No node will be able to link the blocks you ask for to this computer's IP. Each wallet's first sync takes quite a bit longer; after that you will hardly notice.",
+  "bloques en claro": "blocks in the clear",
+  "Más rápido, pero los nodos verán la IP desde la que pides los bloques y podrán deducir qué transacciones son tuyas. Elígelo solo si siempre usas una VPN.": "Faster, but nodes will see the IP you ask for blocks from and can work out which transactions are yours. Choose it only if you always use a VPN.",
+  "Puedes cambiarlo cuando quieras en el escritorio 2, en la sección Tor.": "You can change it any time on desktop 2, in the Tor section.",
+  "Nido ha detectado que este sistema ({name}) ya envía todo su tráfico por Tor. Nido usará ese Tor para todo: cabeceras, filtros, bloques y transacciones, y ningún nodo verá la IP de este ordenador. La primera sincronización de cada wallet tarda más que sin Tor.": "Nido found that this system ({name}) already sends all its traffic through Tor. Nido will use that Tor for everything: headers, filters, blocks and transactions, and no node will see this computer's IP. Each wallet's first sync takes longer than without Tor.",
+  "seguir con el Tor de {name}": "go on with {name}'s Tor",
   "Tails borra todo al reiniciar: también lo que Nido ha descargado, tus wallets y la contraseña que Sparrow usa para conectarse. Si guardas los datos de Nido en la carpeta persistente de Tails, los conservarás. Nido se reiniciará.": "Tails wipes everything on reboot: also what Nido has downloaded, your wallets and the password Sparrow uses to connect. If you keep Nido's data in Tails' Persistent Folder, you keep them. Nido will restart.",
   "Tails borrará al reiniciar lo que Nido ha descargado, tus wallets y la contraseña que Sparrow usa para conectarse. Para conservarlos, activa el almacenamiento persistente de Tails con la carpeta persistente, desbloquéalo al arrancar y vuelve a abrir Nido.": "Tails will wipe on reboot what Nido has downloaded, your wallets and the password Sparrow uses to connect. To keep them, turn on Tails' Persistent Storage with the Persistent Folder, unlock it at startup and open Nido again.",
   "guardar ahí": "keep them there",
@@ -731,7 +759,7 @@ function t(es, vars) {
 }
 
 // The page's own HTML: the windows the code renders are translated as they are drawn.
-const DRAWN = "#detail, #list, #summary, #chain, #peers, #system, #toasts, #ask-text, #ask-yes, #pick-title, #pick-options, #tray-lang, #tray-net, #tray-tor, .credit, #tour-step, #tour-text, #tour-next, script, style";
+const DRAWN = "#detail, #list, #summary, #chain, #peers, #system, #toasts, #ask-text, #ask-yes, #privacy-system-text, #privacy-use-system, #pick-title, #pick-options, #tray-lang, #tray-net, #tray-tor, .credit, #tour-step, #tour-text, #tour-next, script, style";
 const spanish = new WeakMap();
 const spanishAttrs = new WeakMap();
 function translateStatic(node) {
@@ -1428,6 +1456,16 @@ function systemName(tor) {
   return tor.system?.name || t("el sistema");
 }
 
+// Nido is starting again: say so until the app's window opens anew.
+function showRestarting() {
+  view.stopped = true;
+  clearTimeout(refresh.timer);
+  $("tray-status").textContent = t("reiniciando");
+  $("system").replaceChildren(el("p", "label", t("Reiniciando Nido…")));
+  // The app with its own window opens it again; a browser tab reloads itself.
+  if (!view.app.supervised) setTimeout(() => location.reload(), 2500);
+}
+
 async function pickTorLevel() {
   const tor = view.app?.tor;
   if (!view.app?.switchable || !tor || tor.level === "proxy") return;
@@ -1458,12 +1496,7 @@ async function switchTorLevel(level) {
     refresh();
     return;
   }
-  view.stopped = true;
-  clearTimeout(refresh.timer);
-  $("tray-status").textContent = t("reiniciando");
-  $("system").replaceChildren(el("p", "label", t("Reiniciando Nido…")));
-  // The app with its own window opens it again; a browser tab reloads itself.
-  if (!view.app.supervised) setTimeout(() => location.reload(), 2500);
+  showRestarting();
 }
 
 // Outside Tor mode, the transactions sent still go out through Nido's Tor, unless the user
@@ -1586,14 +1619,25 @@ function showProtect(app) {
   // Moving it restarts Nido, so it comes before the welcome.
   const tails = (app.tails === "available" || app.tails === "missing") && !view.tailsSeen;
   view.protecting = on || tails;
-  // The first time, a welcome comes before it; it comes back while no choice was made.
-  const welcome = on && !view.welcomed;
-  const shown = tails ? "tails" : welcome ? "welcome" : on ? "protect" : null;
+  // The first time, a welcome comes before it; it comes back while no choice was made, unless
+  // the privacy choice just restarted Nido.
+  const welcome = on && !view.welcomed && store.get("nido.privacy") !== "1";
+  // Then, once, where the blocks go: until a Tor level was chosen.
+  const privacy = on && app.tor?.chosen === false && !view.privacyChosen;
+  const shown = tails ? "tails" : welcome ? "welcome" : privacy ? "privacy" : on ? "protect" : null;
   const was = view.protectShown;
   view.protectShown = shown;
   $("tails").classList.toggle("on", shown === "tails");
   $("welcome").classList.toggle("on", shown === "welcome");
+  $("privacy").classList.toggle("on", shown === "privacy");
   $("protect").classList.toggle("on", shown === "protect");
+  const system = app.tor?.system;
+  $("privacy-own").hidden = !!system;
+  $("privacy-system").hidden = !system;
+  if (system) {
+    $("privacy-system-text").textContent = t("Nido ha detectado que este sistema ({name}) ya envía todo su tráfico por Tor. Nido usará ese Tor para todo: cabeceras, filtros, bloques y transacciones, y ningún nodo verá la IP de este ordenador. La primera sincronización de cada wallet tarda más que sin Tor.", { name: systemName(app.tor) });
+    $("privacy-use-system").textContent = t("seguir con el Tor de {name}", { name: systemName(app.tor) });
+  }
   const movable = app.tails === "available";
   $("tails-available").hidden = !movable;
   $("tails-missing").hidden = movable;
@@ -1602,7 +1646,8 @@ function showProtect(app) {
   $("protect-plain").hidden = !app.plainwallets;
   $("protect-plain").textContent = t(PLAIN_WALLETS);
   if (shown === was || !shown) return;
-  ({ tails: movable ? $("tails-go") : $("tails-skip"), welcome: $("welcome-go"), protect: $("protect-input") })[shown].focus();
+  ({ tails: movable ? $("tails-go") : $("tails-skip"), welcome: $("welcome-go"), protect: $("protect-input"),
+    privacy: system ? $("privacy-use-system") : $("privacy-all") })[shown].focus();
 }
 async function usePersistent() {
   try {
@@ -1613,12 +1658,7 @@ async function usePersistent() {
   }
   view.tailsSeen = true;
   showProtect({});
-  view.stopped = true;
-  clearTimeout(refresh.timer);
-  $("tray-status").textContent = t("reiniciando");
-  $("system").replaceChildren(el("p", "label", t("Reiniciando Nido…")));
-  // The app with its own window opens it again; a browser tab reloads itself.
-  if (!view.app.supervised) setTimeout(() => location.reload(), 2500);
+  showRestarting();
 }
 $("tails-go").onclick = usePersistent;
 $("tails-skip").onclick = () => {
@@ -1630,6 +1670,30 @@ function welcomed() {
   showProtect(view.app || {});
 }
 $("welcome-go").onclick = welcomed;
+
+// The first start's choice of where the blocks go. A level other than this run's restarts
+// Nido, which then goes on with the password, without the welcome again.
+async function choosePrivacy(level) {
+  let r;
+  try {
+    r = await rpc("settorlevel", [level]);
+  } catch (e) {
+    toast(e.message, true);
+    return;
+  }
+  view.privacyChosen = true;
+  if (!r.restarting) {
+    showProtect(view.app || {});
+    refresh();
+    return;
+  }
+  store.set("nido.privacy", "1");
+  showProtect({});
+  showRestarting();
+}
+$("privacy-all").onclick = () => choosePrivacy("all");
+$("privacy-tx").onclick = () => choosePrivacy("tx");
+$("privacy-use-system").onclick = () => choosePrivacy("system");
 // The app's window opens outside links in the system's browser when it goes there.
 document.addEventListener("click", (e) => {
   const a = e.target.closest("a.out");
@@ -1649,6 +1713,7 @@ async function protect() {
     return;
   }
   $("protect-input").value = $("protect-again").value = "";
+  store.set("nido.privacy", "0");
   toast(t("Wallets cifradas"));
   showProtect({});
   tour(0);
@@ -1663,6 +1728,7 @@ async function skipProtect() {
     return;
   }
   $("protect-input").value = $("protect-again").value = "";
+  store.set("nido.privacy", "0");
   showProtect({});
   tour(0);
   refresh();

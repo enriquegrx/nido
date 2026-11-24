@@ -102,19 +102,21 @@ pub fn save_language(base: &Path, language: &str) -> std::io::Result<()> {
 /// Where the app keeps whether it starts with Tor: one choice for every network.
 const TOR: &str = "tor";
 
-/// Whether the app starts with Tor. A choice it cannot read keeps Tor on: better no
-/// connection than one without Tor.
+/// Whether the app starts with Tor: yes until the user chooses blocks in the clear, and a
+/// choice it cannot read keeps Tor on: better no connection than one without Tor.
 pub fn saved_tor(base: &Path) -> bool {
-    match std::fs::read_to_string(base.join(TOR)) {
-        Ok(saved) => saved.trim() != "0",
-        Err(e) => e.kind() != std::io::ErrorKind::NotFound,
-    }
+    std::fs::read_to_string(base.join(TOR)).map_or(true, |saved| saved.trim() != "0")
 }
 
 /// The folder of Nido's own Tor (Arti's state and cache) under `home`.
 /// Not "tor": that is the file of the choice to use it, in the same folder.
 pub fn tor_dir(home: &Path) -> PathBuf {
     home.join("arti")
+}
+
+/// Whether the user ever chose a Tor level in the app: until then, the first start offers it.
+pub fn tor_level_chosen(base: &Path) -> bool {
+    [TOR, TX_TOR, SYSTEM_TOR].iter().any(|f| base.join(f).exists())
 }
 
 pub fn save_tor(base: &Path, on: bool) -> std::io::Result<()> {
@@ -427,11 +429,29 @@ mod tests {
     fn tors_folder_and_the_choice_to_use_it_live_side_by_side() {
         let base = std::env::temp_dir().join(format!("nido-tor-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
+        assert!(saved_tor(&base), "nothing chosen: blocks and transactions through Tor");
         save_tor(&base, true).unwrap();
         std::fs::create_dir_all(tor_dir(&base)).expect("Tor's folder, with the choice saved");
         assert!(saved_tor(&base));
         save_tor(&base, false).unwrap();
         assert!(!saved_tor(&base), "the choice can still change");
+        std::fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn the_tor_level_counts_as_chosen_once_any_of_its_choices_is_saved() {
+        let base = std::env::temp_dir().join(format!("nido-tor-chosen-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        std::fs::create_dir_all(&base).unwrap();
+        assert!(!tor_level_chosen(&base), "a new install has not chosen");
+        save_tx_tor(&base, true).unwrap();
+        assert!(tor_level_chosen(&base), "transactions through Tor, blocks in the clear");
+        std::fs::remove_file(base.join(TX_TOR)).unwrap();
+        save_tor(&base, false).unwrap();
+        assert!(tor_level_chosen(&base));
+        std::fs::remove_file(base.join(TOR)).unwrap();
+        save_system_proxy(&base, Some("127.0.0.1:9050".parse().unwrap())).unwrap();
+        assert!(tor_level_chosen(&base), "the system's Tor");
         std::fs::remove_dir_all(&base).unwrap();
     }
 

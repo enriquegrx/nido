@@ -528,7 +528,7 @@ mod tests {
         };
         let base = desktop::base_dir(env).unwrap();
         let tor = |argv: &[&str]| with_app_defaults(Args::try_parse_from(argv).unwrap(), env).tor;
-        assert!(!tor(&["nido", "--app"]), "off until chosen");
+        assert!(tor(&["nido", "--app"]), "on until the user chooses blocks in the clear");
         desktop::save_tor(&base, true).unwrap();
         assert!(tor(&["nido", "--app"]), "the app starts with Tor once chosen");
         assert!(!tor(&["nido"]), "the app's choice is the app's");
@@ -580,7 +580,9 @@ mod tests {
         assert!(!tx_tor(&["nido", "--network", "signet", "--tor"]), "Tor mode sends them through its own Tor");
         assert!(!tx_tor(&["nido", "--network", "signet", "--socks5", "127.0.0.1:9050"]), "the user's proxy carries them");
         assert!(!tx_tor(&["nido"]), "regtest nodes are local: no Tor exit reaches them");
-        assert!(tx_tor(&["nido", "--app", "--network", "signet"]), "the app: through Tor until chosen otherwise");
+        assert!(!tx_tor(&["nido", "--app", "--network", "signet"]), "nothing chosen: the app's Tor mode carries them");
+        desktop::save_tor(&base, false).unwrap();
+        assert!(tx_tor(&["nido", "--app", "--network", "signet"]), "blocks in the clear: transactions through Tor until chosen otherwise");
         desktop::save_tx_tor(&base, false).unwrap();
         assert!(!tx_tor(&["nido", "--app", "--network", "signet"]), "the app's choice of clearnet");
         assert!(tx_tor(&["nido", "--network", "signet"]), "the app's choice is the app's");
