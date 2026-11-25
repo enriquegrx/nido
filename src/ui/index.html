@@ -97,7 +97,7 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 .trayb:hover { color: var(--fg-bright); }
 .trayb:disabled { cursor: default; }
 .trayb:disabled:hover { color: inherit; }
-#tray-lang b { color: var(--fg-bright); font-weight: 700; }
+#tray-lang b, #welcome-lang b { color: var(--fg-bright); font-weight: 700; }
 .dot { color: var(--green); }
 .dot.warn { color: var(--yellow); }
 .dot.bad { color: var(--red); }
@@ -142,6 +142,9 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 }
 .win.focus > .title { color: var(--accent); }
 .title .k { color: var(--fg-bright); margin-right: 2px; }
+/* the language switch on the welcome window, mirroring its title on the right */
+.win > .title.lang { left: auto; right: 10px; border: 0; font-family: inherit; cursor: pointer; }
+.win > .title.lang:hover { color: var(--fg-bright); }
 
 .label { color: var(--fg-dim); }
 .kv { display: grid; grid-template-columns: max-content 1fr; gap: 4px 18px; }
@@ -342,6 +345,7 @@ a.out:hover { text-decoration: underline; }
 </div>
 <div class="float" id="welcome">
   <section class="win focus"><div class="title">bienvenida</div>
+    <button class="title lang" id="welcome-lang" title="idioma · language"></button>
     <div>
       <p>Bienvenido a Nido, tu compañero de Sparrow Wallet.</p>
       <p>Sin un nodo propio, Sparrow consulta servidores públicos y les enseña tus direcciones y tus transacciones. Nido lo evita. <a class="out" href="https://casa.semillabitcoin.com/material/spy-pool" target="_blank" rel="noopener">más sobre esto</a></p>
@@ -759,7 +763,7 @@ function t(es, vars) {
 }
 
 // The page's own HTML: the windows the code renders are translated as they are drawn.
-const DRAWN = "#detail, #list, #summary, #chain, #peers, #system, #toasts, #ask-text, #ask-yes, #privacy-system-text, #privacy-use-system, #pick-title, #pick-options, #tray-lang, #tray-net, #tray-tor, .credit, #tour-step, #tour-text, #tour-next, script, style";
+const DRAWN = "#detail, #list, #summary, #chain, #peers, #system, #toasts, #ask-text, #ask-yes, #privacy-system-text, #privacy-use-system, #pick-title, #pick-options, #tray-lang, #welcome-lang, #tray-net, #tray-tor, .credit, #tour-step, #tour-text, #tour-next, script, style";
 const spanish = new WeakMap();
 const spanishAttrs = new WeakMap();
 function translateStatic(node) {
@@ -794,7 +798,9 @@ function applyLanguage(next) {
   lang = next === "en" ? "en" : "es";
   LOCALE = lang === "en" ? "en-US" : "es-ES";
   document.documentElement.lang = lang;
-  $("tray-lang").innerHTML = lang === "en" ? "ES · <b>EN</b>" : "<b>ES</b> · EN";
+  const label = lang === "en" ? "ES · <b>EN</b>" : "<b>ES</b> · EN";
+  $("tray-lang").innerHTML = label;
+  $("welcome-lang").innerHTML = label;
   translateStatic(document.body);
   for (const box of document.querySelectorAll(".credit")) box.replaceChildren(...credit());
   if (view.tour !== null) paintTour();
@@ -2101,7 +2107,7 @@ document.querySelectorAll(".desk .win").forEach((w) => {
   w.addEventListener("mousedown", () => { view.focus[view.ws] = w.dataset.win; paintFocus(); });
 });
 $("help").onclick = (e) => { if (e.target === $("help")) $("help").classList.remove("on"); };
-$("tray-lang").onclick = () => setLanguage(lang === "en" ? "es" : "en");
+$("tray-lang").onclick = $("welcome-lang").onclick = () => setLanguage(lang === "en" ? "es" : "en");
 $("tray-net").onclick = pickNetwork;
 $("tray-tor").onclick = pickTorLevel;
 $("url").textContent = location.origin;
