@@ -247,6 +247,10 @@ impl HeaderChain {
         *self.state.borrow() == SyncState::Synced
     }
 
+    pub fn pending_writes(&self) -> bool {
+        self.read().pending_writes()
+    }
+
     /// Hash of the block at `height` in the header chain, if synced that far.
     pub async fn block_hash(&self, height: u32) -> Option<BlockHash> {
         Some(self.read().header_at(height)?.block_hash())
@@ -349,7 +353,9 @@ async fn follow(
             }
         });
 
-        let mut saving = true;
+        let mut retry_disk = tokio::time::interval(RESTART_DELAY);
+        retry_disk.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut disk_failed = read(&store).pending_writes();
         // Replace this node once it stops: to free memory, or to find other peers.
         let mut replace = false;
         // Set when Kyoto reports synced but the tip looks stale, and moved forward
@@ -362,6 +368,11 @@ async fn follow(
                     Some(event) => event,
                     None => break,
                 },
+                _ = retry_disk.tick(), if disk_failed => {
+                    let mut s = store.write().unwrap_or_else(|e| e.into_inner());
+                    if s.flush().is_ok() { disk_failed = false; }
+                    continue;
+                }
                 _ = refused.notified() => {
                     tracing::warn!(target: crate::logs::SAFE,
                         "un peer trae una rama que el nodo no sigue desde su punta; lo reinicio {REFETCH_DEPTH} cabeceras más abajo"
@@ -373,7 +384,7 @@ async fn follow(
                 _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {
                     stale_since = None;
                     let minutes = STALE_GRACE.as_secs() / 60;
-                    if saving && stale_restarts < STALE_RESTARTS {
+                    if stale_restarts < STALE_RESTARTS {
                         stale_restarts += 1;
                         tracing::warn!(target: crate::logs::SAFE, 
                             "sin cabeceras nuevas en {minutes} min y la punta sigue atrasada; reinicio el nodo con otros peers ({stale_restarts}/{STALE_RESTARTS})"
@@ -383,7 +394,7 @@ async fn follow(
                         break;
                     }
                     tracing::warn!(target: crate::logs::SAFE, "ningún peer trae cabeceras más recientes; acepto la punta {}", read(&store).tip());
-                    if mark_synced(&store, &tx, saving, tip) {
+                    if mark_synced(&store, &tx, tip) {
                         replace = true;
                         let _ = requester.shutdown();
                         break;
@@ -400,17 +411,25 @@ async fn follow(
                         BlockHeaderChanges::ForkAdded(_) => 1,
                     };
                     crate::traffic::DOWNLOADED.add(new * crate::traffic::HEADER_BYTES);
-                    if saving {
+                    {
                         let mut s = store.write().unwrap_or_else(|e| e.into_inner());
-                        if let Err(e) = save_changes(&mut s, changes) {
-                            tracing::warn!(target: crate::logs::SAFE, "no se pudo guardar una cabecera: {e}; dejo de guardarlas");
-                            saving = false;
+                        if let Err(e) = stage_changes(&mut s, changes) {
+                            tracing::warn!(target: crate::logs::SAFE, "cadena local de cabeceras incompleta: {e}");
+                            replace = true;
+                            let _ = requester.shutdown();
+                            break;
+                        }
+                        if !disk_failed {
+                            if let Err(e) = s.flush() {
+                                tracing::warn!(target: crate::logs::SAFE, "cabeceras sin guardar: {e}; se reintentará desde la última escritura");
+                                disk_failed = true;
+                            }
                         }
                     }
                     if stale_since.is_some() {
                         if store_tip_is_fresh(&store, network) {
                             stale_since = None;
-                            if mark_synced(&store, &tx, saving, tip) {
+                            if mark_synced(&store, &tx, tip) {
                                 replace = true;
                                 let _ = requester.shutdown();
                                 break;
@@ -422,7 +441,7 @@ async fn follow(
                 }
                 Event::FiltersSynced(_) if !synced && stale_since.is_none() => {
                     if store_tip_is_fresh(&store, network) {
-                        if mark_synced(&store, &tx, saving, tip) {
+                        if mark_synced(&store, &tx, tip) {
                             replace = true;
                             let _ = requester.shutdown();
                             break;
@@ -487,11 +506,11 @@ fn store_tip_is_fresh(store: &Store, network: Network) -> bool {
 /// Publish that the headers reached the tip. Returns whether the node should be
 /// replaced to free the headers it downloaded since `started_at` (only while saving:
 /// the new node starts from the store's tip).
-fn mark_synced(store: &Store, tx: &watch::Sender<SyncState>, saving: bool, started_at: u32) -> bool {
+fn mark_synced(store: &Store, tx: &watch::Sender<SyncState>, started_at: u32) -> bool {
     let tip = read(store).tip();
     tracing::info!(target: crate::logs::SAFE, "cabeceras sincronizadas hasta {tip}");
     let _ = tx.send(SyncState::Synced);
-    let compact = saving && tip > started_at + COMPACT_AFTER;
+    let compact = tip.saturating_sub(started_at) > COMPACT_AFTER;
     if compact {
         tracing::info!(target: crate::logs::SAFE, "reinicio el nodo de cabeceras desde un checkpoint reciente para liberar memoria");
     }
@@ -500,12 +519,12 @@ fn mark_synced(store: &Store, tx: &watch::Sender<SyncState>, saving: bool, start
 
 /// Mirror one chain change into the store. A reorg's accepted headers start at the
 /// fork point, so storing them in height order replaces the reorganized tail.
-fn save_changes(store: &mut HeaderStore, changes: BlockHeaderChanges) -> Result<()> {
+fn stage_changes(store: &mut HeaderStore, changes: BlockHeaderChanges) -> Result<()> {
     match changes {
-        BlockHeaderChanges::Connected(ih) => store.put(&ih),
+        BlockHeaderChanges::Connected(ih) => store.stage(&ih),
         BlockHeaderChanges::Reorganized { mut accepted, .. } => {
             accepted.sort_by_key(|ih| ih.height);
-            accepted.iter().try_for_each(|ih| store.put(ih))
+            accepted.iter().try_for_each(|ih| store.stage(ih))
         }
         BlockHeaderChanges::ForkAdded(_) => Ok(()),
     }
