@@ -6,7 +6,7 @@ La comparación parte de los commits públicos `1d061d4` de Nido y `0349750` de 
 
 En el escritorio 2, abre **Peers**. Puedes guardar, editar o quitar destinos y elegir una política por red. **Automático** descubre peers públicos. **Preferir mi nodo** prueba primero el destino elegido para cabeceras y filtros y permite usar peers públicos. **Solo mi nodo** dirige las conexiones Bitcoin al destino elegido y reintenta cuando se cae. Esta última opción deposita la confianza de los filtros en ese nodo.
 
-Introduce el nombre, IP o dirección onion y el **puerto P2P**, normalmente 8333 en mainnet. **Probar conexión** comprueba la red y los servicios de bloques, witness y filtros compactos que anuncia el peer. Muestra la altura anunciada y el tiempo del intento. El RPC local que usa Sparrow tiene su propio puerto, 8335 en mainnet. Los destinos guardados se pueden gestionar sin editar archivos ni pasar parámetros al arrancar.
+Introduce el nombre, IP o dirección onion y el **puerto P2P**, normalmente 8333 en mainnet. **Probar conexión** comprueba la red y los servicios de bloques, witness y filtros compactos que anuncia el peer. Muestra la altura anunciada y el tiempo del intento. El RPC local que usa Sparrow tiene su propio puerto, 8335 en mainnet. Los destinos guardados se pueden gestionar sin editar archivos ni pasar parámetros al arrancar. El panel permite exportar la configuración personal con los destinos. Para compartir un problema con soporte, la ayuda ofrece otro JSON con versiones, políticas, alturas, estados y contadores agregados. Se comprobó que ese diagnóstico excluye destinos, importes, credenciales e identificadores de carteras y transacciones.
 
 ## Resultados de los 16 hallazgos
 
