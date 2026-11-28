@@ -9,6 +9,7 @@
 #![cfg_attr(all(windows, feature = "app"), windows_subsystem = "windows")]
 
 mod desktop;
+mod data_lock;
 mod cbf_probe;
 mod engine;
 mod filter_store;
@@ -80,7 +81,7 @@ struct Args {
     ui_token: Option<String>,
     /// Bitcoin network reported to the client (mainnet | testnet4 | signet | testnet |
     /// regtest). Default: regtest; with --app, the one chosen in the interface.
-    #[arg(long)]
+    #[arg(long, value_parser = ["mainnet", "bitcoin", "testnet4", "signet", "testnet", "testnet3", "regtest"])]
     network: Option<String>,
     /// Comma-separated trusted filter-serving peer IPs, tried first by every Kyoto node
     /// (in this order) before the peers remembered in the data dir.
@@ -187,7 +188,6 @@ fn with_app_defaults(mut args: Args, env: impl Fn(&str) -> Option<String>) -> Ar
         args.data_dir = base.as_ref().map(|b| b.join(args.network()));
     }
     if args.rpc_password.is_none() {
-        args.rpc_password = base.as_deref().and_then(|b| desktop::saved_password(b).or_else(|| desktop::first_password(b)));
         args.password_dir = base.clone();
     }
     // A proxy given on the command line wins over the app's saved choice. The system's Tor
@@ -199,6 +199,12 @@ fn with_app_defaults(mut args: Args, env: impl Fn(&str) -> Option<String>) -> Ar
     args.tx_clearnet |= !args.tor && base.as_deref().is_some_and(|b| !desktop::saved_tx_tor(b));
     args.base = base;
     args
+}
+
+fn init_app_password(args: &mut Args) {
+    if let Some(base) = &args.password_dir {
+        args.rpc_password = desktop::saved_password(base).or_else(|| desktop::first_password(base));
+    }
 }
 
 /// Started by hand (a terminal, the app): show the interface. Never under a service
@@ -223,8 +229,7 @@ async fn main() {
     };
     let cli = Args::parse_from(&argv);
     let force_tor = cli.tor;
-    let args = with_app_defaults(cli, |k| std::env::var(k).ok());
-    logs::init(args.data_dir.as_deref(), args.app);
+    let mut args = with_app_defaults(cli, |k| std::env::var(k).ok());
 
     let configured: Vec<IpAddr> = args
         .peers
@@ -243,7 +248,7 @@ async fn main() {
         Ok(listener) => listener,
         // Opened again while running: show the running one instead of failing.
         Err(e) if args.app && e.kind() == std::io::ErrorKind::AddrInUse => {
-            tracing::info!(target: crate::logs::SAFE, "Nido ya está en marcha en {addr}: abro su pestaña");
+            eprintln!("Nido ya está en marcha en {addr}");
             if !args.no_browser {
                 desktop::open(&url);
             }
@@ -251,6 +256,33 @@ async fn main() {
         }
         Err(e) => panic!("cannot bind {addr}: {e}"),
     };
+
+    // The desktop vault and password are shared across its networks. Determine whether
+    // this is a fresh install before creating its first network directory.
+    let hold = |dir: &std::path::Path| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let restarting = std::env::var_os("NIDO_RESTART_PARENT").is_some();
+        let result = loop {
+            match data_lock::acquire(dir) {
+                Err(e) if restarting && e.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < until => {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                result => break result,
+            }
+        };
+        result.unwrap_or_else(|e| {
+            eprintln!("Nido no puede reservar {}: {e}", dir.display());
+            std::process::exit(1);
+        })
+    };
+    let _vault_lock = args.base.as_deref().map(hold);
+    init_app_password(&mut args);
+    let _data_lock = args.data_dir.as_deref().filter(|dir| {
+        !args.base.as_deref().is_some_and(|base| {
+            std::fs::canonicalize(dir).ok().zip(std::fs::canonicalize(base).ok()).is_some_and(|(a,b)| a == b)
+        })
+    }).map(hold);
+    logs::init(args.data_dir.as_deref(), args.app);
 
     // The app with its own window waits for this line to know where to point its window.
     if args.app {
@@ -449,8 +481,10 @@ async fn main() {
     }
     // On its own (Nido.app, Nido.exe): start again the same way, on the chosen network.
     // The interface moves its tab to the new address itself.
+    // A child may run immediately. Keep the locks until exit and let only this handover
+    // wait briefly for its predecessor, without allowing concurrent writers.
     let exe = std::env::current_exe().expect("nido's own path");
-    if let Err(e) = std::process::Command::new(exe).args(restart_args(&argv)).env("NIDO_UI_TOKEN", &secret).spawn() {
+    if let Err(e) = std::process::Command::new(exe).args(restart_args(&argv)).env("NIDO_UI_TOKEN", &secret).env("NIDO_RESTART_PARENT", std::process::id().to_string()).spawn() {
         tracing::warn!(target: crate::logs::SAFE, "no se pudo volver a arrancar Nido: {e}");
     }
     std::process::exit(0);
@@ -459,6 +493,12 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn app_with_password(args: Args, env: impl Fn(&str) -> Option<String>) -> Args {
+        let mut args = with_app_defaults(args, env);
+        init_app_password(&mut args);
+        args
+    }
 
     #[test]
     fn app_mode_keeps_the_data_in_the_users_folder_and_opens_the_browser() {
@@ -509,24 +549,24 @@ mod tests {
             _ => None,
         };
         let base = desktop::base_dir(env).unwrap();
-        let first = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
+        let first = app_with_password(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
         assert_eq!(first.password_dir.clone(), Some(base.clone()));
         assert_ne!(first.password(), "nido", "a first start gets its own password");
         assert!(first.password().len() >= 20 && first.password().chars().all(|c| c.is_ascii_alphanumeric()));
         assert_eq!(desktop::saved_password(&base).as_deref(), Some(first.password()), "and keeps it");
-        let again = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
+        let again = app_with_password(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
         assert_eq!(again.password(), first.password(), "the same on the next start");
         std::fs::remove_dir_all(&root).unwrap();
-        let other = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
+        let other = app_with_password(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
         assert_ne!(other.password(), first.password(), "each install its own");
 
         desktop::save_password(&base, "otra").unwrap();
-        let saved = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
+        let saved = app_with_password(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
         assert_eq!(saved.password(), "otra");
 
-        let given = with_app_defaults(Args::try_parse_from(["nido", "--app", "--rpc-password", "dada"]).unwrap(), env);
+        let given = app_with_password(Args::try_parse_from(["nido", "--app", "--rpc-password", "dada"]).unwrap(), env);
         assert_eq!((given.password(), given.password_dir.clone()), ("dada", None));
-        let plain = with_app_defaults(Args::try_parse_from(["nido"]).unwrap(), env);
+        let plain = app_with_password(Args::try_parse_from(["nido"]).unwrap(), env);
         assert_eq!((plain.password(), plain.password_dir.clone()), ("nido", None));
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -542,7 +582,7 @@ mod tests {
         let base = desktop::base_dir(env).unwrap();
         for old in ["signet", "regtest"] {
             std::fs::create_dir_all(base.join(old)).unwrap();
-            let args = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
+            let args = app_with_password(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
             assert_eq!(args.password(), "nido", "{old}");
             assert_eq!(desktop::saved_password(&base), None, "nothing written for it");
             std::fs::remove_dir_all(base.join(old)).unwrap();
