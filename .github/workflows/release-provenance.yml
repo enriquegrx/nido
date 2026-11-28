@@ -1,0 +1,62 @@
+name: Release provenance
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+jobs:
+  app:
+    uses: ./.github/workflows/app.yml
+  binaries:
+    uses: ./.github/workflows/binaries.yml
+  deb:
+    uses: ./.github/workflows/deb.yml
+
+  inventory:
+    needs: [app, binaries, deb]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          pattern: nido-*
+          path: distribution
+      - name: Inventory locked Rust packages and hash the packaged files
+        run: python3 scripts/release-inventory.py distribution
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nido-provenance
+          path: distribution/nido-provenance/
+          if-no-files-found: error
+
+  attest:
+    needs: inventory
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          name: nido-provenance
+          path: metadata
+      - id: provenance
+        uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
+        with:
+          subject-path: metadata/SHA256SUMS
+          create-storage-record: false
+      - name: Preserve the verification bundle alongside the distribution artifacts
+        env:
+          BUNDLE: ${{ steps.provenance.outputs.bundle-path }}
+        run: cp -- "$BUNDLE" SHA256SUMS.sigstore.jsonl
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        with:
+          name: nido-provenance-attestation
+          path: SHA256SUMS.sigstore.jsonl
+          if-no-files-found: error

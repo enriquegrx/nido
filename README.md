@@ -62,6 +62,8 @@ Descarga la última versión desde la página de
 Los instaladores todavía no están firmados: Windows y macOS te avisarán la primera vez que lo
 abras. En macOS, abre Nido con clic derecho → Abrir.
 
+Los futuros tags de GitHub incluirán inventarios Rust y un manifiesto SHA-256 verificable. [Verificar una distribución](docs/procedencia.md).
+
 ### Servicio Debian
 
 Una instalación nueva del paquete de servicio escucha en `127.0.0.1:8335` en mainnet.

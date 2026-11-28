@@ -62,6 +62,8 @@ Download the latest version from the
 The installers are not signed yet: Windows and macOS warn you the first time you open Nido. On
 macOS, open it with right-click → Open.
 
+Future GitHub release tags will include Rust inventories and a verifiable SHA-256 manifest. [Verify a distribution (Spanish)](docs/procedencia.md).
+
 ### Debian service
 
 A fresh service installation listens on `127.0.0.1:8335` on mainnet. Wallet blocks

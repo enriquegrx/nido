@@ -5,8 +5,8 @@ name: binaries
 # before it is uploaded.
 on:
   workflow_dispatch:
+  workflow_call:
   push:
-    tags: ["v*"]
     # Also when the code or the packaging changes on a branch, so what only breaks on macOS
     # or Windows shows up: workflow_dispatch only runs from main.
     branches: ["**"]

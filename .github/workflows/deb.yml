@@ -4,8 +4,8 @@ name: deb
 # also runs on Debian 12 and newer Ubuntu releases.
 on:
   workflow_dispatch:
+  workflow_call:
   push:
-    tags: ["v*"]
     # Also when the packaging changes on a branch: workflow_dispatch only runs from main.
     branches: ["**"]
     paths: ["packaging/**", ".github/workflows/deb.yml"]
