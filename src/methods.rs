@@ -988,8 +988,14 @@ pub async fn dispatch(
             let Some(control) = &state.filter_store else {
                 return Err(RpcError::new(-8, "Nido runs without --data-dir: there is nowhere to keep the filters"));
             };
-            if params.get(0).and_then(Value::as_bool).unwrap_or(false) {
-                let from = params.get(1).and_then(Value::as_u64).unwrap_or(0) as u32;
+            let enabled = params.get(0).and_then(Value::as_bool)
+                .ok_or_else(|| RpcError::new(-8, "Expected true or false"))?;
+            if enabled {
+                let from = match params.get(1) {
+                    None => 0,
+                    Some(height) => height.as_u64().and_then(|n| u32::try_from(n).ok())
+                        .ok_or_else(|| RpcError::new(-8, "Invalid filter start height"))?,
+                };
                 control.enable(from).await.map_err(|e| RpcError::new(-1, e.to_string()))?;
             } else {
                 control.disable().await;
@@ -1251,7 +1257,8 @@ pub async fn dispatch(
                 return Ok(json!(true));
             };
             let password = params.get(0).and_then(Value::as_str).unwrap_or_default();
-            vault.unlock(password).map_err(|e| match e.is::<crate::vault::WrongPassword>() {
+            let password = zeroize::Zeroizing::new(password.to_owned());
+            vault.password_operation(move |vault| vault.unlock(&password)).await.map_err(|e| match e.is::<crate::vault::WrongPassword>() {
                 true => RpcError::new(-14, "The password is not right"),
                 false => RpcError::new(-1, format!("{e:#}")),
             })?;
@@ -1266,11 +1273,16 @@ pub async fn dispatch(
             };
             let new = params.get(0).and_then(Value::as_str).filter(|p| !p.is_empty());
             let current = params.get(1).and_then(Value::as_str);
-            vault.set_password(new, current).map_err(|e| match e.is::<crate::vault::WrongPassword>() {
+            let encrypted = new.is_some();
+            let new = new.map(|p| zeroize::Zeroizing::new(p.to_owned()));
+            let current = current.map(|p| zeroize::Zeroizing::new(p.to_owned()));
+            vault.password_operation(move |vault| vault.set_password(
+                new.as_deref().map(String::as_str), current.as_deref().map(String::as_str)
+            )).await.map_err(|e| match e.is::<crate::vault::WrongPassword>() {
                 true => RpcError::new(-14, "The current password is not right"),
                 false => RpcError::new(-1, format!("{e:#}")),
             })?;
-            Ok(json!({"encrypted": new.is_some()}))
+            Ok(json!({"encrypted": encrypted}))
         }
         // "Ahora no" in the app's window: no password, and it is not offered again.
         "skipwalletspassword" => {

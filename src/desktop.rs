@@ -302,12 +302,16 @@ pub fn save_password(base: &Path, password: &str) -> std::io::Result<()> {
 /// agrees on one password.
 pub fn first_password(base: &Path) -> Option<String> {
     // regtest and testnet: early builds of the app kept their data there.
-    if NETWORKS.iter().chain(&["regtest", "testnet"]).any(|n| base.join(n).exists()) {
+    if legacy_password(base) {
         return None;
     }
     let password = random_password();
     save_password(base, &password).ok()?;
     Some(password)
+}
+
+pub fn legacy_password(base: &Path) -> bool {
+    NETWORKS.iter().chain(&["regtest", "testnet"]).any(|network| base.join(network).is_dir())
 }
 
 /// 24 letters and digits, about 143 bits.

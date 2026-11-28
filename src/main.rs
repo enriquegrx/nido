@@ -51,6 +51,10 @@ use state::AppState;
 struct Args {
     #[arg(long, default_value = "127.0.0.1")]
     listen_host: String,
+    /// Additional HTTP authority accepted behind a trusted reverse proxy, including the
+    /// externally visible port when present. May be repeated.
+    #[arg(long)]
+    rpc_host: Vec<axum::http::uri::Authority>,
     /// Default: Nido's own port for the network, never one of Bitcoin Core's, so both can
     /// run on one machine: 8335 mainnet, 48335 testnet4, 38335 signet, 18335 testnet,
     /// 18445 regtest.
@@ -58,9 +62,8 @@ struct Args {
     listen_port: Option<u16>,
     #[arg(long, default_value = "nido")]
     rpc_user: String,
-    /// Also read from NIDO_RPC_PASSWORD, which keeps it out of the process list. Default:
-    /// nido; with --app, the one kept by the app (random on a fresh install), which its
-    /// interface can change.
+    /// Required for CLI use. NIDO_RPC_PASSWORD keeps it off the command line.
+    /// The desktop app stores its own password.
     #[arg(long, env = "NIDO_RPC_PASSWORD", hide_env_values = true)]
     rpc_password: Option<String>,
     /// Do not open the interface in the browser. It only opens when Nido is started from
@@ -242,19 +245,19 @@ async fn main() {
     };
     // Bind first: loading the stored headers takes a few seconds, and clients that
     // connect meanwhile wait in the accept backlog instead of being refused.
-    let addr = format!("{}:{}", args.listen_host, args.port());
+    let addr = (args.listen_host.as_str(), args.port());
     let url = desktop::url(&args.listen_host, args.port());
     let listener = match tokio::net::TcpListener::bind(&addr).await {
         Ok(listener) => listener,
         // Opened again while running: show the running one instead of failing.
         Err(e) if args.app && e.kind() == std::io::ErrorKind::AddrInUse => {
-            eprintln!("Nido ya está en marcha en {addr}");
+            eprintln!("Nido ya está en marcha en {url}");
             if !args.no_browser {
                 desktop::open(&url);
             }
             return;
         }
-        Err(e) => panic!("cannot bind {addr}: {e}"),
+        Err(e) => panic!("cannot bind {url}: {e}"),
     };
 
     // The desktop vault and password are shared across its networks. Determine whether
@@ -277,6 +280,14 @@ async fn main() {
     };
     let _vault_lock = args.base.as_deref().map(hold);
     init_app_password(&mut args);
+    let bound = listener.local_addr().expect("bound TCP listener");
+    let legacy = args.app && args.password_dir.as_deref().is_some_and(desktop::legacy_password);
+    if args.rpc_password.as_deref().is_none_or(str::is_empty)
+        && !(args.rpc_password.is_none() && legacy && bound.ip().is_loopback())
+        || (!bound.ip().is_loopback() && args.password() == "nido") {
+        eprintln!("Configura NIDO_RPC_PASSWORD o --rpc-password para iniciar el RPC.");
+        std::process::exit(1);
+    }
     let _data_lock = args.data_dir.as_deref().filter(|dir| {
         !args.base.as_deref().is_some_and(|base| {
             std::fs::canonicalize(dir).ok().zip(std::fs::canonicalize(base).ok()).is_some_and(|(a,b)| a == b)
@@ -433,15 +444,26 @@ async fn main() {
         }
     });
 
+    let bind_name = args.listen_host.clone();
+    let allowed = args.rpc_host.clone();
     let app = Router::new()
         .route("/", post(rpc::handle_root).get(ui::index))
         .route("/logo.png", get(ui::logo))
         .route("/logo-vacio.png", get(ui::empty_logo))
         .route("/favicon.png", get(ui::favicon))
         .route("/wallet/{wallet}", post(rpc::handle_wallet))
+        .layer(axum::middleware::from_fn(move |req: axum::extract::Request, next: axum::middleware::Next| {
+            let authority = req.headers().get(axum::http::header::HOST).and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse().ok()).or_else(|| req.uri().authority().cloned());
+            let valid = authority.is_some_and(|host| rpc::accepts_host(&host, bound, &bind_name, &allowed));
+            async move {
+                use axum::response::IntoResponse;
+                if valid { next.run(req).await } else { axum::http::StatusCode::MISDIRECTED_REQUEST.into_response() }
+            }
+        }))
         .with_state(state.clone());
 
-    tracing::info!(target: crate::logs::SAFE, "neutrino RPC emulator listening on http://{addr} (network={})", args.network());
+    tracing::info!(target: crate::logs::SAFE, "neutrino RPC emulator listening on {url} (network={})", args.network());
     if opens_browser(&args, std::io::stdout().is_terminal()) {
         desktop::open(&url);
     }

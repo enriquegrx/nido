@@ -33,7 +33,7 @@ jobs:
             echo "$checksum  bin/$release" | sha256sum --check
             tar -xf "bin/$release" -C bin "bitcoin-$version/bin/bitcoind" "bitcoin-$version/bin/bitcoin-cli"
             export BITCOIN_BIN="$GITHUB_WORKSPACE/bin/bitcoin-$version/bin"
-            for scenario in engine persistence mempool rbf; do
+            for scenario in engine persistence mempool rbf descriptor-range; do
               echo "::group::Core $version · $scenario"
               bash "scripts/test-$scenario-regtest.sh" </dev/null
               echo "::endgroup::"

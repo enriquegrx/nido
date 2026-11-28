@@ -102,8 +102,10 @@ Nido está escrito en Rust (edición 2024). El servidor, con la interfaz web inc
 
 ```sh
 cargo build --release
-target/release/neutrino --network signet
+target/release/neutrino --app --network signet
 ```
+
+Para arrancar como servicio desde una terminal, define `NIDO_RPC_PASSWORD`. Si lo publicas tras un proxy de confianza, añade `--rpc-host nombre:puerto` con el destino HTTP visible para el cliente.
 
 Abre la interfaz en el navegador. `target/release/neutrino --help` muestra todas las opciones.
 

@@ -288,9 +288,17 @@ impl NodeConfig {
         }
         let (node, client) = builder.build();
         tokio::spawn(async move {
-            let _ = node.run().await;
+            if let Err(error) = node.run().await {
+                tracing::warn!("se detuvo el nodo de filtros: {error}");
+            }
         });
-        let bip157::Client { requester, info_rx, warn_rx: _, event_rx } = client;
+        let bip157::Client { requester, info_rx, mut warn_rx, event_rx } = client;
+        tokio::spawn(async move {
+            while let Some(warning) = warn_rx.recv().await {
+                // This channel may carry a transaction ID. Use the privacy-filtered log target.
+                tracing::warn!("aviso del nodo de filtros: {warning:?}");
+            }
+        });
         tokio::spawn(peer_book::watch(self.peer_book.clone(), requester.clone(), offer, !headers_only));
         let source = BlockSource { requester: requester.clone(), tor: self.tor.clone() };
         Started { requester, source, events: event_rx, info: info_rx }

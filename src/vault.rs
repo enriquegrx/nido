@@ -123,6 +123,21 @@ pub fn write(path: &Path, contents: impl AsRef<[u8]>) -> io::Result<()> {
     }
 }
 
+fn private_replacement(path: &Path) -> io::Result<std::fs::File> {
+    let mut options = std::fs::OpenOptions::new();
+    options.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        // Also tighten a temporary file left by an earlier version.
+        file.set_permissions(std::fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
+}
+
 /// Write a data dir's file through `tmp`, encrypted when the dir's wallets are, then rename
 /// it over `path`, both under the lock: a change of password never finds the file between
 /// the two, and a stop between them leaves the old file whole.
@@ -137,7 +152,7 @@ pub fn write_atomically(tmp: &Path, path: &Path, contents: impl AsRef<[u8]>) -> 
         Some(Lock::Shut) => return Err(locked()),
         None => contents.as_ref(),
     };
-    let mut file = std::fs::File::create(tmp)?;
+    let mut file = private_replacement(tmp)?;
     io::Write::write_all(&mut file, bytes)?;
     // On disk before the rename, and the rename before the next write: a power cut keeps the
     // order of the writes, as it does a stop.
@@ -235,11 +250,7 @@ fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
     let mut name = path.file_name().unwrap_or_default().to_os_string();
     name.push(".nuevo");
     let tmp = path.with_file_name(name);
-    let mut options = std::fs::OpenOptions::new();
-    options.write(true).create(true).truncate(true);
-    #[cfg(unix)]
-    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-    let mut file = options.open(&tmp)?;
+    let mut file = private_replacement(&tmp)?;
     io::Write::write_all(&mut file, contents)?;
     // On disk before the rename: a power cut never leaves the key's file empty.
     file.sync_all()?;
@@ -276,6 +287,7 @@ pub enum Encryption {
 }
 
 /// The encryption of the wallets of one Nido: one password for every data dir it covers.
+#[derive(Clone)]
 pub struct Vault {
     /// Where `cifrado.json` lives: the app's folder, for every network, or `--data-dir`.
     home: PathBuf,
@@ -284,6 +296,21 @@ pub struct Vault {
 }
 
 impl Vault {
+    /// Hash passwords and convert wallet files off the async runtime. Keep at most one
+    /// operation active, even if a caller disconnects while its operation is running.
+    pub async fn password_operation(
+        &self,
+        operation: impl FnOnce(Vault) -> Result<()> + Send + 'static,
+    ) -> Result<()> {
+        static SLOTS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
+        let permit = SLOTS.acquire().await?;
+        let vault = self.clone();
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            operation(vault)
+        }).await?
+    }
+
     /// The vault of `dirs`, shut when its wallets are encrypted.
     pub fn open(home: PathBuf, dirs: Vec<PathBuf>) -> Vault {
         let vault = Vault { home, dirs };

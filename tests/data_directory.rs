@@ -18,6 +18,7 @@ fn start(dir: &Path) -> Server {
     Server(Command::new(env!("CARGO_BIN_EXE_neutrino"))
         .args(["--network", "regtest", "--listen-port", "0", "--no-browser", "--data-dir"])
         .arg(dir)
+        .env("NIDO_RPC_PASSWORD", "local-test")
         .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
         .spawn().unwrap())
 }

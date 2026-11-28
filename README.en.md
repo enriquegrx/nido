@@ -101,8 +101,10 @@ binary:
 
 ```sh
 cargo build --release
-target/release/neutrino --network signet
+target/release/neutrino --app --network signet
 ```
+
+For a CLI service set `NIDO_RPC_PASSWORD`. Behind a trusted reverse proxy add `--rpc-host name:port` for the external HTTP authority used by clients.
 
 It opens the interface in the browser. `target/release/neutrino --help` lists every option.
 

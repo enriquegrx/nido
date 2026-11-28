@@ -15,6 +15,18 @@ use serde_json::{json, Value};
 use crate::methods;
 use crate::state::AppState;
 
+/// Accept only the configured endpoint, an address on the listener, or an explicit proxy authority.
+pub fn accepts_host(authority: &axum::http::uri::Authority, bound: std::net::SocketAddr, bind_name: &str,
+    allowed: &[axum::http::uri::Authority]) -> bool {
+    if authority.as_str().contains('@') { return false; }
+    if allowed.contains(authority) { return true; }
+    if authority.port_u16().unwrap_or(80) != bound.port() { return false; }
+    let host = authority.host().trim_start_matches('[').trim_end_matches(']');
+    if host.eq_ignore_ascii_case(bind_name) { return true; }
+    if host.eq_ignore_ascii_case("localhost") { return bound.ip().is_loopback() || bound.ip().is_unspecified(); }
+    host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip == bound.ip() || bound.ip().is_unspecified())
+}
+
 pub async fn handle_root(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -162,6 +174,18 @@ pub fn authorized(state: &AppState, headers: &HeaderMap) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn accepts_listener_addresses_and_configured_proxy() {
+        let bind = "[::1]:8335".parse().unwrap();
+        let allowed = ["nido.example:443".parse().unwrap()];
+        for h in ["[::1]:8335", "localhost:8335", "nido.example:443"] {
+            assert!(accepts_host(&h.parse().unwrap(), bind, "::1", &allowed));
+        }
+        for h in ["localhost:8332", "other.example:8335", "nido.example:8000"] {
+            assert!(!accepts_host(&h.parse().unwrap(), bind, "::1", &allowed));
+        }
+    }
+
     use base64::Engine;
 
     fn state() -> Arc<AppState> {
