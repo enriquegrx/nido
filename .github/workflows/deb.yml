@@ -31,10 +31,15 @@ jobs:
           dpkg-deb --contents "${{ steps.build.outputs.deb }}"
       - name: Install, start and remove it
         run: |
+          # Reserve Core's usual port to detect collisions on fresh installs.
+          python3 -m http.server 8332 --bind 127.0.0.1 >/dev/null 2>&1 &
+          other_server=$!
+          trap 'kill "$other_server" 2>/dev/null || true' EXIT
           sudo apt-get install -y "./${{ steps.build.outputs.deb }}"
           nido --version
           sudo systemctl is-active nido
-          sudo sh -c '. /etc/nido/secret && curl -fsS --retry 15 --retry-connrefused --retry-delay 1 -o /dev/null -u "nido:$NIDO_RPC_PASSWORD" http://127.0.0.1:8332/'
+          sudo sh -c '. /etc/nido/secret && curl -fsS --retry 15 --retry-connrefused --retry-delay 1 -o /dev/null -u "nido:$NIDO_RPC_PASSWORD" http://127.0.0.1:8335/'
+          sudo sh -c '. /etc/nido/secret && curl -fsS -u "nido:$NIDO_RPC_PASSWORD" -d "{\"id\":1,\"method\":\"getappinfo\",\"params\":[]}" http://127.0.0.1:8335/' | jq -e '.result.tor.enabled'
           sudo apt-get purge -y nido
       - uses: actions/upload-artifact@v4
         with:

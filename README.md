@@ -62,6 +62,14 @@ Descarga la última versión desde la página de
 Los instaladores todavía no están firmados: Windows y macOS te avisarán la primera vez que lo
 abras. En macOS, abre Nido con clic derecho → Abrir.
 
+### Servicio Debian
+
+Una instalación nueva del paquete de servicio escucha en `127.0.0.1:8335` en mainnet.
+Usa Tor integrado para los bloques de las wallets y las transacciones. Las cabeceras y
+los filtros se descargan directamente. Si actualizas una instalación con ajustes propios,
+revisa `/etc/default/nido`, en particular `NIDO_LISTEN_PORT` y `NIDO_EXTRA_ARGS`.
+Si cambias el puerto, actualiza también la conexión de Sparrow.
+
 ## Conectar Sparrow
 
 1. Abre Nido. La primera vez te pregunta por dónde bajar los bloques y si quieres proteger tus

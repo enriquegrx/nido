@@ -62,6 +62,13 @@ Download the latest version from the
 The installers are not signed yet: Windows and macOS warn you the first time you open Nido. On
 macOS, open it with right-click → Open.
 
+### Debian service
+
+A fresh service installation listens on `127.0.0.1:8335` on mainnet. Wallet blocks
+and transaction broadcasts use built-in Tor. Headers and compact filters use direct
+connections. On upgrades with local settings, review `NIDO_LISTEN_PORT` and
+`NIDO_EXTRA_ARGS` in `/etc/default/nido`. Update Sparrow if you change the RPC port.
+
 ## Connect Sparrow
 
 1. Open Nido. The first time, it asks where to download blocks from and whether to protect your
