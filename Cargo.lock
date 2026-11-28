@@ -524,7 +524,7 @@ dependencies = [
 [[package]]
 name = "bip157"
 version = "0.8.1"
-source = "git+https://git.semillabitcoin.com/semillabitcoin/kyoto?rev=74b30ba646d93f085da1fd505dccd3af3393bb27#74b30ba646d93f085da1fd505dccd3af3393bb27"
+source = "git+https://github.com/enriquegrx/kyoto?rev=4cb2d7f2007ad447432c3a1165aab59fd8740039#4cb2d7f2007ad447432c3a1165aab59fd8740039"
 dependencies = [
  "bip324",
  "bitcoin",
