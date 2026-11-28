@@ -42,7 +42,7 @@ zeroize = "1.9.2"
 # Arti 0.48.0 plus the upstream rusqlite bound fix (see vendor/tor-dirmgr/UPSTREAM.md).
 tor-dirmgr = { path = "vendor/tor-dirmgr" }
 # The local trial pairs this checkout with Semilla's Kyoto fork at
-# 573841261244cebde92bb08ecfed5779bb9b863a for the filter quorum and peer selection.
+# 2ba6e76272582d12730d0915bd854ca94cebf8d9 for the filter quorum and peer selection.
 bip157 = { path = "../kyoto" }
 
 # malloc_trim: hand freed memory back to the OS after replacing a Kyoto node.
