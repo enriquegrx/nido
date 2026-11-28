@@ -88,6 +88,32 @@ connections. On upgrades with local settings, review `NIDO_LISTEN_PORT` and
 
 The ports differ from Bitcoin Core's, so both can run side by side.
 
+## Connect Electrum Desktop
+
+Nido’s optional Electrum server listens on this computer. It serves transaction history for
+the Bitcoin accounts you pair with Nido. Electrum holds the private keys and signs transactions.
+
+1. Open Nido and Electrum on the same Bitcoin network. In Nido, go to desktop **3 → Connect →
+   Electrum** and select **Enable Electrum server**.
+2. In Electrum, open **Wallet → Information**. Copy the account’s **master public key** and
+   paste it into Nido. Use the address type shown by Electrum. With automatic selection Nido
+   recognizes SegWit keys by their prefix and uses Legacy for `xpub` and `tpub`.
+3. Select **Pair account**. Nido scans both the receiving and change branches. You can follow
+   progress on desktop **1 → Wallets**. For an existing account, let the historical scan finish.
+4. In Electrum, open **Tools → Network → Server**, choose **Connect only to a single server**
+   and enter the address displayed by Nido, for example `127.0.0.1:50001:t` on mainnet.
+   The `t` selects a local TCP connection. Sparrow uses a separate RPC port.
+
+The server supports deterministic single-signature Legacy, nested SegWit and native SegWit
+accounts. It accepts `xpub`, `ypub` and `zpub`, or `tpub`, `upub` and `vpub` on test networks.
+Pair each account separately. Multisig, 2FA, Lightning, old-style Electrum keys and lists of
+individual addresses are outside the scope of this implementation. If your account uses
+addresses beyond the scanned range, extend the account’s range in **Wallets**. The server only
+accepts loopback connections from this computer. Local applications can query the paired
+accounts while the server is enabled and Nido is unlocked. In **Only my node** mode, if your
+pruned node has discarded the block containing an older payment, Nido cannot supply its
+inclusion proof to Electrum.
+
 ## Connect your Bitcoin node
 
 On desktop 2, open **Peers**, choose **Only my node** and enter the host or IP address

@@ -11,6 +11,10 @@
 mod cbf_probe;
 mod data_lock;
 mod desktop;
+mod electrum;
+mod electrum_account;
+mod electrum_chain;
+mod electrum_wallet;
 mod engine;
 mod filter_store;
 mod header_store;
@@ -64,6 +68,10 @@ struct Args {
     /// 18445 regtest.
     #[arg(long)]
     listen_port: Option<u16>,
+    /// Enable the local Electrum server on this TCP port for this run. The desktop
+    /// interface can enable its network-specific default without a command-line option.
+    #[arg(long, value_parser = clap::value_parser!(u16).range(1..))]
+    electrum_port: Option<u16>,
     #[arg(long, default_value = "nido")]
     rpc_user: String,
     /// Required for CLI use. NIDO_RPC_PASSWORD keeps it off the command line.
@@ -491,7 +499,21 @@ async fn main() {
             state.socks5,
         ));
     }
+    if let Some(port) = args.electrum_port {
+        state.electrum.port = port;
+    }
     let state = Arc::new(state);
+    if let Err(err) = state
+        .electrum
+        .startup(&state, args.electrum_port.is_some())
+        .await
+    {
+        if args.electrum_port.is_some() {
+            eprintln!("No se pudo iniciar el servidor Electrum solicitado: {err}");
+            std::process::exit(1);
+        }
+        tracing::warn!(target: crate::logs::SAFE, "No se pudo abrir el puerto local de Electrum: {err}");
+    }
     // Wallets imported before the last stop start scanning again, as Core loads its wallets:
     // encrypted ones, once their password is given.
     tokio::spawn({
@@ -541,6 +563,7 @@ async fn main() {
         .with_graceful_shutdown(async move { stopping.shutdown.notified().await })
         .await
         .expect("server error");
+    let _ = state.electrum.set_enabled(false, false).await;
     // A recovery stopped halfway goes on from here when Nido starts again.
     state.scanner.save_checkpoints().await;
     let restart = state.restart.load(std::sync::atomic::Ordering::SeqCst);

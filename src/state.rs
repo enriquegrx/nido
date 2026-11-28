@@ -26,6 +26,7 @@ pub struct AppState {
     pub network: String,
     pub network_kind: Network,
     pub rpc_user: String,
+    pub electrum: crate::electrum::Bridge,
     /// Changed at run time from the app's interface (setrpcpassword).
     pub rpc_password: std::sync::RwLock<String>,
     /// The app's folder that keeps the password when its interface may change it: the app
@@ -139,6 +140,7 @@ impl AppState {
             network: network.to_string(),
             network_kind,
             rpc_user: user.to_string(),
+            electrum: crate::electrum::Bridge::new(network_kind, data_dir.as_deref()),
             rpc_password: std::sync::RwLock::new(pass.to_string()),
             password_dir: None,
             node_settings_dir: None,
@@ -321,6 +323,10 @@ impl AppState {
                     // Re-imports may widen the interval. Never forget scripts (or an
                     // earlier birthday) that another import already asked us to watch.
                     let previous = &list[pos];
+                    if name == crate::electrum_account::WALLET && previous["nido_electrum"] == true
+                    {
+                        d["nido_electrum"] = Value::Bool(true);
+                    }
                     if (d.get("range").is_some() || previous.get("range").is_some())
                         && let (Ok(old), Ok(new)) = (
                             DescriptorRange::from_entry(previous),
@@ -415,6 +421,30 @@ pub fn canonical_desc(desc: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_range_update_preserves_only_previously_paired_electrum_descriptors() {
+        let state = AppState::new("regtest", "u", "p", vec![], None, None, None);
+        let wallet = crate::electrum_account::WALLET;
+        let previous = json!({"desc":"existing","internal":false,"range":10});
+        let paired = json!({"desc":"paired","internal":false,"range":10,"nido_electrum":true});
+        state
+            .import_descriptors(wallet, vec![previous.clone(), paired])
+            .unwrap();
+        state
+            .import_descriptors(
+                wallet,
+                vec![
+                    previous,
+                    json!({"desc":"paired","internal":false,"range":20}),
+                ],
+            )
+            .unwrap();
+        let entries = state.descriptors(wallet);
+        assert!(entries[0].get("nido_electrum").is_none());
+        assert_eq!(entries[1]["nido_electrum"], true);
+        assert_eq!(entries[1]["range"], json!([0, 20]));
+    }
 
     #[test]
     fn with_a_password_the_imported_descriptors_are_saved_encrypted() {

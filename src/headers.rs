@@ -297,6 +297,21 @@ impl HeaderChain {
         self.read().pending_writes()
     }
 
+    /// Consecutive headers from one view of the active chain. A disk read failure
+    /// invalidates the whole response instead of silently skipping a height.
+    pub fn header_range(&self, start: u32, count: u32) -> Option<Vec<Header>> {
+        let store = self.read();
+        (start..=store.tip())
+            .take(count as usize)
+            .map(|height| store.header_at(height))
+            .collect()
+    }
+
+    pub fn tip_header(&self) -> Option<(u32, Header)> {
+        let store = self.read();
+        Some((store.tip(), store.header_at(store.tip())?))
+    }
+
     /// Hash of the block at `height` in the header chain, if synced that far.
     pub async fn block_hash(&self, height: u32) -> Option<BlockHash> {
         Some(self.read().header_at(height)?.block_hash())
@@ -760,6 +775,45 @@ mod tests {
         assert_eq!(chain.tip().await.2, SyncState::Offline);
         drop(tx);
         assert_eq!(chain.tip().await.2, SyncState::Failed);
+    }
+
+    #[tokio::test]
+    async fn electrum_chunks_stop_at_the_tip_and_reject_unknown_confirmation_heights() {
+        use crate::electrum_chain;
+        use bdk_wallet::bitcoin::{consensus::encode::serialize_hex, constants::genesis_block};
+
+        let (_, status) = watch::channel(SyncState::Synced);
+        let mut state =
+            crate::state::AppState::new("regtest", "user", "password", vec![], None, None, None);
+        state.headers = Some(HeaderChain {
+            store: Arc::new(RwLock::new(HeaderStore::in_memory(Network::Regtest))),
+            network: Network::Regtest,
+            state: status,
+        });
+        let genesis = genesis_block(Network::Regtest);
+        let hex = serialize_hex(&genesis.header);
+        assert_eq!(
+            electrum_chain::tip(&state).await.unwrap(),
+            serde_json::json!({"height":0,"hex":hex})
+        );
+        assert_eq!(electrum_chain::header(&state, 0).unwrap(), hex);
+        assert_eq!(
+            electrum_chain::headers(&state, 0, u32::MAX).unwrap(),
+            serde_json::json!({"count":1,"hex":hex,"max":2016})
+        );
+        for (start, count) in [(u32::MAX, u32::MAX), (0, 0), (1, 2)] {
+            assert_eq!(
+                electrum_chain::headers(&state, start, count).unwrap(),
+                serde_json::json!({"count":0,"hex":"","max":2016})
+            );
+        }
+        assert!(electrum_chain::header(&state, 1).is_err());
+        let other_chain = genesis_block(Network::Signet).block_hash();
+        let err = electrum_chain::Proofs::default()
+            .merkle(&state, genesis.txdata[0].compute_txid(), 0, other_chain)
+            .await
+            .unwrap_err();
+        assert!(err.to_string().contains("not on the active chain"));
     }
 
     #[tokio::test]

@@ -149,6 +149,15 @@ impl Scanner {
         self.link.clone()
     }
 
+    /// Fetch a previously matched block using the same route as the live scan.
+    pub async fn wallet_block(&self, hash: BlockHash) -> Result<IndexedBlock, FetchBlockError> {
+        let source = BlockSource {
+            requester: self.link.requester().ok_or(FetchBlockError::SendError)?,
+            tor: self.link.tor().cloned(),
+        };
+        source.get(hash).await
+    }
+
     /// Fill gaps from the filters kept on disk when they cover them. Takes effect if set
     /// before the first wallet joins.
     pub fn set_filter_store(&self, store: SharedStore) {

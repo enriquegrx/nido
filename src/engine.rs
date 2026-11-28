@@ -135,6 +135,8 @@ impl ScanLink {
 
 pub struct Engine {
     wallet: Arc<Mutex<Wallet>>,
+    pub(crate) electrum_cache: Mutex<crate::electrum_wallet::Cache>,
+    electrum_revision: AtomicU64,
     link: Arc<ScanLink>,
     external: String,
     synced: AtomicBool,
@@ -438,6 +440,8 @@ impl Engine {
 
         Ok(Engine {
             wallet: Arc::new(Mutex::new(wallet)),
+            electrum_cache: Mutex::default(),
+            electrum_revision: AtomicU64::new(0),
             link,
             external: external.to_string(),
             synced: AtomicBool::new(false),
@@ -527,6 +531,15 @@ impl Engine {
 
     pub fn ranges(&self) -> ScanRanges {
         self.ranges
+    }
+
+    pub(crate) fn electrum_revision(&self) -> Option<u64> {
+        (!self.stopped.load(Ordering::Acquire) && self.is_synced())
+            .then(|| self.electrum_revision.load(Ordering::Acquire))
+    }
+
+    pub(crate) async fn electrum_wallet(&self) -> tokio::sync::MutexGuard<'_, Wallet> {
+        self.wallet.lock().await
     }
 
     /// The current filter subscription may extend beyond the imported history interval.
@@ -741,7 +754,19 @@ impl Engine {
             .map(|c| c.height())
             .collect();
         let update = thin_update(update, &local).map_err(UpdateError::Invalid)?;
+        let changed = update
+            .chain
+            .as_ref()
+            .is_some_and(|c| c.block_id() != wallet.latest_checkpoint().block_id())
+            || !update.tx_update.is_empty()
+            || update
+                .last_active_indices
+                .iter()
+                .any(|(&k, &i)| wallet.derivation_index(k).is_none_or(|last| i > last));
         wallet.apply_update(update).map_err(UpdateError::Chain)?;
+        if changed {
+            self.electrum_revision.fetch_add(1, Ordering::Release);
+        }
         let Some(p) = &self.persist else {
             return Ok(());
         };
@@ -767,6 +792,7 @@ impl Engine {
             moved_at: now_unix(),
         };
         *self.gap.lock().unwrap() = Some(gap);
+        self.electrum_revision.fetch_add(1, Ordering::Release);
         self.save_meta();
         tracing::info!("wallet en cola para rellenar las alturas {from} a {until}");
         gap
@@ -1074,11 +1100,15 @@ impl Engine {
 
     pub async fn track_gossip(&self, tx: Transaction, indices: BTreeMap<KeychainKind, u32>) {
         let mut g = self.wallet.lock().await;
+        let txid = tx.compute_txid();
         for (keychain, index) in indices {
+            if g.derivation_index(keychain).is_none_or(|last| index > last) {
+                self.electrum_revision.fetch_add(1, Ordering::Release);
+            }
             drop(g.reveal_addresses_to(keychain, index));
         }
         if g.tx_graph()
-            .get_tx_node(tx.compute_txid())
+            .get_tx_node(txid)
             .is_some_and(|n| n.last_seen.is_some())
         {
             return;
@@ -1090,6 +1120,9 @@ impl Engine {
             .map(|last| last + 1)
             .fold(now_unix(), u64::max);
         g.apply_unconfirmed_txs(vec![(tx, seen)]);
+        if g.tx_graph().get_tx(txid).is_some() {
+            self.electrum_revision.fetch_add(1, Ordering::Release);
+        }
     }
 
     /// Mempool entry for `txid` if it is in this wallet and unconfirmed, else None.
