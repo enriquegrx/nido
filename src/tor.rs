@@ -114,7 +114,10 @@ async fn handle<E: Exit>(mut client: TcpStream, exit: &E, opened: &Opened) -> io
             let mut b = [0u8; 18];
             client.read_exact(&mut b).await?;
             let ip = Ipv6Addr::from(<[u8; 16]>::try_from(&b[..16]).expect("16 bytes"));
-            Target::Ip(SocketAddr::new(ip.into(), u16::from_be_bytes([b[16], b[17]])))
+            Target::Ip(SocketAddr::new(
+                ip.into(),
+                u16::from_be_bytes([b[16], b[17]]),
+            ))
         }
         ATYP_DOMAIN => {
             let mut len = [0u8; 1];
@@ -205,13 +208,19 @@ impl Exit for Arti {
             Target::Name(name, port) => arti_client::TorAddr::from((name.as_str(), port)),
         }
         .map_err(io::Error::other)?;
-        self.client.connect_with_prefs(addr, &prefs).await.map_err(io::Error::other)
+        self.client
+            .connect_with_prefs(addr, &prefs)
+            .await
+            .map_err(io::Error::other)
     }
 
     async fn resolve(&self, name: &str) -> io::Result<Vec<IpAddr>> {
         let mut prefs = arti_client::StreamPrefs::new();
         prefs.new_isolation_group();
-        self.client.resolve_with_prefs(name, &prefs).await.map_err(io::Error::other)
+        self.client
+            .resolve_with_prefs(name, &prefs)
+            .await
+            .map_err(io::Error::other)
     }
 }
 
@@ -243,13 +252,21 @@ impl Tor {
                 tokio::spawn(serve(listener, Arc::new(Closed), opened.clone()));
             }
         }
-        Ok(Tor { proxy, status, opened })
+        Ok(Tor {
+            proxy,
+            status,
+            opened,
+        })
     }
 
     /// A Tor in a given state, for tests of what is shown of it.
     #[cfg(test)]
     pub fn fake(status: Status) -> Tor {
-        Tor { proxy: SocketAddr::from((Ipv4Addr::LOCALHOST, 9)), status: Arc::new(Mutex::new(status)), opened: Arc::default() }
+        Tor {
+            proxy: SocketAddr::from((Ipv4Addr::LOCALHOST, 9)),
+            status: Arc::new(Mutex::new(status)),
+            opened: Arc::default(),
+        }
     }
 
     pub fn status(&self) -> Status {
@@ -262,9 +279,12 @@ fn arti(dir: &Path) -> anyhow::Result<Arc<arti_client::TorClient<tor_rtcompat::P
     // Arti's TLS (to the relays) leaves the choice of crypto to the application: ring, the one
     // already built in. Installed once; a second time is refused, and that is fine.
     let _ = rustls::crypto::ring::default_provider().install_default();
-    let config = TorClientConfigBuilder::from_directories(dir.join("state"), dir.join("cache")).build()?;
+    let config =
+        TorClientConfigBuilder::from_directories(dir.join("state"), dir.join("cache")).build()?;
     let runtime = tor_rtcompat::PreferredRuntime::current()?;
-    Ok(arti_client::TorClient::with_runtime(runtime).config(config).create_unbootstrapped()?)
+    Ok(arti_client::TorClient::with_runtime(runtime)
+        .config(config)
+        .create_unbootstrapped()?)
 }
 
 /// The exit when Arti could not start: nothing goes anywhere.
@@ -293,7 +313,11 @@ const ONION_PEERS: usize = 4;
 /// Through the proxy, a node also gets a few of Core's onion peers. Added before the peers
 /// the caller adds next, so Kyoto, which takes the last added first, tries those (known to
 /// serve filters) first and these before asking the DNS seeds.
-pub fn through(builder: bip157::Builder, proxy: Option<SocketAddr>, network: Network) -> bip157::Builder {
+pub fn through(
+    builder: bip157::Builder,
+    proxy: Option<SocketAddr>,
+    network: Network,
+) -> bip157::Builder {
     let Some(proxy) = proxy else { return builder };
     let mut builder = builder
         .socks5_proxy(bip157::Socks5Proxy::new(proxy))
@@ -301,7 +325,11 @@ pub fn through(builder: bip157::Builder, proxy: Option<SocketAddr>, network: Net
         .response_timeout(RESPONSE_TIMEOUT);
     for (key, port) in pick_onions(network, ONION_PEERS) {
         // Services unknown: Kyoto checks them in the handshake, and most serve no filters.
-        builder = builder.add_peer(bip157::TrustedPeer::new(AddrV2::TorV3(key), Some(port), bip157::ServiceFlags::NONE));
+        builder = builder.add_peer(bip157::TrustedPeer::new(
+            AddrV2::TorV3(key),
+            Some(port),
+            bip157::ServiceFlags::NONE,
+        ));
     }
     builder
 }
@@ -379,7 +407,10 @@ fn decode_onion(line: &str) -> Option<([u8; 32], u16)> {
     Some((bytes[..32].try_into().ok()?, port.parse().ok()?))
 }
 
-async fn watch(client: Arc<arti_client::TorClient<tor_rtcompat::PreferredRuntime>>, status: Arc<Mutex<Status>>) {
+async fn watch(
+    client: Arc<arti_client::TorClient<tor_rtcompat::PreferredRuntime>>,
+    status: Arc<Mutex<Status>>,
+) {
     use futures::StreamExt;
     let mut events = client.bootstrap_events();
     let progress = status.clone();
@@ -427,7 +458,10 @@ mod tests {
     impl Exit for Fake {
         type Stream = TcpStream;
         async fn connect(&self, target: Target) -> io::Result<TcpStream> {
-            self.asked.lock().unwrap().push(format!("connect {target:?}"));
+            self.asked
+                .lock()
+                .unwrap()
+                .push(format!("connect {target:?}"));
             if self.fail {
                 return Err(io::Error::other("no circuit"));
             }
@@ -435,7 +469,10 @@ mod tests {
         }
         async fn resolve(&self, name: &str) -> io::Result<Vec<IpAddr>> {
             self.asked.lock().unwrap().push(format!("resolve {name}"));
-            Ok(vec!["2001:db8::1".parse().unwrap(), "203.0.113.7".parse().unwrap()])
+            Ok(vec![
+                "2001:db8::1".parse().unwrap(),
+                "203.0.113.7".parse().unwrap(),
+            ])
         }
     }
 
@@ -479,7 +516,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_connection_to_an_ip_or_an_onion_goes_through_the_exit() {
-        let (proxy, exit, opened) = proxy(Fake { echo: Some(echo().await), ..Fake::default() }).await;
+        let (proxy, exit, opened) = proxy(Fake {
+            echo: Some(echo().await),
+            ..Fake::default()
+        })
+        .await;
         let (mut s, r) = ask(proxy, &[5, 1, 0, 1, 198, 51, 100, 4, 0x20, 0x8d]).await;
         assert_eq!(r[..2], [5, 0]);
         s.write_all(b"version").await.unwrap();
@@ -493,23 +534,38 @@ mod tests {
         req.extend_from_slice(&8333u16.to_be_bytes());
         let (_s, r) = ask(proxy, &req).await;
         assert_eq!(r[..2], [5, 0]);
-        assert_eq!(*exit.asked.lock().unwrap(), vec![
-            "connect Ip(198.51.100.4:8333)".to_string(),
-            format!("connect Name(\"{onion}\", 8333)"),
-        ]);
+        assert_eq!(
+            *exit.asked.lock().unwrap(),
+            vec![
+                "connect Ip(198.51.100.4:8333)".to_string(),
+                format!("connect Name(\"{onion}\", 8333)"),
+            ]
+        );
         let n = |c: &AtomicU64| c.load(Ordering::Relaxed);
-        assert_eq!((n(&opened.ip), n(&opened.onion), n(&opened.name)), (1, 1, 0), "counted by kind");
+        assert_eq!(
+            (n(&opened.ip), n(&opened.onion), n(&opened.name)),
+            (1, 1, 0),
+            "counted by kind"
+        );
     }
 
     #[tokio::test]
     async fn without_a_circuit_the_peer_gets_no_connection() {
-        let (proxy, _, opened) = proxy(Fake { fail: true, ..Fake::default() }).await;
+        let (proxy, _, opened) = proxy(Fake {
+            fail: true,
+            ..Fake::default()
+        })
+        .await;
         let (mut s, r) = ask(proxy, &[5, 1, 0, 1, 198, 51, 100, 4, 0x20, 0x8d]).await;
         assert_eq!(r[1], REP_HOST_UNREACHABLE);
         let mut rest = Vec::new();
         s.read_to_end(&mut rest).await.unwrap();
         assert!(rest.is_empty(), "closed, nothing else");
-        assert_eq!(opened.ip.load(Ordering::Relaxed), 0, "a failed one is not counted");
+        assert_eq!(
+            opened.ip.load(Ordering::Relaxed),
+            0,
+            "a failed one is not counted"
+        );
     }
 
     #[tokio::test]
@@ -520,8 +576,15 @@ mod tests {
         req.extend_from_slice(name);
         req.extend_from_slice(&[0, 0]);
         let (_s, r) = ask(proxy, &req).await;
-        assert_eq!(r, [5, 0, 0, 1, 203, 0, 113, 7, 0, 0], "the IPv4 answer first");
-        assert_eq!(*exit.asked.lock().unwrap(), vec!["resolve seed.bitcoin.sprovoost.nl".to_string()]);
+        assert_eq!(
+            r,
+            [5, 0, 0, 1, 203, 0, 113, 7, 0, 0],
+            "the IPv4 answer first"
+        );
+        assert_eq!(
+            *exit.asked.lock().unwrap(),
+            vec!["resolve seed.bitcoin.sprovoost.nl".to_string()]
+        );
     }
 
     #[tokio::test]
@@ -543,9 +606,14 @@ mod tests {
 
     #[test]
     fn an_onion_address_turns_into_the_key_kyoto_dials() {
-        let (key, port) = decode_onion("25njqamcweflpvkl73j4szahhihoc4xt3ktcgjnpaingr5yhkenl5sid.onion:38333").unwrap();
+        let (key, port) =
+            decode_onion("25njqamcweflpvkl73j4szahhihoc4xt3ktcgjnpaingr5yhkenl5sid.onion:38333")
+                .unwrap();
         let hex: String = key.iter().map(|b| format!("{b:02x}")).collect();
-        assert_eq!(hex, "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a");
+        assert_eq!(
+            hex,
+            "d75a980182b10ab7d54bfed3c964073a0ee172f3daa62325af021a68f707511a"
+        );
         assert_eq!(port, 38333);
         for wrong in [
             "25njqamcweflpvkl73j4szahhihoc4xt3ktcgjnpaingr5yhkenl5sid.onion",
@@ -560,7 +628,11 @@ mod tests {
     #[test]
     fn every_network_has_cores_onion_peers_to_start_from() {
         use bdk_wallet::bitcoin::Network;
-        for (network, at_least) in [(Network::Bitcoin, 500), (Network::Testnet4, 70), (Network::Signet, 70)] {
+        for (network, at_least) in [
+            (Network::Bitcoin, 500),
+            (Network::Testnet4, 70),
+            (Network::Signet, 70),
+        ] {
             let all = fixed_onions(network);
             assert!(all.len() >= at_least, "{network}: {}", all.len());
             let port = match network {
@@ -573,7 +645,11 @@ mod tests {
         assert!(fixed_onions(Network::Regtest).is_empty());
         let picked = pick_onions(Network::Signet, 4);
         assert_eq!(picked.len(), 4);
-        assert!(picked.iter().all(|o| fixed_onions(Network::Signet).contains(o)));
+        assert!(
+            picked
+                .iter()
+                .all(|o| fixed_onions(Network::Signet).contains(o))
+        );
         let mut unique = picked.clone();
         unique.sort();
         unique.dedup();

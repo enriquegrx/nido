@@ -11,6 +11,8 @@
 
 ---
 
+[Hallazgos y cambios de esta rama](docs/revision-mejoras.md)
+
 Sin un nodo propio, Sparrow consulta servidores públicos y les enseña tus direcciones y tus
 transacciones. Nido lo evita: corre en tu ordenador, Sparrow se conecta a él como si fuera un
 Bitcoin Core, y Nido busca tus transacciones en la red de Bitcoin sin decirle a nadie cuáles
@@ -60,6 +62,16 @@ Descarga la última versión desde la página de
 Los instaladores todavía no están firmados: Windows y macOS te avisarán la primera vez que lo
 abras. En macOS, abre Nido con clic derecho → Abrir.
 
+Los futuros tags de GitHub incluirán inventarios Rust y un manifiesto SHA-256 verificable. [Verificar una distribución](docs/procedencia.md).
+
+### Servicio Debian
+
+Una instalación nueva del paquete de servicio escucha en `127.0.0.1:8335` en mainnet.
+Usa Tor integrado para los bloques de las wallets y las transacciones. Las cabeceras y
+los filtros se descargan directamente. Si actualizas una instalación con ajustes propios,
+revisa `/etc/default/nido`, en particular `NIDO_LISTEN_PORT` y `NIDO_EXTRA_ARGS`.
+Si cambias el puerto, actualiza también la conexión de Sparrow.
+
 ## Conectar Sparrow
 
 1. Abre Nido. La primera vez te pregunta por dónde bajar los bloques y si quieres proteger tus
@@ -77,6 +89,14 @@ abras. En macOS, abre Nido con clic derecho → Abrir.
 
 Los puertos son distintos de los de Bitcoin Core para que los dos puedan convivir.
 
+## Conectar tu nodo Bitcoin
+
+En el escritorio 2 de la app, abre **Peers**, selecciona **Solo mi nodo** e introduce
+el nombre o la IP de tu nodo y su puerto P2P (8333 en mainnet). Pulsa **Probar conexión**
+para comprobar la red y los filtros compactos. Al guardar, Nido se reinicia. Usará ese nodo
+para cabeceras, filtros, bloques y transacciones. Si el nodo se desconecta, Nido esperará y
+volverá a intentarlo. La selección se guarda por red. En **Preferir mi nodo**, Nido probará primero ese destino para cabeceras y filtros y podrá usar peers públicos. En ese panel también puedes añadir, editar y quitar destinos guardados.
+
 ## Compilar
 
 Nido está escrito en Rust (edición 2024). El servidor, con la interfaz web incluida, es el binario
@@ -84,8 +104,10 @@ Nido está escrito en Rust (edición 2024). El servidor, con la interfaz web inc
 
 ```sh
 cargo build --release
-target/release/neutrino --network signet
+target/release/neutrino --app --network signet
 ```
+
+Para arrancar como servicio desde una terminal, define `NIDO_RPC_PASSWORD`. Si lo publicas tras un proxy de confianza, añade `--rpc-host nombre:puerto` con el destino HTTP visible para el cliente.
 
 Abre la interfaz en el navegador. `target/release/neutrino --help` muestra todas las opciones.
 

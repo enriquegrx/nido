@@ -11,12 +11,16 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use bdk_kyoto::HashCheckpoint;
-use bdk_wallet::bitcoin::{consensus, BlockHash, Network, Transaction, Txid};
-use serde_json::{json, Value};
+use bdk_wallet::bitcoin::{
+    BlockHash, Network, Transaction, Txid, block::Header, blockdata::constants::genesis_block,
+    consensus,
+};
+use serde_json::{Value, json};
 
-use crate::engine::{Engine, ScanState, TxInfo};
-use crate::headers::Birthday;
-use crate::state::{canonical_desc, AppState};
+use crate::engine::{Engine, ScanState, SyncProblem, TxInfo};
+use crate::headers::{Birthday, SyncState};
+use crate::state::{AppState, canonical_desc};
+use crate::wallet_scan::DescriptorRange;
 
 #[derive(Debug)]
 pub struct RpcError {
@@ -26,7 +30,10 @@ pub struct RpcError {
 
 impl RpcError {
     fn new(code: i64, message: impl Into<String>) -> Self {
-        Self { code, message: message.into() }
+        Self {
+            code,
+            message: message.into(),
+        }
     }
 
     fn no_wallet() -> Self {
@@ -34,11 +41,7 @@ impl RpcError {
     }
 }
 
-fn param_u64(params: &Value, idx: usize) -> u64 {
-    params.get(idx).and_then(Value::as_u64).unwrap_or(0)
-}
-
-fn param_str<'a>(params: &'a Value, idx: usize) -> &'a str {
+fn param_str(params: &Value, idx: usize) -> &str {
     params.get(idx).and_then(Value::as_str).unwrap_or_default()
 }
 
@@ -83,7 +86,62 @@ async fn reported_tip(state: &AppState, engs: &[Arc<Engine>]) -> (u32, BlockHash
             best = Some(tip);
         }
     }
-    best.expect("reported_tip needs the header chain or a wallet")
+    best.unwrap_or_else(|| (0, genesis_block(state.network_kind).block_hash()))
+}
+
+fn rpc_block_hash(value: &Value) -> Result<BlockHash, RpcError> {
+    let text = value
+        .as_str()
+        .ok_or_else(|| RpcError::new(-3, "Expected a block hash string"))?;
+    BlockHash::from_str(text)
+        .map_err(|_| RpcError::new(-8, "Block hash must be 64 hexadecimal characters"))
+}
+
+async fn hash_at(state: &AppState, value: &Value) -> Result<BlockHash, RpcError> {
+    if !value.is_number() {
+        return Err(RpcError::new(-3, "Expected a numeric block height"));
+    }
+    let missing = || RpcError::new(-8, "Block height out of range");
+    let height = value
+        .as_u64()
+        .and_then(|h| u32::try_from(h).ok())
+        .ok_or_else(missing)?;
+    if height == 0 {
+        return Ok(genesis_block(state.network_kind).block_hash());
+    }
+    if let Some(headers) = &state.headers
+        && let Some(hash) = headers.block_hash(height).await
+    {
+        return Ok(hash);
+    }
+    for wallet in engines(state).await {
+        if let Some(hash) = wallet.block_hash(height).await {
+            return Ok(hash);
+        }
+    }
+    Err(missing())
+}
+
+async fn lookup_header(state: &AppState, hash: BlockHash) -> Result<(u32, Header, u32), RpcError> {
+    if let Some(headers) = &state.headers
+        && let Some(info) = headers.header(hash).await
+    {
+        return Ok(info);
+    }
+    let wallets = engines(state).await;
+    let genesis = genesis_block(state.network_kind).header;
+    if hash == genesis.block_hash() {
+        let tip = reported_tip(state, &wallets).await.0;
+        return Ok((0, genesis, tip));
+    }
+    for wallet in wallets {
+        if let Some((height, h)) = wallet.get_header(hash).await
+            && h.block_hash() == hash
+        {
+            return Ok((height, h, wallet.tip().await.0.max(height)));
+        }
+    }
+    Err(RpcError::new(-5, "Block not found"))
 }
 
 /// One listsinceblock entry. Matches Core: `parent_descs` only on `receive` entries
@@ -129,7 +187,10 @@ fn decoded_tx(hex: &str) -> Option<Value> {
 /// The time of the block at `height` from the header chain; now for an unconfirmed one.
 async fn block_time(state: &AppState, height: Option<u32>) -> u64 {
     match (height, &state.headers) {
-        (Some(h), Some(headers)) => headers.times(h).await.map_or_else(now_secs, |(time, _)| u64::from(time)),
+        (Some(h), Some(headers)) => headers
+            .times(h)
+            .await
+            .map_or_else(now_secs, |(time, _)| u64::from(time)),
         _ => now_secs(),
     }
 }
@@ -158,14 +219,22 @@ fn block_indexes(txs: &[TxInfo]) -> HashMap<Txid, u32> {
             let before = placed.len();
             for (txid, parents) in block {
                 let ready = !placed.contains(txid)
-                    && parents.iter().all(|p| !block.contains_key(p) || placed.contains(p));
+                    && parents
+                        .iter()
+                        .all(|p| !block.contains_key(p) || placed.contains(p));
                 if ready {
                     placed.push(*txid);
                 }
             }
             if placed.len() == before {
                 // A cycle cannot happen in a valid block; keep the rest by txid.
-                placed.extend(block.keys().filter(|t| !placed.contains(t)).copied().collect::<Vec<_>>());
+                placed.extend(
+                    block
+                        .keys()
+                        .filter(|t| !placed.contains(t))
+                        .copied()
+                        .collect::<Vec<_>>(),
+                );
             }
         }
         for (i, txid) in placed.into_iter().enumerate() {
@@ -250,30 +319,53 @@ fn birthday(entries: &[Value]) -> Option<Birthday> {
 fn fingerprint_of(desc: &str) -> Option<String> {
     let origin = desc.split_once('[')?.1.split_once(']')?.0;
     let fingerprint = origin.split('/').next()?;
-    (fingerprint.len() == 8 && fingerprint.chars().all(|c| c.is_ascii_hexdigit())).then(|| fingerprint.to_ascii_lowercase())
+    (fingerprint.len() == 8 && fingerprint.chars().all(|c| c.is_ascii_hexdigit()))
+        .then(|| fingerprint.to_ascii_lowercase())
 }
 
 /// The anonymous log of this Nido's data dir, with the user's folder written `~`.
 fn anonymous_log(state: &AppState) -> String {
-    let homes: Vec<String> = ["HOME", "USERPROFILE"].iter().filter_map(|k| std::env::var(k).ok()).collect();
+    let homes: Vec<String> = ["HOME", "USERPROFILE"]
+        .iter()
+        .filter_map(|k| std::env::var(k).ok())
+        .collect();
     let homes: Vec<&str> = homes.iter().map(String::as_str).collect();
-    state.data_dir.as_deref().map_or_else(String::new, |dir| crate::logs::anonymous(dir, &homes))
+    state
+        .data_dir
+        .as_deref()
+        .map_or_else(String::new, |dir| crate::logs::anonymous(dir, &homes))
 }
 
 /// Save `text` in `dir` as `name`, a plain file name, or as `name` with -2, -3… before its
 /// extension if that file exists: nothing is replaced.
-fn save_log(dir: &std::path::Path, name: &str, text: &str) -> std::io::Result<std::path::PathBuf> {
-    let plain = name.chars().all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
+fn save_download(
+    dir: &std::path::Path,
+    name: &str,
+    text: &str,
+) -> std::io::Result<std::path::PathBuf> {
+    let plain = name
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
     let (stem, ext) = name.rsplit_once('.').unwrap_or((name, ""));
     if !plain || stem.is_empty() || name.contains("..") {
         return Err(std::io::Error::other(format!("not a file name: {name:?}")));
     }
     std::fs::create_dir_all(dir)?;
     for n in 1.. {
-        let file = if n == 1 { name.to_string() } else { format!("{stem}-{n}.{ext}") };
+        let file = if n == 1 {
+            name.to_string()
+        } else {
+            format!("{stem}-{n}.{ext}")
+        };
         let path = dir.join(file);
-        match std::fs::OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(mut out) => return std::io::Write::write_all(&mut out, text.as_bytes()).map(|_| path),
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        match options.open(&path) {
+            Ok(mut out) => {
+                return std::io::Write::write_all(&mut out, text.as_bytes()).map(|_| path);
+            }
             Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
             Err(e) => return Err(e),
         }
@@ -299,7 +391,9 @@ fn account_of(desc: &str) -> Option<(bdk_wallet::bitcoin::bip32::Fingerprint, u3
     let key = key.rsplit(']').next()?;
     let xpub = bdk_wallet::bitcoin::bip32::Xpub::from_str(key).ok()?;
     match xpub.child_number {
-        bdk_wallet::bitcoin::bip32::ChildNumber::Hardened { index } if xpub.depth == 3 => Some((xpub.parent_fingerprint, index)),
+        bdk_wallet::bitcoin::bip32::ChildNumber::Hardened { index } if xpub.depth == 3 => {
+            Some((xpub.parent_fingerprint, index))
+        }
         _ => None,
     }
 }
@@ -312,7 +406,9 @@ fn pair_birthday(state: &AppState, entries: &[Value]) -> Option<Birthday> {
     if own != Some(Birthday::Now) {
         return own;
     }
-    let Some((seed, n)) = extract_desc(entries, false).as_deref().and_then(account_of) else { return own };
+    let Some((seed, n)) = extract_desc(entries, false).as_deref().and_then(account_of) else {
+        return own;
+    };
     if n == 0 {
         return own;
     }
@@ -321,16 +417,20 @@ fn pair_birthday(state: &AppState, entries: &[Value]) -> Option<Birthday> {
         let desc = e.get("desc").and_then(Value::as_str).unwrap_or("");
         account_of(desc).is_some_and(|(s, m)| s == seed && m != n)
     });
-    siblings.filter_map(|e| e.get("timestamp").and_then(Value::as_i64)).min().map(Birthday::At).or(own)
+    siblings
+        .filter_map(|e| e.get("timestamp").and_then(Value::as_i64))
+        .min()
+        .map(Birthday::At)
+        .or(own)
 }
 
 /// Checkpoint to start the recovery scan: CLI override wins (demo/testing), else
 /// derived from the birthday with the header chain, else where its address type begins.
 async fn compute_checkpoint(state: &AppState, entries: &[Value], external: &str) -> HashCheckpoint {
-    if let Some((h, hash)) = &state.birthday {
-        if let Ok(cp) = HashCheckpoint::try_from((*h, hash.as_str())) {
-            return cp;
-        }
+    if let Some((h, hash)) = &state.birthday
+        && let Ok(cp) = HashCheckpoint::try_from((*h, hash.as_str()))
+    {
+        return cp;
     }
     match (pair_birthday(state, entries), &state.headers) {
         (Some(b), Some(headers)) => headers.checkpoint_for(b, external).await,
@@ -344,10 +444,15 @@ async fn compute_checkpoint(state: &AppState, entries: &[Value], external: &str)
 pub async fn restore_wallets(state: &AppState) {
     for (name, entries) in state.restore_wallets() {
         let pairs = descriptor_pairs(&entries);
-        tracing::info!("wallet {name} recuperada del disco con {} wallets", pairs.len());
+        tracing::info!(
+            "wallet {name} recuperada del disco con {} wallets",
+            pairs.len()
+        );
         let wanted = pairs.len();
         for pair in pairs {
-            maybe_start_engine(state, &pair).await;
+            if let Err(e) = maybe_start_engine(state, &pair).await {
+                tracing::warn!(target: crate::logs::SAFE, "una wallet no arrancó: {}", without_keys(&e.message));
+            }
         }
         // Said in the anonymous log too: a wallet that does not come back is otherwise seen
         // nowhere once the wallets are encrypted.
@@ -382,17 +487,99 @@ fn without_keys(text: &str) -> String {
     out
 }
 
+/// Validate every request before any user-supplied descriptor is persisted. Sparrow also
+/// includes an inactive addr() descriptor as metadata alongside the two ranged keychains.
+fn validate_import(entry: &Value, network: Network) -> Result<(), RpcError> {
+    use bdk_wallet::descriptor::{IntoWalletDescriptor, calc_checksum};
+    let desc = entry
+        .get("desc")
+        .and_then(Value::as_str)
+        .ok_or_else(|| RpcError::new(-5, "Missing descriptor"))?;
+    if entry["timestamp"] != "now"
+        && entry["timestamp"]
+            .as_u64()
+            .is_none_or(|t| t > i64::MAX as u64)
+    {
+        return Err(RpcError::new(
+            -8,
+            "timestamp must be a non-negative UNIX time or now",
+        ));
+    }
+    for flag in ["internal", "active"] {
+        if entry.get(flag).is_some_and(|v| !v.is_boolean()) {
+            return Err(RpcError::new(-8, format!("{flag} must be a boolean")));
+        }
+    }
+    if desc.starts_with("addr(") {
+        let (body, checksum) = desc
+            .split_once('#')
+            .map_or((desc, None), |(d, c)| (d, Some(c)));
+        let address = body
+            .strip_prefix("addr(")
+            .and_then(|s| s.strip_suffix(')'))
+            .and_then(|s| s.parse::<bdk_wallet::bitcoin::Address<_>>().ok());
+        if !address.is_some_and(|a| a.is_valid_for_network(network))
+            || checksum.is_some_and(|c| calc_checksum(body).ok().as_deref() != Some(c))
+            || entry.get("range").is_some()
+            || entry["active"] == true
+        {
+            return Err(RpcError::new(
+                -5,
+                "Invalid inactive address descriptor for this network",
+            ));
+        }
+        return Ok(());
+    }
+    DescriptorRange::from_entry(entry).map_err(|e| RpcError::new(-8, e))?;
+    let invalid = || {
+        RpcError::new(
+            -5,
+            "Expected a watch-only receive/change descriptor valid for this network",
+        )
+    };
+    let secp = bdk_wallet::bitcoin::secp256k1::Secp256k1::new();
+    let (parsed, keys) = desc
+        .into_wallet_descriptor(&secp, network.into())
+        .map_err(|_| invalid())?;
+    let suffix = if entry["internal"] == true {
+        "/1/*"
+    } else {
+        "/0/*"
+    };
+    if !keys.is_empty() || !parsed.has_wildcard() || !desc.contains(suffix) {
+        return Err(invalid());
+    }
+    // Use the same descriptor checks as the actual wallet, including the miniscript
+    // sanity checks and restrictions on hardened children and multipath descriptors.
+    bdk_wallet::Wallet::create_single(parsed)
+        .network(network)
+        .lookahead(1)
+        .create_wallet_no_persist()
+        .map_err(|_| invalid())?;
+    Ok(())
+}
+
 /// The imported entries as external and change pairs, one per Sparrow wallet: the change
 /// descriptor is the external one with `/1/*` for `/0/*`, keys of a `sortedmulti` in any order.
 fn descriptor_pairs(entries: &[Value]) -> Vec<Vec<Value>> {
-    let desc = |e: &Value| e.get("desc").and_then(Value::as_str).unwrap_or("").split('#').next().unwrap_or("").to_string();
+    let desc = |e: &Value| {
+        e.get("desc")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .split('#')
+            .next()
+            .unwrap_or("")
+            .to_string()
+    };
     let internal = |e: &Value| e.get("internal").and_then(Value::as_bool).unwrap_or(false);
     entries
         .iter()
         .filter(|e| !internal(e) && desc(e).contains("/0/*"))
         .filter_map(|ext| {
             let wanted = canonical_desc(&desc(ext).replace("/0/*", "/1/*"));
-            let change = entries.iter().find(|e| internal(e) && canonical_desc(&desc(e)) == wanted)?;
+            let change = entries
+                .iter()
+                .find(|e| internal(e) && canonical_desc(&desc(e)) == wanted)?;
             Some(vec![ext.clone(), change.clone()])
         })
         .collect()
@@ -402,31 +589,59 @@ fn descriptor_pairs(entries: &[Value]) -> Vec<Vec<Value>> {
 /// exists for this external descriptor (dedup across repeated imports / multiple wallets).
 /// A re-import with an earlier birthday (Sparrow's "Scan for previous transactions?")
 /// replaces the wallet with one that recovers from the earlier checkpoint.
-async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
-    let (Some(external), Some(change)) = (extract_desc(entries, false), extract_desc(entries, true))
+async fn maybe_start_engine(state: &AppState, entries: &[Value]) -> Result<(), RpcError> {
+    let (Some(external), Some(change)) =
+        (extract_desc(entries, false), extract_desc(entries, true))
     else {
-        tracing::warn!(target: crate::logs::SAFE, "importdescriptors sin par externo+cambio rangeado; motor no arrancado");
-        return;
+        return Err(RpcError::new(-4, "Missing external/change descriptor pair"));
     };
+    let interval = |desc: &str| {
+        entries
+            .iter()
+            .find(|e| e["desc"] == desc)
+            .and_then(|e| DescriptorRange::from_entry(e).ok())
+            .ok_or_else(|| RpcError::new(-8, "Invalid saved descriptor range"))
+    };
+    let mut ranges = [interval(&external)?, interval(&change)?];
 
     // Waits for the header chain to reach the tip; Cormorant sets no read timeout
     // on importdescriptors, as Core's import also blocks while it rescans.
-    let cp = compute_checkpoint(state, entries, &external).await;
+    let mut cp = compute_checkpoint(state, entries, &external).await;
 
     // One write lock for check + replace + add, so concurrent imports of the same
     // descriptor cannot add two wallets.
     let mut guard = state.engines.write().await;
     // Removed (removewallet) while this import waited for the lock: it stays removed.
-    let kept = state.all_descriptors().iter().any(|e| e.get("desc").and_then(Value::as_str) == Some(external.as_str()));
+    let kept = state
+        .all_descriptors()
+        .iter()
+        .any(|e| e.get("desc").and_then(Value::as_str) == Some(external.as_str()));
     if !kept {
-        return;
+        return Err(RpcError::no_wallet());
     }
     if let Some(pos) = guard.iter().position(|e| e.external() == external) {
         let current = guard[pos].start_height();
-        if !crate::engine::needs_rescan(current, cp.height) {
-            return;
+        let old_ranges = guard[pos].ranges();
+        for (range, old) in ranges.iter_mut().zip(old_ranges) {
+            *range = range.union(old);
         }
-        tracing::info!("re-escaneo pedido: altura de inicio {current} -> {}", cp.height);
+        if !crate::engine::needs_rescan(current, cp.height) && ranges == old_ranges {
+            return Ok(());
+        }
+        if cp.height > current {
+            cp = match &state.headers {
+                Some(headers) => headers
+                    .block_hash(current)
+                    .await
+                    .map(|hash| HashCheckpoint::new(current, hash)),
+                None => None,
+            }
+            .unwrap_or_else(|| crate::headers::floor_checkpoint(&external, state.network_kind));
+        }
+        tracing::info!(
+            "re-escaneo pedido: altura de inicio {current} -> {}",
+            cp.height
+        );
         let old = guard.remove(pos);
         old.shutdown().await;
         state.scanner.leave(old);
@@ -437,7 +652,7 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
         &change,
         state.network_kind,
         cp,
-        SCAN_RANGE,
+        ranges,
         state.data_dir.as_deref(),
         state.scanner.link(),
     ) {
@@ -445,12 +660,13 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
             let eng = Arc::new(eng);
             guard.push(eng.clone());
             state.scanner.join(eng, state.headers.clone());
-            tracing::info!("motor Kyoto arrancado ({} en total) external={external}", guard.len());
+            tracing::info!("motor Kyoto arrancado ({} en total)", guard.len());
+            Ok(())
         }
-        Err(e) => {
-            tracing::error!("no se pudo arrancar el motor: {e}");
-            tracing::warn!(target: crate::logs::SAFE, "una wallet no arrancó: {}", without_keys(&e.to_string()));
-        }
+        Err(e) => Err(RpcError::new(
+            -4,
+            format!("Wallet could not start: {}", without_keys(&e.to_string())),
+        )),
     }
 }
 
@@ -468,8 +684,60 @@ fn filter_store_info(state: &AppState) -> Value {
             "enabled": true, "available": true, "from": from,
             "start": s.start(), "tip": s.tip(), "filter_bytes": s.filter_bytes(),
         }),
-        None => json!({ "enabled": true, "available": true, "from": from, "start": null, "tip": null, "filter_bytes": 0 }),
+        None => {
+            json!({ "enabled": true, "available": true, "from": from, "start": null, "tip": null, "filter_bytes": 0 })
+        }
     }
+}
+
+/// A public support snapshot. Build it from typed status and explicit counters;
+/// the node, wallet and log RPCs also carry identifying data and are never serialized here.
+async fn integrity_diagnostic(state: &AppState) -> Value {
+    let (height, status, writes_pending) = match &state.headers {
+        Some(chain) => {
+            let (height, _, status) = chain.tip().await;
+            (Some(height), status, Some(chain.pending_writes()))
+        }
+        None => (None, SyncState::Offline, None),
+    };
+    #[derive(Default, serde::Serialize)]
+    struct ScanCounts {
+        synced: usize,
+        scanning: usize,
+        queued: usize,
+        filling: usize,
+        invalid_chain: usize,
+        persistence_error: usize,
+    }
+    let mut scans = ScanCounts::default();
+    for engine in engines(state).await {
+        let count = match engine.scan_state().await {
+            ScanState::Synced { .. } => &mut scans.synced,
+            ScanState::Scanning { .. } => &mut scans.scanning,
+            ScanState::Queued(_) => &mut scans.queued,
+            ScanState::Filling(_) => &mut scans.filling,
+            ScanState::Failed(SyncProblem::InvalidChain) => &mut scans.invalid_chain,
+            ScanState::Failed(SyncProblem::Persistence) => &mut scans.persistence_error,
+        };
+        *count += 1;
+    }
+    let node_mode = if state.peer_book.own_node.is_some() {
+        "exclusive"
+    } else if state.peer_book.preferred.is_some() {
+        "preferred"
+    } else {
+        "automatic"
+    };
+    let filters = filter_store_info(state);
+    json!({
+        "schema_version": 1,
+        "nido_version": env!("CARGO_PKG_VERSION"),
+        "network": state.network_kind,
+        "headers": { "height": height, "state": status, "writes_pending": writes_pending },
+        "filter_store": { "enabled": filters["enabled"], "tip_height": filters["tip"] },
+        "connection": { "node_mode": node_mode, "tor_mode": tor_level(state) },
+        "wallet_scan_counts": scans,
+    })
 }
 
 /// File in the data dir with the most it ever took: bytes and UNIX seconds, one line.
@@ -502,7 +770,9 @@ fn disk_usage(dir: &std::path::Path) -> Value {
     let peak = match saved {
         Some((peak, at)) if peak >= bytes => (peak, at),
         _ => {
-            let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+            let now = std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map_or(0, |d| d.as_secs());
             let _ = std::fs::write(&path, format!("{bytes} {now}\n"));
             (bytes, now)
         }
@@ -516,7 +786,9 @@ fn disk_usage(dir: &std::path::Path) -> Value {
 
 /// Bytes of every file under `dir`; what cannot be read counts as nothing.
 fn dir_size(dir: &std::path::Path) -> u64 {
-    let Ok(entries) = std::fs::read_dir(dir) else { return 0 };
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return 0;
+    };
     entries
         .flatten()
         .map(|entry| match entry.file_type() {
@@ -527,18 +799,30 @@ fn dir_size(dir: &std::path::Path) -> u64 {
         .sum()
 }
 
-/// Address lookahead of each keychain while scanning.
-const SCAN_RANGE: u32 = 1000;
-
 /// What the interface's lock screen asks a locked Nido: everything else waits for the password.
-const ALLOWED_WHILE_LOCKED: [&str; 5] = ["getappinfo", "unlockwallets", "forgetwallets", "setzoom", "stop"];
+const ALLOWED_WHILE_LOCKED: [&str; 5] = [
+    "getappinfo",
+    "unlockwallets",
+    "forgetwallets",
+    "setzoom",
+    "stop",
+];
 
 /// Tor as the interface shows it: whether this run uses it, whether the app starts with it,
 /// and how far it is.
 fn tor_info(state: &AppState) -> Value {
-    let saved = state.desktop.as_ref().is_some_and(|d| crate::desktop::saved_tor(&d.base));
+    if state.peer_book.own_node.is_some() {
+        return json!({"enabled": false, "chosen": true, "level": "own_node", "proxy": state.socks5.is_some()});
+    }
+    let saved = state
+        .desktop
+        .as_ref()
+        .is_some_and(|d| crate::desktop::saved_tor(&d.base));
     // Outside the app, the command line chose: there is nothing to offer.
-    let chosen = state.desktop.as_ref().is_none_or(|d| crate::desktop::tor_level_chosen(&d.base));
+    let chosen = state
+        .desktop
+        .as_ref()
+        .is_none_or(|d| crate::desktop::tor_level_chosen(&d.base));
     let level = tor_level(state);
     let saved_level = match &state.desktop {
         Some(d) if crate::desktop::saved_system_proxy(&d.base).is_some() => "system",
@@ -555,7 +839,9 @@ fn tor_info(state: &AppState) -> Value {
         }
         // Outside Tor mode: whether the transactions sent go through Tor, and how far it is.
         // With the user's own proxy, it carries them: there is nothing to choose.
-        if state.tx_tor.is_some() || (state.socks5.is_none() && state.network_kind != Network::Regtest) {
+        if state.tx_tor.is_some()
+            || (state.socks5.is_none() && state.network_kind != Network::Regtest)
+        {
             let tx_saved = match &state.desktop {
                 Some(d) => crate::desktop::saved_tx_tor(&d.base),
                 None => state.tx_tor.is_some(),
@@ -586,7 +872,10 @@ fn tor_info(state: &AppState) -> Value {
 /// only), "clearnet" (nothing), "system" (everything through the Tor of Tails or Whonix,
 /// chosen in the app) or "proxy" (everything through the user's --socks5).
 fn tor_level(state: &AppState) -> &'static str {
-    let system = state.desktop.as_ref().and_then(|d| crate::desktop::saved_system_proxy(&d.base));
+    let system = state
+        .desktop
+        .as_ref()
+        .and_then(|d| crate::desktop::saved_system_proxy(&d.base));
     if state.socks5.is_some() && state.socks5 == system {
         "system"
     } else if state.tor.is_some() {
@@ -624,90 +913,109 @@ pub async fn dispatch(
     // Encrypted wallets wait for their password: until then only the interface's lock screen
     // is served. Sparrow shows the message when it cannot connect.
     if state.locked() && !ALLOWED_WHILE_LOCKED.contains(&method) {
-        return Err(RpcError::new(-28, "Nido is locked: open it and enter the password of its wallets"));
+        return Err(RpcError::new(
+            -28,
+            "Nido is locked: open it and enter the password of its wallets",
+        ));
     }
     match method {
         // --- node / handshake ---
-        "getnetworkinfo" => Ok(json!({
-            "version": 310100,
-            // Sparrow prints it under "Server Banner" when testing the connection, wrapped to
-            // its box: one paragraph, with no line breaks of ours.
-            "subversion": concat!(
-                "/Nido:", env!("CARGO_PKG_VERSION"), "/\n",
-                "Consulta tu saldo y tus transacciones sin dar tus direcciones a ningún servidor: ",
-                "Nido baja de la red de Bitcoin los filtros compactos de bloques (BIP 157/158) y ",
-                "solo los bloques que pueden ser tuyos. Tus claves nunca salen de Sparrow. ",
-                "Nido es un proyecto de Semilla Bitcoin: semillabitcoin.com"
-            ),
-            "protocolversion": 70016,
-            "localrelay": true,
-            "networkactive": true,
-            "connections": 1,
-            "connections_in": 0,
-            "connections_out": 1,
-            "networks": [],
-            "relayfee": 0.00001000,
-            "incrementalfee": 0.00001000,
-            "warnings": [],
-        })),
-        "getblockchaininfo" => {
-            let engs = engines(state).await;
-            if let (true, Some(headers)) = (engs.is_empty(), &state.headers) {
-                // No wallet engine yet: report the header chain, like a node whose
-                // blocks are its headers, still in initial download while they arrive.
-                let (h, hash, downloading) = headers.tip().await;
-                let (time, mediantime) = headers.times(h).await.unwrap_or((0, 0));
-                let genesis_time = headers.times(0).await.map_or(0, |(t, _)| t);
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs());
-                return Ok(json!({
-                    "chain": state.network, "blocks": h, "headers": h,
-                    "bestblockhash": hash.to_string(), "difficulty": 1,
-                    "time": time, "mediantime": mediantime,
-                    "verificationprogress": if downloading { chain_progress(time, genesis_time, now) } else { 1.0 },
-                    "initialblockdownload": downloading, "pruned": false,
-                    "size_on_disk": 0, "warnings": [],
-                }));
-            }
-            if engs.is_empty() {
-                let (h, hash) = state.stub_tip();
-                return Ok(json!({
-                    "chain": state.network, "blocks": h, "headers": h, "bestblockhash": hash,
-                    "difficulty": 4.656542373906925e-10, "time": 1296688602, "mediantime": 1296688602,
-                    "verificationprogress": 1.0, "initialblockdownload": false, "pruned": false,
-                    "size_on_disk": 0, "warnings": [],
-                }));
-            }
-            let (best_h, best_hash) = reported_tip(state, &engs).await;
-            let mut all_synced = true;
-            let mut min_prog = 100.0_f64;
-            for e in &engs {
-                if !e.is_synced() {
-                    all_synced = false;
-                    min_prog = min_prog.min(e.progress());
-                }
-            }
-            // Real block times from the header chain; the stub value only without it.
-            let (time, mediantime) = match &state.headers {
-                Some(headers) => headers.times(best_h).await,
-                None => None,
-            }
-            .unwrap_or((1296688602, 1296688602));
+        "getnetworkinfo" => {
+            let connected = if state.peer_book.own_node.is_some() {
+                state.peer_book.connected()
+            } else {
+                1
+            };
             Ok(json!({
-                "chain": state.network,
-                "blocks": best_h,
-                "headers": best_h,
-                "bestblockhash": best_hash.to_string(),
-                "difficulty": 1,
-                "time": time,
-                "mediantime": mediantime,
-                "verificationprogress": if all_synced { 1.0 } else { min_prog / 100.0 },
-                "initialblockdownload": !all_synced,
-                "pruned": false,
-                "size_on_disk": 0,
+                "version": 310100,
+                // Sparrow prints it under "Server Banner" when testing the connection, wrapped to
+                // its box: one paragraph, with no line breaks of ours.
+                "subversion": concat!(
+                    "/Nido:", env!("CARGO_PKG_VERSION"), "/\n",
+                    "Consulta tu saldo y tus transacciones sin dar tus direcciones a ningún servidor: ",
+                    "Nido baja de la red de Bitcoin los filtros compactos de bloques (BIP 157/158) y ",
+                    "solo los bloques que pueden ser tuyos. Tus claves nunca salen de Sparrow. ",
+                    "Nido es un proyecto de Semilla Bitcoin: semillabitcoin.com"
+                ),
+                "protocolversion": 70016,
+                "localrelay": true,
+                "networkactive": true,
+                "connections": connected,
+                "connections_in": 0,
+                "connections_out": connected,
+                "networks": [],
+                "relayfee": 0.00001000,
+                "incrementalfee": 0.00001000,
                 "warnings": [],
             }))
+        }
+        "getblockchaininfo" => {
+            let engs = engines(state).await;
+            let (best_h, best_hash) = reported_tip(state, &engs).await;
+            let genesis = genesis_block(state.network_kind).header;
+            let (header_height, status, pending) = match &state.headers {
+                Some(headers) => {
+                    let (height, _, status) = headers.tip().await;
+                    (height, status, headers.pending_writes())
+                }
+                None => (0, SyncState::Offline, false),
+            };
+            let times = match &state.headers {
+                Some(headers) => headers.times(best_h).await,
+                None if best_h == 0 => Some((genesis.time, genesis.time)),
+                None => None,
+            };
+            let mut ready = status == SyncState::Synced && header_height >= best_h;
+            let mut progress = if ready {
+                1.0
+            } else {
+                chain_progress(
+                    times.map_or(genesis.time, |t| t.0),
+                    genesis.time,
+                    now_secs(),
+                )
+            };
+            for wallet in &engs {
+                if !wallet.is_synced() {
+                    ready = false;
+                    progress = progress.min(wallet.progress() / 100.0);
+                }
+            }
+            let mut warnings = Vec::new();
+            match status {
+                SyncState::Stale => warnings.push("Last verified header is stale"),
+                SyncState::Offline => warnings.push("Header peers disconnected"),
+                SyncState::Failed => warnings.push("Header synchronization failed"),
+                _ => {}
+            }
+            if pending {
+                warnings.push("Header changes are in memory pending a disk write");
+            }
+            for reason in [SyncProblem::InvalidChain, SyncProblem::Persistence] {
+                if engs
+                    .iter()
+                    .any(|wallet| wallet.sync_problem() == Some(reason))
+                {
+                    warnings.push(match reason {
+                        SyncProblem::InvalidChain => "Wallet chain update rejected",
+                        SyncProblem::Persistence => "Wallet update pending a disk write",
+                    });
+                }
+            }
+            let mut info = json!({
+                "chain": state.network, "blocks": best_h, "headers": header_height.max(best_h),
+                "bestblockhash": best_hash, "header_status": status, "header_writes_pending": pending,
+                "verificationprogress": if ready { 1.0 } else { progress.min(0.999) },
+                "initialblockdownload": !ready, "pruned": false, "warnings": warnings,
+            });
+            if let Some((time, median)) = times {
+                info["time"] = json!(time);
+                info["mediantime"] = json!(median);
+            }
+            if let Ok((_, header, _)) = lookup_header(state, best_hash).await {
+                info["difficulty"] = json!(header.target().difficulty_float());
+            }
+            Ok(info)
         }
         // Nido's own: where the scan of each wallet stands, for a graphical client.
         "getscanstatus" => {
@@ -715,6 +1023,7 @@ pub async fn dispatch(
             let stored = state.all_descriptors();
             for e in engines(state).await {
                 let mut v = match e.scan_state().await {
+                    ScanState::Failed(reason) => json!({"state":"error", "reason": reason}),
                     ScanState::Scanning { from, height, tip } => {
                         json!({ "state": "scanning", "from": from, "height": height, "tip": tip })
                     }
@@ -732,8 +1041,13 @@ pub async fn dispatch(
                 v["first_address"] = json!(e.first_address().await);
                 v["balance_sat"] = json!(e.balance_sat().await);
                 // Replaced txs are listed to Sparrow, as Core lists them, but not counted here.
-                let txids: std::collections::HashSet<_> =
-                    e.transactions().await.into_iter().filter(|t| !t.replaced).map(|t| t.txid).collect();
+                let txids: std::collections::HashSet<_> = e
+                    .transactions()
+                    .await
+                    .into_iter()
+                    .filter(|t| !t.replaced)
+                    .map(|t| t.txid)
+                    .collect();
                 v["txs"] = json!(txids.len());
                 let (fetched, with_txs) = e.block_counts();
                 v["blocks_fetched"] = json!(fetched);
@@ -743,16 +1057,26 @@ pub async fn dispatch(
                 v["wallet"] = json!(id);
                 v["fingerprint"] = json!(fingerprint_of(e.external()));
                 v["start"] = json!(e.start_height());
+                let [receive, change] = e.ranges();
+                v["ranges"] = json!({ "receive": receive, "change": change });
+                let [receive, change] = e.watched_ranges().await;
+                v["watched_ranges"] = json!({ "receive": receive, "change": change });
+                v["range_max"] = json!(DescriptorRange::MAX_INDEX);
                 v["full_from"] = json!(full_scan_from(e.external(), state.network_kind).0);
                 // Imported with "now" (Sparrow had no birth date for it): Nido looks only for
                 // new payments, and the page says so in case the wallet already had funds.
                 let plain = |d: &str| d.split('#').next().unwrap_or("").to_string();
                 let own: Vec<Value> = stored
                     .iter()
-                    .filter(|d| d.get("desc").and_then(Value::as_str).map(plain) == Some(plain(e.external())))
+                    .filter(|d| {
+                        d.get("desc").and_then(Value::as_str).map(plain)
+                            == Some(plain(e.external()))
+                    })
                     .cloned()
                     .collect();
-                v["since_now"] = json!(state.birthday.is_none() && pair_birthday(state, &own) == Some(Birthday::Now));
+                v["since_now"] = json!(
+                    state.birthday.is_none() && pair_birthday(state, &own) == Some(Birthday::Now)
+                );
                 // The accounts of one seed share `seed`, so the page shows them as one wallet.
                 if let Some((seed, n)) = account_of(e.external()) {
                     v["seed"] = json!(seed.to_string());
@@ -777,11 +1101,51 @@ pub async fn dispatch(
         "setwalletname" => {
             let id = param_str(params, 0);
             if !engines(state).await.iter().any(|e| e.id() == id) {
-                return Err(RpcError::new(-18, "Unknown wallet: use an id from getscanstatus"));
+                return Err(RpcError::new(
+                    -18,
+                    "Unknown wallet: use an id from getscanstatus",
+                ));
             }
             let name = params.get(1).and_then(Value::as_str).unwrap_or("");
-            let kept = state.names.set(id, name).map_err(|e| RpcError::new(-8, &e.to_string()))?;
+            let kept = state
+                .names
+                .set(id, name)
+                .map_err(|e| RpcError::new(-8, e.to_string()))?;
             Ok(json!({ "wallet": id, "name": kept }))
+        }
+        // Widen the existing watch-only pair and replay its history through the same
+        // path as a Sparrow re-import. Keep the birthday, previous transactions and id.
+        "expandwalletranges" => {
+            let id = param_str(params, 0);
+            let engine = engines(state)
+                .await
+                .into_iter()
+                .find(|e| e.id() == id)
+                .ok_or_else(|| {
+                    RpcError::new(-18, "Unknown wallet: use an id from getscanstatus")
+                })?;
+            let range =
+                |i: usize| DescriptorRange::parse(&params[i]).map_err(|e| RpcError::new(-8, e));
+            let requested = [range(1)?, range(2)?];
+            let old = engine.ranges();
+            if requested == old || !requested.iter().zip(old).all(|(new, old)| new.covers(old)) {
+                return Err(RpcError::new(
+                    -8,
+                    "Expand at least one range and keep both existing intervals",
+                ));
+            }
+            let entries = state
+                .expand_ranges(engine.external(), requested)
+                .map_err(|e| {
+                    let code = match e.kind() {
+                        std::io::ErrorKind::InvalidInput => -8,
+                        std::io::ErrorKind::NotFound => -18,
+                        _ => -4,
+                    };
+                    RpcError::new(code, e.to_string())
+                })?;
+            maybe_start_engine(state, &entries).await?;
+            Ok(json!({ "wallet": id }))
         }
         // Nido's own: scan a wallet (by its id in getscanstatus) again from where its address
         // type starts, as Sparrow's re-import with an earlier birthday does. Its descriptors
@@ -789,7 +1153,10 @@ pub async fn dispatch(
         "rescanwallet" => {
             let id = param_str(params, 0);
             let Some(engine) = engines(state).await.into_iter().find(|e| e.id() == id) else {
-                return Err(RpcError::new(-18, "Unknown wallet: use an id from getscanstatus"));
+                return Err(RpcError::new(
+                    -18,
+                    "Unknown wallet: use an id from getscanstatus",
+                ));
             };
             let external = engine.external().to_string();
             // Forced: what Nido saved of the wallet goes, so it is scanned again even from
@@ -805,7 +1172,10 @@ pub async fn dispatch(
                         for file in old.files(dir) {
                             match std::fs::remove_file(&file) {
                                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                                    return Err(RpcError::new(-1, &format!("{}: {e}", file.display())));
+                                    return Err(RpcError::new(
+                                        -1,
+                                        format!("{}: {e}", file.display()),
+                                    ));
                                 }
                                 _ => {}
                             }
@@ -815,13 +1185,52 @@ pub async fn dispatch(
                 }
             }
             let (_, birthday) = full_scan_from(&external, state.network_kind);
-            let entries = state.set_birthday(&[&external, &external.replace("/0/*", "/1/*")], birthday);
+            let entries =
+                state.set_birthday(&[&external, &external.replace("/0/*", "/1/*")], birthday);
             let Some(pair) = descriptor_pairs(&entries).into_iter().next() else {
-                return Err(RpcError::new(-4, "This wallet cannot be scanned again: import it again from Sparrow"));
+                return Err(RpcError::new(
+                    -4,
+                    "This wallet cannot be scanned again: import it again from Sparrow",
+                ));
             };
-            maybe_start_engine(state, &pair).await;
-            let from = engines(state).await.iter().find(|e| e.id() == id).map(|e| e.start_height());
+            maybe_start_engine(state, &pair).await?;
+            let from = engines(state)
+                .await
+                .iter()
+                .find(|e| e.id() == id)
+                .map(|e| e.start_height());
             Ok(json!({ "wallet": id, "from": from }))
+        }
+        // A web page downloads the JSON or copies it. The desktop WebView asks the
+        // service to write the same JSON in Downloads, under a fixed file name.
+        "exportjson" => {
+            let (filename, data) = match param_str(params, 0) {
+                "integrity" => ("nido-integridad.json", integrity_diagnostic(state).await),
+                "node-settings" if state.node_settings_dir.is_some() => {
+                    let settings = state.node_settings.lock().unwrap();
+                    (
+                        "nido-nodos-personal.json",
+                        json!({
+                            "schema_version": 1, "network": state.network_kind,
+                            "exclusive": settings.exclusive, "preferred": settings.preferred, "saved": settings.saved
+                        }),
+                    )
+                }
+                _ => return Err(RpcError::new(-8, "Unknown or unavailable export")),
+            };
+            if params.get(1).and_then(Value::as_bool) != Some(true) {
+                return Ok(data);
+            }
+            if !state.desktop.as_ref().is_some_and(|d| d.supervised) {
+                return Err(RpcError::new(-8, "Download the JSON from the page"));
+            }
+            let dir = crate::desktop::downloads_dir(|k| std::env::var(k).ok())
+                .ok_or_else(|| RpcError::new(-1, "No Downloads folder"))?;
+            let text = serde_json::to_string_pretty(&data)
+                .map_err(|e| RpcError::new(-1, e.to_string()))?;
+            let path = save_download(&dir, filename, &text)
+                .map_err(|e| RpcError::new(-1, e.to_string()))?;
+            Ok(json!({ "path": path }))
         }
         // Nido's own: the anonymous log, for the page to download.
         "getlogs" => Ok(json!({ "text": anonymous_log(state) })),
@@ -829,11 +1238,15 @@ pub async fn dispatch(
         // app's window, which downloads nothing by itself.
         "savelogs" => {
             if !state.desktop.as_ref().is_some_and(|d| d.supervised) {
-                return Err(RpcError::new(-8, "Only Nido's app saves the log: download it from the page"));
+                return Err(RpcError::new(
+                    -8,
+                    "Only Nido's app saves the log: download it from the page",
+                ));
             }
             let dir = crate::desktop::downloads_dir(|k| std::env::var(k).ok())
                 .ok_or_else(|| RpcError::new(-1, "No Downloads folder"))?;
-            let path = save_log(&dir, param_str(params, 0), &anonymous_log(state)).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            let path = save_download(&dir, param_str(params, 0), &anonymous_log(state))
+                .map_err(|e| RpcError::new(-1, e.to_string()))?;
             Ok(json!({ "path": path }))
         }
         // Nido's own: forget a wallet (by its id in getscanstatus), its scan, saved state, name
@@ -843,7 +1256,10 @@ pub async fn dispatch(
             // Held to the end: an import of the same wallet meanwhile cannot lose its files.
             let mut guard = state.engines.write().await;
             let Some(pos) = guard.iter().position(|e| e.id() == id) else {
-                return Err(RpcError::new(-18, "Unknown wallet: use an id from getscanstatus"));
+                return Err(RpcError::new(
+                    -18,
+                    "Unknown wallet: use an id from getscanstatus",
+                ));
             };
             let old = guard.remove(pos);
             old.shutdown().await;
@@ -851,12 +1267,15 @@ pub async fn dispatch(
             // Its descriptors first: if a file cannot be deleted, it still does not come back.
             let external = old.external().split('#').next().unwrap_or("");
             state.forget_descriptors(&[external, &external.replace("/0/*", "/1/*")]);
-            state.names.set(id, "").map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            state
+                .names
+                .set(id, "")
+                .map_err(|e| RpcError::new(-1, e.to_string()))?;
             if let Some(dir) = &state.data_dir {
                 for file in old.files(dir) {
                     match std::fs::remove_file(&file) {
                         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                            return Err(RpcError::new(-1, &format!("{}: {e}", file.display())));
+                            return Err(RpcError::new(-1, format!("{}: {e}", file.display())));
                         }
                         _ => {}
                     }
@@ -870,6 +1289,7 @@ pub async fn dispatch(
         "getpeerstatus" => Ok(json!({
             "connected": state.peer_book.connected(),
             "known": state.peer_book.known(),
+            "connections": state.peer_book.connections(),
             "filter_peers": state.peer_book.filter_peers(),
             "onion_filter_peers": state.peer_book.onions(),
             "searching": state.peer_book.searching(),
@@ -888,8 +1308,14 @@ pub async fn dispatch(
                 return Ok(json!({ "data_dir": null, "bytes": 0 }));
             };
             let shown = dir.display().to_string();
-            let usage = tokio::task::spawn_blocking(move || disk_usage(&dir)).await.unwrap_or(Value::Null);
-            let mut usage = if usage.is_null() { json!({ "bytes": 0 }) } else { usage };
+            let usage = tokio::task::spawn_blocking(move || disk_usage(&dir))
+                .await
+                .unwrap_or(Value::Null);
+            let mut usage = if usage.is_null() {
+                json!({ "bytes": 0 })
+            } else {
+                usage
+            };
             usage["data_dir"] = json!(shown);
             Ok(usage)
         }
@@ -898,11 +1324,27 @@ pub async fn dispatch(
         // delete them (`false`).
         "setfilterstore" => {
             let Some(control) = &state.filter_store else {
-                return Err(RpcError::new(-8, "Nido runs without --data-dir: there is nowhere to keep the filters"));
+                return Err(RpcError::new(
+                    -8,
+                    "Nido runs without --data-dir: there is nowhere to keep the filters",
+                ));
             };
-            if params.get(0).and_then(Value::as_bool).unwrap_or(false) {
-                let from = params.get(1).and_then(Value::as_u64).unwrap_or(0) as u32;
-                control.enable(from).await.map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            let enabled = params
+                .get(0)
+                .and_then(Value::as_bool)
+                .ok_or_else(|| RpcError::new(-8, "Expected true or false"))?;
+            if enabled {
+                let from = match params.get(1) {
+                    None => 0,
+                    Some(height) => height
+                        .as_u64()
+                        .and_then(|n| u32::try_from(n).ok())
+                        .ok_or_else(|| RpcError::new(-8, "Invalid filter start height"))?,
+                };
+                control
+                    .enable(from)
+                    .await
+                    .map_err(|e| RpcError::new(-1, e.to_string()))?;
             } else {
                 control.disable().await;
             }
@@ -926,7 +1368,9 @@ pub async fn dispatch(
         }
         "uptime" => Ok(json!(state.uptime_secs())),
         // For the connect tab: only an authenticated caller gets here, so it already knows them.
-        "getrpcauth" => Ok(json!({"user": state.rpc_user, "password": *state.rpc_password.read().unwrap()})),
+        "getrpcauth" => {
+            Ok(json!({"user": state.rpc_user, "password": *state.rpc_password.read().unwrap()}))
+        }
         // The app's interface sets a new password; it holds from the next request on.
         "setrpcpassword" => {
             let Some(dir) = &state.password_dir else {
@@ -937,34 +1381,160 @@ pub async fn dispatch(
             };
             let password = params.get(0).and_then(Value::as_str).unwrap_or_default();
             if password.is_empty() || password.trim() != password {
-                return Err(RpcError::new(-8, "The password cannot be empty or start or end with spaces"));
+                return Err(RpcError::new(
+                    -8,
+                    "The password cannot be empty or start or end with spaces",
+                ));
             }
             // Held across the save: two changes at once cannot leave file and memory apart.
             let mut live = state.rpc_password.write().unwrap();
-            crate::desktop::save_password(dir, password).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            crate::desktop::save_password(dir, password)
+                .map_err(|e| RpcError::new(-1, e.to_string()))?;
             *live = password.to_string();
             Ok(json!(true))
+        }
+        "setownnode" | "testownnode" | "editnodebook" => {
+            let dir = state.node_settings_dir.as_deref().ok_or_else(|| {
+                RpcError::new(
+                    -8,
+                    "La selección del nodo requiere la aplicación de escritorio",
+                )
+            })?;
+            let value = params
+                .get(0)
+                .ok_or_else(|| RpcError::new(-8, "Falta el nodo o null para el modo automático"))?;
+            let node: Option<crate::own_node::OwnNode> = serde_json::from_value(value.clone())
+                .map_err(|e| RpcError::new(-8, e.to_string()))?;
+            if let Some(node) = &node {
+                node.validate()
+                    .map_err(|e| RpcError::new(-8, e.to_string()))?;
+            }
+            if method == "testownnode" {
+                let node =
+                    node.ok_or_else(|| RpcError::new(-8, "Introduce el nodo que quieres probar"))?;
+                let started = std::time::Instant::now();
+                let proxy = if node.is_onion() {
+                    Some(
+                        state
+                            .socks5
+                            .or_else(|| {
+                                state
+                                    .tor
+                                    .as_ref()
+                                    .or(state.tx_tor.as_ref())
+                                    .map(|tor| tor.proxy)
+                            })
+                            .ok_or_else(|| {
+                                RpcError::new(-8, "Activa Tor para probar una dirección onion")
+                            })?,
+                    )
+                } else {
+                    state.socks5
+                };
+                let version =
+                    crate::cbf_probe::version_at(&node.target(), state.network_kind, proxy)
+                        .await
+                        .ok_or_else(|| {
+                            RpcError::new(-1, "El nodo no respondió al saludo P2P de esta red")
+                        })?;
+                use bdk_wallet::bitcoin::p2p::ServiceFlags;
+                let required =
+                    ServiceFlags::NETWORK | ServiceFlags::WITNESS | ServiceFlags::COMPACT_FILTERS;
+                return Ok(
+                    json!({"compatible": version.version >= 70016 && version.services.has(required),
+                    "height": version.start_height, "latency_ms": started.elapsed().as_millis()}),
+                );
+            }
+            let mut live = state.node_settings.lock().unwrap();
+            let mut next = live.clone();
+            if method == "editnodebook" {
+                let node = node.ok_or_else(|| RpcError::new(-8, "Introduce un nodo"))?;
+                match params.get(1).and_then(Value::as_str) {
+                    Some("add") if !next.saved.contains(&node) => next.saved.push(node),
+                    Some("add") => {}
+                    Some("remove") => next.saved.retain(|entry| entry != &node),
+                    Some("replace") => {
+                        let old =
+                            serde_json::from_value::<crate::own_node::OwnNode>(params[2].clone())
+                                .map_err(|_| {
+                                RpcError::new(-8, "Selecciona el nodo que quieres editar")
+                            })?;
+                        let i =
+                            next.saved.iter().position(|n| n == &old).ok_or_else(|| {
+                                RpcError::new(-8, "El nodo ya no está en la lista")
+                            })?;
+                        if node != old && next.saved.contains(&node) {
+                            return Err(RpcError::new(-8, "Ese nodo ya está en la lista"));
+                        }
+                        next.saved[i] = node;
+                    }
+                    _ => return Err(RpcError::new(-8, "Acción de lista desconocida")),
+                }
+            } else {
+                let mode = params
+                    .get(1)
+                    .and_then(Value::as_str)
+                    .unwrap_or(if node.is_some() { "own" } else { "auto" });
+                (next.exclusive, next.preferred) = match (mode, node) {
+                    ("own", Some(n)) => (Some(n), None),
+                    ("preferred", Some(n)) if n.is_onion() && state.socks5.is_none() => {
+                        return Err(RpcError::new(
+                            -8,
+                            "Un nodo onion preferido requiere un proxy SOCKS5 para cabeceras y filtros",
+                        ));
+                    }
+                    ("preferred", Some(n)) => (None, Some(n)),
+                    ("auto", None) => (None, None),
+                    _ => return Err(RpcError::new(-8, "Modo y destino incompatibles")),
+                };
+            }
+            next.validate()
+                .map_err(|e| RpcError::new(-8, e.to_string()))?;
+            let restarting = next.exclusive != state.peer_book.own_node
+                || next.preferred != state.peer_book.preferred;
+            if next != *live {
+                crate::own_node::save(dir, &next).map_err(|e| RpcError::new(-1, e.to_string()))?;
+                *live = next;
+            }
+            if restarting {
+                state
+                    .restart
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
+                state.shutdown.notify_one();
+            }
+            Ok(json!({"restarting": restarting}))
         }
         "getappinfo" => {
             let ports: serde_json::Map<String, Value> = crate::desktop::NETWORKS
                 .iter()
                 .map(|n| (n.to_string(), json!(crate::desktop::default_port(n))))
                 .collect();
+            use crate::vault::Encryption;
+            let encryption = state
+                .vault
+                .as_ref()
+                .map_or(Encryption::Off, |v| v.encryption());
             Ok(json!({
                 // Shown in the top bar, so a screenshot tells which version a tester runs.
                 "version": env!("CARGO_PKG_VERSION"),
                 "switchable": state.desktop.is_some(),
+                "node_editable": state.node_settings_dir.is_some(),
+                "node": state.peer_book.own_node,
+                "preferred_node": state.peer_book.preferred,
+                "saved_nodes": state.node_settings.lock().unwrap().saved.clone(),
+                "p2p_port": crate::own_node::default_port(state.network_kind),
                 "password_changeable": state.password_dir.is_some(),
                 "supervised": state.desktop.as_ref().is_some_and(|d| d.supervised),
                 "network": state.network,
                 "networks": crate::desktop::NETWORKS,
                 "ports": ports,
                 "encryptable": state.vault.is_some(),
-                "encrypted": state.vault.as_ref().is_some_and(|v| v.encrypted()),
+                "encrypted": encryption == Encryption::Complete,
+                "encryptionpending": encryption == Encryption::Pending,
                 "locked": state.locked(),
                 // The app's window offers a password while the wallets have none, until skipped.
                 "offerpassword": state.desktop.as_ref().is_some_and(|d| d.supervised)
-                    && state.vault.as_ref().is_some_and(|v| !v.encrypted() && !v.skipped()),
+                    && encryption == Encryption::Off && state.vault.as_ref().is_some_and(|v| !v.skipped()),
                 "plainwallets": state.vault.as_ref().is_some_and(|v| v.plain_wallets()),
                 "zoom": state.desktop.as_ref().map_or(1.0, |d| crate::desktop::saved_zoom(&d.base)),
                 "language": state.desktop.as_ref().and_then(|d| crate::desktop::saved_language(&d.base)),
@@ -980,25 +1550,36 @@ pub async fn dispatch(
         // On Tails, move the app's data into the Persistent Folder and start again from there.
         "usepersistent" => {
             let Some(crate::desktop::TailsStorage::Available(folder)) = &state.tails else {
-                return Err(RpcError::new(-8, "Only the app on Tails, with the Persistent Folder on, moves its data there"));
+                return Err(RpcError::new(
+                    -8,
+                    "Only the app on Tails, with the Persistent Folder on, moves its data there",
+                ));
             };
             *state.move_to.lock().unwrap() = Some(folder.clone());
-            state.restart.store(true, std::sync::atomic::Ordering::SeqCst);
+            state
+                .restart
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             state.shutdown.notify_one();
             Ok(json!({"restarting": true}))
         }
         // Whether the app starts with Tor, kept for every network: Nido starts again with it.
         "settor" => {
             let Some(desktop) = &state.desktop else {
-                return Err(RpcError::new(-8, "Only the desktop app keeps Tor on between starts: start Nido with --tor"));
+                return Err(RpcError::new(
+                    -8,
+                    "Only the desktop app keeps Tor on between starts: start Nido with --tor",
+                ));
             };
             let Some(on) = params.get(0).and_then(Value::as_bool) else {
                 return Err(RpcError::new(-8, "Tor is on with true and off with false"));
             };
-            crate::desktop::save_tor(&desktop.base, on).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            crate::desktop::save_tor(&desktop.base, on)
+                .map_err(|e| RpcError::new(-1, e.to_string()))?;
             let restarting = on != state.tor.is_some();
             if restarting {
-                state.restart.store(true, std::sync::atomic::Ordering::SeqCst);
+                state
+                    .restart
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
                 state.shutdown.notify_one();
             }
             Ok(json!({"tor": on, "restarting": restarting}))
@@ -1016,22 +1597,37 @@ pub async fn dispatch(
                 Some(l @ ("clearnet" | "tx" | "all")) => l,
                 // The Tor of Tails or Whonix, which already carries everything.
                 Some("system") if state.system_tor.is_some() => "system",
-                Some("system") => return Err(RpcError::new(-8, "The system's Tor is only offered on Tails and Whonix")),
+                Some("system") => {
+                    return Err(RpcError::new(
+                        -8,
+                        "The system's Tor is only offered on Tails and Whonix",
+                    ));
+                }
                 _ => return Err(RpcError::new(-8, "The Tor level is clearnet, tx or all")),
             };
-            let system = state.system_tor.as_ref().filter(|_| level == "system").map(|s| s.proxy);
+            let system = state
+                .system_tor
+                .as_ref()
+                .filter(|_| level == "system")
+                .map(|s| s.proxy);
             // This run's level, before the choice below changes what it reads.
             let current = tor_level(state);
             let saved = crate::desktop::save_system_proxy(&desktop.base, system)
                 .and_then(|_| crate::desktop::save_tor(&desktop.base, level == "all"))
                 .and_then(|_| crate::desktop::save_tx_tor(&desktop.base, level != "clearnet"));
-            saved.map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            saved.map_err(|e| RpcError::new(-1, e.to_string()))?;
             // What this start will run: regtest has no Tor for transactions (local nodes),
             // and the user's proxy wins over any level.
-            let next = if level == "tx" && state.network_kind == Network::Regtest { "clearnet" } else { level };
+            let next = if level == "tx" && state.network_kind == Network::Regtest {
+                "clearnet"
+            } else {
+                level
+            };
             let restarting = (state.socks5.is_none() || current == "system") && next != current;
             if restarting {
-                state.restart.store(true, std::sync::atomic::Ordering::SeqCst);
+                state
+                    .restart
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
                 state.shutdown.notify_one();
             }
             Ok(json!({"level": level, "restarting": restarting}))
@@ -1040,12 +1636,19 @@ pub async fn dispatch(
         // network: Nido starts again to start or stop its Tor.
         "settxtor" => {
             let Some(desktop) = &state.desktop else {
-                return Err(RpcError::new(-8, "Only the desktop app keeps this choice between starts: start Nido with --tx-clearnet"));
+                return Err(RpcError::new(
+                    -8,
+                    "Only the desktop app keeps this choice between starts: start Nido with --tx-clearnet",
+                ));
             };
             let Some(on) = params.get(0).and_then(Value::as_bool) else {
-                return Err(RpcError::new(-8, "Transactions go through Tor with true and through clearnet with false"));
+                return Err(RpcError::new(
+                    -8,
+                    "Transactions go through Tor with true and through clearnet with false",
+                ));
             };
-            crate::desktop::save_tx_tor(&desktop.base, on).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            crate::desktop::save_tx_tor(&desktop.base, on)
+                .map_err(|e| RpcError::new(-1, e.to_string()))?;
             // In Tor mode everything goes through Tor: the choice waits for clearnet.
             // On regtest it has no Tor to start: its nodes are local.
             let restarting = state.tor.is_none()
@@ -1053,7 +1656,9 @@ pub async fn dispatch(
                 && state.network_kind != Network::Regtest
                 && on != state.tx_tor.is_some();
             if restarting {
-                state.restart.store(true, std::sync::atomic::Ordering::SeqCst);
+                state
+                    .restart
+                    .store(true, std::sync::atomic::Ordering::SeqCst);
                 state.shutdown.notify_one();
             }
             Ok(json!({"tor": on, "restarting": restarting}))
@@ -1061,37 +1666,59 @@ pub async fn dispatch(
         // The size of the app's interface, kept for every network.
         "setzoom" => {
             let Some(desktop) = &state.desktop else {
-                return Err(RpcError::new(-8, "Only the desktop app keeps the size of its interface"));
+                return Err(RpcError::new(
+                    -8,
+                    "Only the desktop app keeps the size of its interface",
+                ));
             };
-            let zoom = params.get(0).and_then(Value::as_f64).filter(|z| crate::desktop::ZOOM_RANGE.contains(z));
+            let zoom = params
+                .get(0)
+                .and_then(Value::as_f64)
+                .filter(|z| crate::desktop::ZOOM_RANGE.contains(z));
             let Some(zoom) = zoom else {
                 return Err(RpcError::new(-8, "The size goes from 0.5 to 3"));
             };
-            crate::desktop::save_zoom(&desktop.base, zoom).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            crate::desktop::save_zoom(&desktop.base, zoom)
+                .map_err(|e| RpcError::new(-1, e.to_string()))?;
             Ok(json!(zoom))
         }
         // Nido's own: the app keeps the language of its interface for every network.
         "setlanguage" => {
             let Some(desktop) = &state.desktop else {
-                return Err(RpcError::new(-8, "Only the desktop app keeps the language of its interface"));
+                return Err(RpcError::new(
+                    -8,
+                    "Only the desktop app keeps the language of its interface",
+                ));
             };
-            let language = params.get(0).and_then(Value::as_str).filter(|l| crate::desktop::LANGUAGES.contains(l));
+            let language = params
+                .get(0)
+                .and_then(Value::as_str)
+                .filter(|l| crate::desktop::LANGUAGES.contains(l));
             let Some(language) = language else {
                 return Err(RpcError::new(-8, "The language is es or en"));
             };
-            crate::desktop::save_language(&desktop.base, language).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            crate::desktop::save_language(&desktop.base, language)
+                .map_err(|e| RpcError::new(-1, e.to_string()))?;
             Ok(json!(language))
         }
         // The password of the wallets' files. Wrong is Core's "incorrect passphrase".
         "unlockwallets" => {
-            let Some(vault) = state.vault.as_ref().filter(|_| state.locked()) else {
+            let Some(vault) = state
+                .vault
+                .as_ref()
+                .filter(|v| v.locked() || v.encryption() == crate::vault::Encryption::Pending)
+            else {
                 return Ok(json!(true));
             };
             let password = params.get(0).and_then(Value::as_str).unwrap_or_default();
-            vault.unlock(password).map_err(|e| match e.is::<crate::vault::WrongPassword>() {
-                true => RpcError::new(-14, "The password is not right"),
-                false => RpcError::new(-1, &e.to_string()),
-            })?;
+            let password = zeroize::Zeroizing::new(password.to_owned());
+            vault
+                .password_operation(move |vault| vault.unlock(&password))
+                .await
+                .map_err(|e| match e.is::<crate::vault::WrongPassword>() {
+                    true => RpcError::new(-14, "The password is not right"),
+                    false => RpcError::new(-1, format!("{e:#}")),
+                })?;
             state.names.reload();
             state.unlocked.notify_one();
             Ok(json!(true))
@@ -1099,42 +1726,55 @@ pub async fn dispatch(
         // Encrypt the wallets with a new password, change it, or decrypt them with an empty one.
         "setwalletspassword" => {
             let Some(vault) = &state.vault else {
-                return Err(RpcError::new(-8, "Nido runs without --data-dir: there are no wallet files to encrypt"));
+                return Err(RpcError::new(
+                    -8,
+                    "Nido runs without --data-dir: there are no wallet files to encrypt",
+                ));
             };
-            let new = params.get(0).and_then(Value::as_str).filter(|p| !p.is_empty());
+            let new = params
+                .get(0)
+                .and_then(Value::as_str)
+                .filter(|p| !p.is_empty());
             let current = params.get(1).and_then(Value::as_str);
-            let was_encrypted = vault.encrypted();
-            let changed = vault.set_password(new, current);
-            // Encrypted even if something failed after the key was saved: a safe log from now on.
-            match (was_encrypted, vault.encrypted()) {
-                (false, true) => crate::logs::keep_safe_and_forget(vault.dirs()),
-                (true, false) => crate::logs::tell_wallets(),
-                _ => {}
-            }
-            changed.map_err(|e| match e.is::<crate::vault::WrongPassword>() {
-                true => RpcError::new(-14, "The current password is not right"),
-                false => RpcError::new(-1, &e.to_string()),
-            })?;
-            if was_encrypted && !vault.encrypted() {
-                // Removed on purpose: the app does not offer it again.
-                vault.skip().map_err(|e| RpcError::new(-1, &e.to_string()))?;
-            }
-            Ok(json!({"encrypted": vault.encrypted()}))
+            let encrypted = new.is_some();
+            let new = new.map(|p| zeroize::Zeroizing::new(p.to_owned()));
+            let current = current.map(|p| zeroize::Zeroizing::new(p.to_owned()));
+            vault
+                .password_operation(move |vault| {
+                    vault.set_password(
+                        new.as_deref().map(String::as_str),
+                        current.as_deref().map(String::as_str),
+                    )
+                })
+                .await
+                .map_err(|e| match e.is::<crate::vault::WrongPassword>() {
+                    true => RpcError::new(-14, "The current password is not right"),
+                    false => RpcError::new(-1, format!("{e:#}")),
+                })?;
+            Ok(json!({"encrypted": encrypted}))
         }
         // "Ahora no" in the app's window: no password, and it is not offered again.
         "skipwalletspassword" => {
             let Some(vault) = &state.vault else {
-                return Err(RpcError::new(-8, "Nido runs without --data-dir: there are no wallet files to encrypt"));
+                return Err(RpcError::new(
+                    -8,
+                    "Nido runs without --data-dir: there are no wallet files to encrypt",
+                ));
             };
-            vault.skip().map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            vault.skip().map_err(|e| RpcError::new(-1, e.to_string()))?;
             Ok(json!(true))
         }
         // Forgotten password: delete the wallets' files and start again without them.
         "forgetwallets" => {
             let Some(vault) = state.vault.as_ref().filter(|_| state.locked()) else {
-                return Err(RpcError::new(-8, "Only locked wallets are forgotten: unlocked, remove their password instead"));
+                return Err(RpcError::new(
+                    -8,
+                    "Only locked wallets are forgotten: unlocked, remove their password instead",
+                ));
             };
-            vault.forget().map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            vault
+                .forget()
+                .map_err(|e| RpcError::new(-1, e.to_string()))?;
             state.names.reload();
             state.unlocked.notify_one();
             Ok(json!(true))
@@ -1142,18 +1782,27 @@ pub async fn dispatch(
         // Remember the network and restart on it; the app (or Nido itself) starts it again.
         "setnetwork" => {
             let Some(desktop) = &state.desktop else {
-                return Err(RpcError::new(-8, "Only the desktop app switches networks; here --network fixes it"));
+                return Err(RpcError::new(
+                    -8,
+                    "Only the desktop app switches networks; here --network fixes it",
+                ));
             };
             let network = params.get(0).and_then(Value::as_str).unwrap_or_default();
             if !crate::desktop::NETWORKS.contains(&network) {
-                return Err(RpcError::new(-8, &format!("Unknown network for the app: {network}")));
+                return Err(RpcError::new(
+                    -8,
+                    format!("Unknown network for the app: {network}"),
+                ));
             }
             let port = crate::desktop::default_port(network);
             if network == state.network {
                 return Ok(json!({"network": network, "port": port, "restarting": false}));
             }
-            crate::desktop::save_network(&desktop.base, network).map_err(|e| RpcError::new(-1, &e.to_string()))?;
-            state.restart.store(true, std::sync::atomic::Ordering::SeqCst);
+            crate::desktop::save_network(&desktop.base, network)
+                .map_err(|e| RpcError::new(-1, e.to_string()))?;
+            state
+                .restart
+                .store(true, std::sync::atomic::Ordering::SeqCst);
             state.shutdown.notify_one();
             Ok(json!({"network": network, "port": port, "restarting": true}))
         }
@@ -1162,73 +1811,78 @@ pub async fn dispatch(
             state.shutdown.notify_one();
             Ok(json!("Nido stopping"))
         }
-        "getblockhash" => {
-            let height = param_u64(params, 0);
-            if let Some(headers) = &state.headers {
-                if let Some(h) = headers.block_hash(height as u32).await {
-                    return Ok(json!(h.to_string()));
-                }
-            }
-            for e in engines(state).await {
-                if let Some(h) = e.block_hash(height as u32).await {
-                    return Ok(json!(h.to_string()));
-                }
-            }
-            Ok(json!(state.stub_block_hash(height)))
-        }
+        "getblockhash" => Ok(json!(hash_at(state, &params[0]).await?)),
         "getblockheader" => {
-            let hash_str = param_str(params, 0);
-            let verbose = params.get(1).and_then(Value::as_bool).unwrap_or(true);
-            if let Ok(hash) = BlockHash::from_str(hash_str) {
-                let mut found = match &state.headers {
-                    Some(headers) => headers.header(hash).await,
-                    None => None,
-                };
-                if found.is_none() {
-                    for e in engines(state).await {
-                        if let Some((height, h)) = e.get_header(hash).await {
-                            found = Some((height, h, e.tip().await.0));
-                            break;
-                        }
-                    }
+            let hash = rpc_block_hash(&params[0])?;
+            let verbose = match params.get(1) {
+                None | Some(Value::Null) => true,
+                Some(v) => v
+                    .as_bool()
+                    .ok_or_else(|| RpcError::new(-3, "Expected a boolean for verbose"))?,
+            };
+            let (height, h, tip) = lookup_header(state, hash).await?;
+            if !verbose {
+                return Ok(json!(consensus::encode::serialize_hex(&h)));
+            }
+            let mut result = json!({
+                "hash": hash, "confirmations": tip.saturating_sub(height) + 1, "height": height,
+                "version": h.version.to_consensus(), "versionHex": format!("{:08x}", h.version.to_consensus()),
+                "merkleroot": h.merkle_root, "time": h.time, "nonce": h.nonce,
+                "bits": format!("{:08x}", h.bits.to_consensus()), "difficulty": h.target().difficulty_float(),
+            });
+            if height == 0 {
+                result["nTx"] = json!(genesis_block(state.network_kind).txdata.len());
+                result["mediantime"] = json!(h.time);
+                result["chainwork"] = json!(format!("{:064x}", h.work()));
+            } else {
+                result["previousblockhash"] = json!(h.prev_blockhash);
+            }
+            if let Some(headers) = &state.headers {
+                if let Some((_, median)) = headers.times(height).await {
+                    result["mediantime"] = json!(median);
                 }
-                if let Some((height, h, tip_h)) = found {
-                    if !verbose {
-                        return Ok(json!(consensus::encode::serialize_hex(&h)));
-                    }
-                    return Ok(json!({
-                        "hash": hash_str,
-                        "confirmations": (tip_h as i64 - height as i64 + 1).max(0),
-                        "height": height,
-                        "version": h.version.to_consensus(),
-                        "versionHex": format!("{:08x}", h.version.to_consensus()),
-                        "merkleroot": h.merkle_root.to_string(),
-                        "time": h.time,
-                        "mediantime": h.time,
-                        "nonce": h.nonce,
-                        "bits": format!("{:08x}", h.bits.to_consensus()),
-                        "previousblockhash": h.prev_blockhash.to_string(),
-                        "nTx": 0,
-                    }));
+                if let Some(next) = headers.block_hash(height.saturating_add(1)).await {
+                    result["nextblockhash"] = json!(next);
                 }
             }
-            // Fallback (no engine / unknown hash): genesis-ish stub.
-            Ok(json!({
-                "hash": hash_str,
-                "confirmations": 1, "height": 0, "version": 1, "versionHex": "00000001",
-                "merkleroot": "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b",
-                "time": 1296688602, "mediantime": 1296688602, "nonce": 2, "bits": "207fffff",
-                "difficulty": 4.656542373906925e-10,
-                "chainwork": "0000000000000000000000000000000000000000000000000000000000000002",
-                "nTx": 1,
-            }))
+            Ok(result)
         }
-        "getblockstats" => Ok(json!({
-            "height": param_u64(params, 0),
-            "blockhash": state.stub_block_hash(param_u64(params, 0)),
-            "avgfeerate": 0,
-            "feerate_percentiles": [0, 0, 0, 0, 0],
-        })),
+        "getblockstats" => {
+            let hash = if params[0].is_string() {
+                rpc_block_hash(&params[0])?
+            } else {
+                hash_at(state, &params[0]).await?
+            };
+            let (height, h, _) = lookup_header(state, hash).await?;
+            let unavailable = || RpcError::new(-1, "Full block and undo data unavailable in Nido");
+            let fields = match params.get(1) {
+                None | Some(Value::Null) => return Err(unavailable()),
+                Some(fields) => fields
+                    .as_array()
+                    .ok_or_else(|| RpcError::new(-3, "Expected an array of statistic names"))?,
+            };
+            if fields.is_empty() {
+                return Err(unavailable());
+            }
+            let mut data = json!({});
+            for field in fields {
+                let name = field
+                    .as_str()
+                    .ok_or_else(|| RpcError::new(-3, "Expected a statistic name"))?;
+                data[name] = match name {
+                    "height" => json!(height),
+                    "blockhash" => json!(hash),
+                    "time" => json!(h.time),
+                    "mediantime" if height == 0 => json!(h.time),
+                    "mediantime" => json!(match &state.headers {
+                        Some(headers) => headers.times(height).await.ok_or_else(unavailable)?.1,
+                        None => return Err(unavailable()),
+                    }),
+                    _ => return Err(unavailable()),
+                };
+            }
+            Ok(data)
+        }
 
         // --- wallet lifecycle ---
         "listwallets" => Ok(json!(state.list_wallets())),
@@ -1239,7 +1893,9 @@ pub async fn dispatch(
             } else {
                 Err(RpcError::new(
                     -18,
-                    format!("Wallet file verification failed. Failed to load database path '{name}'. Path does not exist."),
+                    format!(
+                        "Wallet file verification failed. Failed to load database path '{name}'. Path does not exist."
+                    ),
                 ))
             }
         }
@@ -1256,33 +1912,81 @@ pub async fn dispatch(
                 .descriptors(w)
                 .iter()
                 .map(|e| {
-                    let range = e.get("range").and_then(Value::as_u64).unwrap_or(1000);
-                    json!({
+                    let mut info = json!({
                         "desc": e.get("desc").cloned().unwrap_or(Value::Null),
                         "timestamp": e.get("timestamp").and_then(Value::as_u64).unwrap_or(0),
                         "active": e.get("active").and_then(Value::as_bool).unwrap_or(false),
                         "internal": e.get("internal").and_then(Value::as_bool).unwrap_or(false),
-                        "range": [0, range],
-                        "next": 0,
-                    })
+                    });
+                    if e["desc"].as_str().is_some_and(|d| d.contains("/*"))
+                        && let Ok(range) = DescriptorRange::from_entry(e)
+                    {
+                        info["range"] = json!([range.start, range.end]);
+                        info["next"] = json!(range.start);
+                    }
+                    info
                 })
                 .collect();
             Ok(json!({"wallet_name": w, "descriptors": descs}))
         }
         "importdescriptors" => {
             let w = require_wallet(state, wallet)?;
-            let entries = params.get(0).and_then(Value::as_array).cloned().unwrap_or_default();
-            let count = entries.len();
-            state.import_descriptors(w, entries.clone());
-            // Sparrow imports every account of the wallets it opens in one call.
-            let pairs = descriptor_pairs(&entries);
-            if pairs.is_empty() {
-                maybe_start_engine(state, &entries).await;
+            let entries = params
+                .get(0)
+                .and_then(Value::as_array)
+                .ok_or_else(|| RpcError::new(-8, "Expected an array of descriptor requests"))?;
+            let mut valid = Vec::new();
+            let mut results = Vec::with_capacity(entries.len());
+            for entry in entries {
+                match validate_import(entry, state.network_kind) {
+                    Ok(()) => {
+                        valid.push(entry.clone());
+                        let warning = if entry["desc"]
+                            .as_str()
+                            .is_some_and(|d| d.starts_with("addr("))
+                        {
+                            "Stored as an auxiliary Sparrow address. Standalone address scanning is unsupported."
+                        } else {
+                            "Descriptor stored. Scanning starts when its matching receive/change descriptor is imported."
+                        };
+                        results.push(json!({"success": true, "warnings": [warning]}));
+                    }
+                    Err(e) => results.push(
+                        json!({"success": false, "error": {"code": e.code, "message": e.message}}),
+                    ),
+                }
             }
-            for pair in pairs {
-                maybe_start_engine(state, &pair).await;
+            if !valid.is_empty() {
+                state
+                    .import_descriptors(w, valid)
+                    .map_err(|e| RpcError::new(-4, format!("Could not save descriptors: {e}")))?;
             }
-            Ok(Value::Array((0..count).map(|_| json!({"success": true})).collect()))
+            // Include descriptors saved by earlier calls. Sparrow can import receive
+            // and change separately, or widen only one side of an existing pair.
+            for pair in descriptor_pairs(&state.descriptors(w)) {
+                let affected: Vec<_> = entries
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, e)| {
+                        results[*i]["success"] == true
+                            && pair.iter().any(|p| p["desc"] == e["desc"])
+                    })
+                    .map(|(i, _)| i)
+                    .collect();
+                if affected.is_empty() {
+                    continue;
+                }
+                let status = match maybe_start_engine(state, &pair).await {
+                    Ok(()) => json!({"success": true}),
+                    Err(e) => {
+                        json!({"success": false, "error": {"code": e.code, "message": e.message}})
+                    }
+                };
+                for i in affected {
+                    results[i] = status.clone();
+                }
+            }
+            Ok(Value::Array(results))
         }
 
         // --- sync / history (aggregated across all engines) ---
@@ -1290,7 +1994,7 @@ pub async fn dispatch(
             require_wallet(state, wallet)?;
             let engs = engines(state).await;
             if engs.is_empty() {
-                let (_, hash) = state.stub_tip();
+                let (_, hash) = reported_tip(state, &engs).await;
                 return Ok(json!({"transactions": [], "removed": [], "lastblock": hash}));
             }
             let mut txs = Vec::new();
@@ -1350,10 +2054,10 @@ pub async fn dispatch(
                     if let Some(f) = fee {
                         v["fee"] = json!(f);
                     }
-                    if first.height.is_some() {
-                        if let Some(index) = block_indexes(&e.transactions().await).get(&txid) {
-                            v["blockindex"] = json!(index);
-                        }
+                    if first.height.is_some()
+                        && let Some(index) = block_indexes(&e.transactions().await).get(&txid)
+                    {
+                        v["blockindex"] = json!(index);
                     }
                     let time = block_time(state, first.height).await;
                     v["time"] = json!(time);
@@ -1398,10 +2102,8 @@ pub async fn dispatch(
                         continue;
                     }
                     ids.push(txid);
-                    if verbose {
-                        if let Some(m) = e.mempool_entry(txid).await {
-                            entries.insert(txid.to_string(), mempool_entry_json(txid, &m));
-                        }
+                    if verbose && let Some(m) = e.mempool_entry(txid).await {
+                        entries.insert(txid.to_string(), mempool_entry_json(txid, &m));
                     }
                 }
             }
@@ -1423,7 +2125,9 @@ pub async fn dispatch(
             for e in engines(state).await {
                 let entries = e.transaction(txid).await;
                 // A replaced tx is out of the mempool: Core without txindex has no raw tx for it.
-                let Some(first) = entries.first().filter(|t| !t.replaced) else { continue };
+                let Some(first) = entries.first().filter(|t| !t.replaced) else {
+                    continue;
+                };
                 if !verbose {
                     return Ok(json!(first.hex));
                 }
@@ -1468,15 +2172,21 @@ pub async fn dispatch(
             if let Some(tor) = state.tor.as_ref().or(state.tx_tor.as_ref()) {
                 match tor.status() {
                     crate::tor::Status::Starting(done) => {
-                        return Err(RpcError::new(-25, format!(
-                            "Tor aún está arrancando ({} %): la transacción no ha salido. Vuelve a enviarla en un momento.",
-                            (done * 100.0).round()
-                        )));
+                        return Err(RpcError::new(
+                            -25,
+                            format!(
+                                "Tor aún está arrancando ({} %): la transacción no ha salido. Vuelve a enviarla en un momento.",
+                                (done * 100.0).round()
+                            ),
+                        ));
                     }
                     crate::tor::Status::Failed(e) => {
-                        return Err(RpcError::new(-25, format!(
-                            "Tor no ha podido arrancar ({e}): la transacción no ha salido. Revisa la conexión y reinicia Nido."
-                        )));
+                        return Err(RpcError::new(
+                            -25,
+                            format!(
+                                "Tor no ha podido arrancar ({e}): la transacción no ha salido. Revisa la conexión y reinicia Nido."
+                            ),
+                        ));
                     }
                     crate::tor::Status::Ready => {}
                 }
@@ -1499,6 +2209,7 @@ pub async fn dispatch(
             for eng in &engs {
                 eng.track_unconfirmed(tx.clone()).await;
             }
+            state.scanner.observe_transaction(tx);
             Ok(json!(txid.to_string()))
         }
 
@@ -1534,17 +2245,52 @@ mod tests {
 
     #[test]
     fn birthday_takes_the_earliest_timestamp_over_now() {
-        assert_eq!(birthday(&[json!({"timestamp": "now"})]), Some(Birthday::Now));
         assert_eq!(
-            birthday(&[json!({"timestamp": "now"}), json!({"timestamp": 1739948014})]),
+            birthday(&[json!({"timestamp": "now"})]),
+            Some(Birthday::Now)
+        );
+        assert_eq!(
+            birthday(&[
+                json!({"timestamp": "now"}),
+                json!({"timestamp": 1739948014})
+            ]),
             Some(Birthday::At(1739948014))
         );
         assert_eq!(
-            birthday(&[json!({"timestamp": 1800000000}), json!({"timestamp": 1739948014})]),
+            birthday(&[
+                json!({"timestamp": 1800000000}),
+                json!({"timestamp": 1739948014})
+            ]),
             Some(Birthday::At(1739948014))
         );
         assert_eq!(birthday(&[json!({"timestamp": 0})]), Some(Birthday::At(0)));
         assert_eq!(birthday(&[json!({"desc": "x"})]), None);
+    }
+
+    #[tokio::test]
+    async fn a_saved_peer_can_be_edited_and_preferred_without_becoming_exclusive() {
+        let dir = vault_dir("saved-peers");
+        let mut server = state();
+        server.node_settings_dir = Some(dir.clone());
+        let first = json!({"host": "bitcoin.local", "port": 18444});
+        let second = json!({"host": "bitcoin.local", "port": 28444});
+        let server = &server;
+        let call = |method, args| async move { dispatch(server, None, method, &args).await };
+        call("editnodebook", json!([first, "add"])).await.unwrap();
+        call("editnodebook", json!([second, "replace", first]))
+            .await
+            .unwrap();
+        let info = call("getappinfo", json!([])).await.unwrap();
+        assert_eq!(info["saved_nodes"], json!([second]));
+        assert!(!server.restart.load(std::sync::atomic::Ordering::SeqCst));
+        let result = call("setownnode", json!([second, "preferred"]))
+            .await
+            .unwrap();
+        assert_eq!(result["restarting"], true);
+        let saved = crate::own_node::load(&dir).unwrap();
+        assert!(saved.exclusive.is_none());
+        assert_eq!(saved.preferred.unwrap().port, 28444);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn state() -> AppState {
@@ -1567,9 +2313,14 @@ mod tests {
         dispatch(&s, Some("cormorant"), "createwallet", &json!(["cormorant"]))
             .await
             .unwrap();
-        let r = dispatch(&s, Some("cormorant"), "listsinceblock", &json!([null, 1, true, true, true]))
-            .await
-            .unwrap();
+        let r = dispatch(
+            &s,
+            Some("cormorant"),
+            "listsinceblock",
+            &json!([null, 1, true, true, true]),
+        )
+        .await
+        .unwrap();
         assert!(r.get("transactions").is_some());
     }
 
@@ -1594,9 +2345,14 @@ mod tests {
 
     #[tokio::test]
     async fn loadwallet_missing_is_minus18() {
-        let e = dispatch(&state(), Some("cormorant"), "loadwallet", &json!(["cormorant", true]))
-            .await
-            .unwrap_err();
+        let e = dispatch(
+            &state(),
+            Some("cormorant"),
+            "loadwallet",
+            &json!(["cormorant", true]),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(e.code, -18);
     }
 
@@ -1612,7 +2368,10 @@ mod tests {
         let r = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false]))
             .await
             .unwrap();
-        assert!(r["descriptors"][0]["range"].is_array(), "range debe ser array");
+        assert!(
+            r["descriptors"][0]["range"].is_array(),
+            "range debe ser array"
+        );
     }
 
     fn ext_only_with(desc: &str, ts: Value) -> Value {
@@ -1633,12 +2392,20 @@ mod tests {
         ];
         let before = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
         before.create_wallet("cormorant");
-        before.import_descriptors("cormorant", entries.clone());
+        before
+            .import_descriptors("cormorant", entries.clone())
+            .unwrap();
         drop(before);
 
         let after = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
-        assert!(!after.wallet_exists("cormorant"), "only restored on startup");
-        assert_eq!(after.restore_wallets(), vec![("cormorant".to_string(), entries.clone())]);
+        assert!(
+            !after.wallet_exists("cormorant"),
+            "only restored on startup"
+        );
+        assert_eq!(
+            after.restore_wallets(),
+            vec![("cormorant".to_string(), entries.clone())]
+        );
         assert!(after.wallet_exists("cormorant"));
         assert_eq!(after.descriptors("cormorant"), entries);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1663,53 +2430,191 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn import_reports_each_invalid_request_and_only_persists_valid_entries() {
+        let dir = vault_dir("invalid-import");
+        let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        s.create_wallet("cormorant");
+        let pair = account(7, 0, json!(0));
+        let mut bad_range = pair[1].clone();
+        bad_range["range"] = json!([18, 10]);
+        let invalid = json!({"desc": "wpkh(invalid/1/*)", "internal": true, "timestamp": 0});
+        let imported = dispatch(
+            &s,
+            Some("cormorant"),
+            "importdescriptors",
+            &json!([[pair[0], invalid, bad_range]]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(imported[0]["success"], true);
+        assert!(imported[0]["warnings"].is_array(), "waiting for change");
+        assert_eq!(imported[1]["error"]["code"], -5);
+        assert_eq!(imported[2]["error"]["code"], -8);
+        assert_eq!(s.restore_wallets()[0].1, vec![pair[0].clone()]);
+        let imported = dispatch(
+            &s,
+            Some("cormorant"),
+            "importdescriptors",
+            &json!([[pair[1]]]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(imported, json!([{"success": true}]));
+        assert_eq!(
+            engines(&s).await.len(),
+            1,
+            "change can arrive in a separate call"
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn reimport_widens_one_keychain_without_shrinking_it_later() {
+        let s = state();
+        s.create_wallet("cormorant");
+        let mut pair = account(7, 0, json!(0));
+        pair[0]["range"] = json!([2, 3]);
+        pair[1]["range"] = json!(0);
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair]))
+            .await
+            .unwrap();
+        let initial = engines(&s).await[0].clone();
+        assert_eq!(initial.scan().await.scripts().len(), 3);
+        pair[0]["range"] = json!([1, 5]);
+        dispatch(
+            &s,
+            Some("cormorant"),
+            "importdescriptors",
+            &json!([[pair[0]]]),
+        )
+        .await
+        .unwrap();
+        let widened = engines(&s).await[0].clone();
+        assert!(!Arc::ptr_eq(&initial, &widened));
+        assert_eq!(widened.scan().await.scripts().len(), 6);
+        widened.resume_from_tip().await;
+        assert_eq!(
+            widened.scan().await.scripts().len(),
+            6,
+            "future blocks use the same interval"
+        );
+        pair[0]["range"] = json!([2, 4]);
+        dispatch(
+            &s,
+            Some("cormorant"),
+            "importdescriptors",
+            &json!([[pair[0]]]),
+        )
+        .await
+        .unwrap();
+        let list = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(list["descriptors"][0]["range"], json!([1, 5]));
+        assert_eq!(list["descriptors"][1]["range"], json!([0, 0]));
+        assert!(Arc::ptr_eq(&widened, &engines(&s).await[0]));
+    }
+
+    #[tokio::test]
     async fn one_import_of_several_accounts_scans_each_of_them() {
         let s = state();
-        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"]))
+            .await
+            .unwrap();
         let both: Vec<Value> = [account(7, 0, json!(0)), account(7, 1, json!("now"))].concat();
-        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([both])).await.unwrap();
-        let status = dispatch(&s, None, "getscanstatus", &json!([])).await.unwrap();
-        assert_eq!(status.as_array().unwrap().len(), 2, "account 1 is not left out: {status}");
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([both]))
+            .await
+            .unwrap();
+        let status = dispatch(&s, None, "getscanstatus", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            status.as_array().unwrap().len(),
+            2,
+            "account 1 is not left out: {status}"
+        );
     }
 
     #[tokio::test]
     async fn a_wallet_imported_without_a_birth_date_says_so() {
         let s = state();
-        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
-        let both: Vec<Value> = [account(7, 0, json!("now")), account(8, 0, json!(1_600_000_000))].concat();
-        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([both])).await.unwrap();
-        let status = dispatch(&s, None, "getscanstatus", &json!([])).await.unwrap();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"]))
+            .await
+            .unwrap();
+        let both: Vec<Value> = [
+            account(7, 0, json!("now")),
+            account(8, 0, json!(1_600_000_000)),
+        ]
+        .concat();
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([both]))
+            .await
+            .unwrap();
+        let status = dispatch(&s, None, "getscanstatus", &json!([]))
+            .await
+            .unwrap();
         let since_now = |seed: u8| {
             let desc = account(seed, 0, json!(0))[0]["desc"].clone();
             let id = engines_now(&s, &desc);
-            status.as_array().unwrap().iter().find(|w| w["wallet"] == json!(id)).unwrap()["since_now"].clone()
+            status
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|w| w["wallet"] == json!(id))
+                .unwrap()["since_now"]
+                .clone()
         };
         assert_eq!(since_now(7), json!(true), "imported with now: {status}");
         assert_eq!(since_now(8), json!(false), "imported with a date: {status}");
     }
 
     fn engines_now(s: &AppState, desc: &Value) -> String {
-        s.engines.try_read().unwrap().iter().find(|e| e.external() == desc).unwrap().id().to_string()
+        s.engines
+            .try_read()
+            .unwrap()
+            .iter()
+            .find(|e| e.external() == desc)
+            .unwrap()
+            .id()
+            .to_string()
     }
 
     #[tokio::test]
     async fn the_accounts_of_one_seed_say_so_to_be_shown_together() {
         let s = state();
-        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
-        let all: Vec<Value> = [account(7, 0, json!(0)), account(7, 1, json!(0)), account(8, 0, json!(0))].concat();
-        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([all])).await.unwrap();
-        let status = dispatch(&s, None, "getscanstatus", &json!([])).await.unwrap();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"]))
+            .await
+            .unwrap();
+        let all: Vec<Value> = [
+            account(7, 0, json!(0)),
+            account(7, 1, json!(0)),
+            account(8, 0, json!(0)),
+        ]
+        .concat();
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([all]))
+            .await
+            .unwrap();
+        let status = dispatch(&s, None, "getscanstatus", &json!([]))
+            .await
+            .unwrap();
         let engines = engines(&s).await;
         let of = |seed: u8, n: u32| {
             let desc = account(seed, n, json!(0))[0]["desc"].clone();
             let id = engines.iter().find(|e| e.external() == desc).unwrap().id();
-            let w = status.as_array().unwrap().iter().find(|w| w["wallet"] == json!(id)).unwrap();
+            let w = status
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|w| w["wallet"] == json!(id))
+                .unwrap();
             (w["seed"].clone(), w["account"].clone())
         };
         let (seed0, n0) = of(7, 0);
         let (seed1, n1) = of(7, 1);
         let (other, _) = of(8, 0);
-        assert!(seed0.is_string() && seed0 == seed1 && seed0 != other, "{status}");
+        assert!(
+            seed0.is_string() && seed0 == seed1 && seed0 != other,
+            "{status}"
+        );
         assert_eq!((n0, n1), (json!(0), json!(1)));
     }
 
@@ -1717,40 +2622,96 @@ mod tests {
     async fn a_removed_wallet_is_forgotten_and_the_others_stay() {
         let dir = vault_dir("borrar");
         let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
-        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"]))
+            .await
+            .unwrap();
         let (gone, kept) = (account(7, 0, json!(0)), account(8, 0, json!(0)));
         let both: Vec<Value> = [gone.clone(), kept.clone()].concat();
-        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([both])).await.unwrap();
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([both]))
+            .await
+            .unwrap();
         let ids: Vec<String> = engines(&s).await.iter().map(|e| e.id()).collect();
-        let old = engines(&s).await.into_iter().find(|e| e.external() == gone[0]["desc"]).unwrap();
+        let old = engines(&s)
+            .await
+            .into_iter()
+            .find(|e| e.external() == gone[0]["desc"])
+            .unwrap();
         let id = old.id();
         for file in [format!("{id}.json"), format!("{id}.meta.json")] {
             std::fs::write(dir.join(file), "{}").unwrap();
         }
-        dispatch(&s, None, "setwalletname", &json!([id, "Ahorros"])).await.unwrap();
+        dispatch(&s, None, "setwalletname", &json!([id, "Ahorros"]))
+            .await
+            .unwrap();
 
-        let unknown = dispatch(&s, None, "removewallet", &json!(["0000000000000000"])).await.unwrap_err();
-        assert_eq!((unknown.code, unknown.message.as_str()), (-18, "Unknown wallet: use an id from getscanstatus"));
+        let unknown = dispatch(&s, None, "removewallet", &json!(["0000000000000000"]))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (unknown.code, unknown.message.as_str()),
+            (-18, "Unknown wallet: use an id from getscanstatus")
+        );
         assert_eq!(engines(&s).await.len(), 2, "an unknown id removes nothing");
 
-        assert_eq!(dispatch(&s, None, "removewallet", &json!([id])).await.unwrap(), json!(true));
-        let status = dispatch(&s, None, "getscanstatus", &json!([])).await.unwrap();
-        let left: Vec<&str> = status.as_array().unwrap().iter().map(|w| w["wallet"].as_str().unwrap()).collect();
-        assert_eq!(left, ids.iter().filter(|i| **i != id).map(String::as_str).collect::<Vec<_>>());
-        assert!(!dir.join(format!("{id}.json")).exists() && !dir.join(format!("{id}.meta.json")).exists());
-        old.end_gap();
-        assert!(!dir.join(format!("{id}.meta.json")).exists(), "a scan still finishing writes nothing back");
+        assert_eq!(
+            dispatch(&s, None, "removewallet", &json!([id]))
+                .await
+                .unwrap(),
+            json!(true)
+        );
+        let status = dispatch(&s, None, "getscanstatus", &json!([]))
+            .await
+            .unwrap();
+        let left: Vec<&str> = status
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|w| w["wallet"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            left,
+            ids.iter()
+                .filter(|i| **i != id)
+                .map(String::as_str)
+                .collect::<Vec<_>>()
+        );
+        assert!(
+            !dir.join(format!("{id}.json")).exists()
+                && !dir.join(format!("{id}.meta.json")).exists()
+        );
+        let _ = old.end_gap().await;
+        assert!(
+            !dir.join(format!("{id}.meta.json")).exists(),
+            "a scan still finishing writes nothing back"
+        );
         assert_eq!(s.names.get(&id), None);
-        let descs = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false])).await.unwrap();
-        let descs: Vec<&str> = descs["descriptors"].as_array().unwrap().iter().map(|d| d["desc"].as_str().unwrap()).collect();
+        let descs = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false]))
+            .await
+            .unwrap();
+        let descs: Vec<&str> = descs["descriptors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| d["desc"].as_str().unwrap())
+            .collect();
         let bare = |e: &Value| e["desc"].as_str().unwrap().to_string();
-        assert!(descs.iter().all(|d| !d.starts_with(&bare(&gone[0])[..20])), "{descs:?}");
+        assert!(
+            descs.iter().all(|d| !d.starts_with(&bare(&gone[0])[..20])),
+            "{descs:?}"
+        );
         assert_eq!(descs.len(), 2, "the other wallet's pair stays: {descs:?}");
 
         // Not back after a restart.
         let again = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
         restore_wallets(&again).await;
-        assert_eq!(engines(&again).await.iter().map(|e| e.id()).collect::<Vec<_>>(), vec![ids.into_iter().find(|i| *i != id).unwrap()]);
+        assert_eq!(
+            engines(&again)
+                .await
+                .iter()
+                .map(|e| e.id())
+                .collect::<Vec<_>>(),
+            vec![ids.into_iter().find(|i| *i != id).unwrap()]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1785,14 +2746,19 @@ mod tests {
     #[test]
     fn an_error_for_the_anonymous_log_loses_its_keys() {
         let e = "invalid descriptor wsh(sortedmulti(2,[9eeaa76d/48h/1h/0h/2h]tpubDEXoxETWAcvDKWX6Phty/0/*)): bad key";
-        assert_eq!(without_keys(e), "invalid descriptor wsh(sortedmulti(2,[…/48h/1h/0h/2h]…/0/*)): bad key");
+        assert_eq!(
+            without_keys(e),
+            "invalid descriptor wsh(sortedmulti(2,[…/48h/1h/0h/2h]…/0/*)): bad key"
+        );
     }
 
     #[tokio::test]
     async fn multisig_wallets_come_back_after_a_restart_without_sparrow() {
         let dir = vault_dir("multisig-restart");
         let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
-        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"]))
+            .await
+            .unwrap();
         let big: Vec<u8> = (10..24).collect();
         let imports = [
             account(7, 0, json!(0)),
@@ -1802,7 +2768,9 @@ mod tests {
             multisig_of(2, &[30, 31, 32], json!(1668726000)),
         ];
         for import in imports {
-            dispatch(&s, Some("cormorant"), "importdescriptors", &json!([import])).await.unwrap();
+            dispatch(&s, Some("cormorant"), "importdescriptors", &json!([import]))
+                .await
+                .unwrap();
         }
         let mut ids: Vec<String> = engines(&s).await.iter().map(|e| e.id()).collect();
         assert_eq!(ids.len(), 5);
@@ -1826,7 +2794,10 @@ mod tests {
         let (threshold, keys) = inner.split_once(',').unwrap();
         let mut keys: Vec<&str> = keys.split(',').collect();
         keys.reverse();
-        pair[1]["desc"] = json!(format!("{head}sortedmulti({threshold},{}))", keys.join(",")));
+        pair[1]["desc"] = json!(format!(
+            "{head}sortedmulti({threshold},{}))",
+            keys.join(",")
+        ));
         assert_ne!(pair[1]["desc"].as_str().unwrap(), desc);
         pair
     }
@@ -1835,10 +2806,17 @@ mod tests {
     async fn a_multisig_whose_change_keys_come_in_another_order_comes_back_and_goes_away() {
         let dir = vault_dir("multisig-orden");
         let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
-        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"]))
+            .await
+            .unwrap();
         let big: Vec<u8> = (10..24).collect();
-        for import in [change_keys_reordered(multisig_of(12, &big, json!(1652306400))), change_keys_reordered(multisig([1, 2]))] {
-            dispatch(&s, Some("cormorant"), "importdescriptors", &json!([import])).await.unwrap();
+        for import in [
+            change_keys_reordered(multisig_of(12, &big, json!(1652306400))),
+            change_keys_reordered(multisig([1, 2])),
+        ] {
+            dispatch(&s, Some("cormorant"), "importdescriptors", &json!([import]))
+                .await
+                .unwrap();
         }
         let mut ids: Vec<String> = engines(&s).await.iter().map(|e| e.id()).collect();
         assert_eq!(ids.len(), 2);
@@ -1851,31 +2829,56 @@ mod tests {
         back.sort();
         assert_eq!(back, ids, "both multisigs are back");
 
-        dispatch(&again, None, "removewallet", &json!([ids[0]])).await.unwrap();
-        assert_eq!(again.all_descriptors().len(), 2, "its change descriptor goes away too");
+        dispatch(&again, None, "removewallet", &json!([ids[0]]))
+            .await
+            .unwrap();
+        assert_eq!(
+            again.all_descriptors().len(),
+            2,
+            "its change descriptor goes away too"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
     async fn encrypted_multisig_wallets_come_back_after_a_restart() {
         for password_first in [true, false] {
-            let dir = vault_dir(if password_first { "multisig-cifradas-antes" } else { "multisig-cifradas-despues" });
+            let dir = vault_dir(if password_first {
+                "multisig-cifradas-antes"
+            } else {
+                "multisig-cifradas-despues"
+            });
             let s = encryptable(&dir);
             if password_first {
-                dispatch(&s, None, "setwalletspassword", &json!(["secreta"])).await.unwrap();
+                dispatch(&s, None, "setwalletspassword", &json!(["secreta"]))
+                    .await
+                    .unwrap();
             }
-            dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
-            for import in [account(7, 0, json!(0)), account(8, 0, json!(0)), multisig([1, 2]), multisig([3, 4])] {
-                dispatch(&s, Some("cormorant"), "importdescriptors", &json!([import])).await.unwrap();
+            dispatch(&s, None, "createwallet", &json!(["cormorant"]))
+                .await
+                .unwrap();
+            for import in [
+                account(7, 0, json!(0)),
+                account(8, 0, json!(0)),
+                multisig([1, 2]),
+                multisig([3, 4]),
+            ] {
+                dispatch(&s, Some("cormorant"), "importdescriptors", &json!([import]))
+                    .await
+                    .unwrap();
             }
             if !password_first {
-                dispatch(&s, None, "setwalletspassword", &json!(["secreta"])).await.unwrap();
+                dispatch(&s, None, "setwalletspassword", &json!(["secreta"]))
+                    .await
+                    .unwrap();
             }
             let mut ids: Vec<String> = engines(&s).await.iter().map(|e| e.id()).collect();
             drop(s);
 
             let again = encryptable(&dir);
-            dispatch(&again, None, "unlockwallets", &json!(["secreta"])).await.unwrap();
+            dispatch(&again, None, "unlockwallets", &json!(["secreta"]))
+                .await
+                .unwrap();
             restore_wallets(&again).await;
             let mut back: Vec<String> = engines(&again).await.iter().map(|e| e.id()).collect();
             ids.sort();
@@ -1888,9 +2891,18 @@ mod tests {
     #[tokio::test]
     async fn an_import_waiting_behind_a_removal_does_not_start_the_wallet_again() {
         let s = Arc::new(state());
-        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"]))
+            .await
+            .unwrap();
         let pair = account(7, 0, json!(0));
-        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair.clone()])).await.unwrap();
+        dispatch(
+            &s,
+            Some("cormorant"),
+            "importdescriptors",
+            &json!([pair.clone()]),
+        )
+        .await
+        .unwrap();
         let id = engines(&s).await[0].id();
 
         let held = s.engines.write().await;
@@ -1911,25 +2923,53 @@ mod tests {
 
         let descs = s.descriptors("cormorant");
         let scanning = engines(&s).await.len();
-        assert_eq!((scanning, descs.len()), (0, 0), "removed: neither scanned nor kept half");
+        assert_eq!(
+            (scanning, descs.len()),
+            (0, 0),
+            "removed: neither scanned nor kept half"
+        );
     }
 
     #[test]
     fn an_account_added_later_takes_the_birthday_of_its_seed() {
         let s = state();
         s.create_wallet("cormorant");
-        s.import_descriptors("cormorant", [account(7, 0, json!(1739948014)), account(9, 0, json!(1600000000))].concat());
+        s.import_descriptors(
+            "cormorant",
+            [
+                account(7, 0, json!(1739948014)),
+                account(9, 0, json!(1600000000)),
+            ]
+            .concat(),
+        )
+        .unwrap();
 
         let one = account(7, 1, json!("now"));
-        s.import_descriptors("cormorant", one.clone());
-        assert_eq!(pair_birthday(&s, &one), Some(Birthday::At(1739948014)), "account 0 of the same seed");
+        s.import_descriptors("cormorant", one.clone()).unwrap();
+        assert_eq!(
+            pair_birthday(&s, &one),
+            Some(Birthday::At(1739948014)),
+            "account 0 of the same seed"
+        );
 
         let other = account(8, 1, json!("now"));
-        assert_eq!(pair_birthday(&s, &other), Some(Birthday::Now), "no account of its seed");
+        assert_eq!(
+            pair_birthday(&s, &other),
+            Some(Birthday::Now),
+            "no account of its seed"
+        );
         let zero = account(7, 0, json!("now"));
-        assert_eq!(pair_birthday(&s, &zero), Some(Birthday::Now), "account 0 asked for now");
+        assert_eq!(
+            pair_birthday(&s, &zero),
+            Some(Birthday::Now),
+            "account 0 asked for now"
+        );
         let dated = account(7, 1, json!(1800000000));
-        assert_eq!(pair_birthday(&s, &dated), Some(Birthday::At(1800000000)), "a date Sparrow gives wins");
+        assert_eq!(
+            pair_birthday(&s, &dated),
+            Some(Birthday::At(1800000000)),
+            "a date Sparrow gives wins"
+        );
     }
 
     #[test]
@@ -1944,16 +2984,105 @@ mod tests {
             e("wpkh(C/0/*)#6666", false),
         ];
         let pairs = descriptor_pairs(&entries);
-        assert_eq!(pairs, vec![vec![entries[0].clone(), entries[1].clone()], vec![entries[3].clone(), entries[4].clone()]]);
+        assert_eq!(
+            pairs,
+            vec![
+                vec![entries[0].clone(), entries[1].clone()],
+                vec![entries[3].clone(), entries[4].clone()]
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn offline_chain_does_not_advertise_a_complete_sync() {
+        let info = dispatch(&state(), None, "getblockchaininfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(info["initialblockdownload"], true);
+        assert_eq!(info["header_status"], "offline");
+        assert!(info["verificationprogress"].as_f64().unwrap() < 1.0);
+        assert!(!info["warnings"].as_array().unwrap().is_empty());
+    }
+
+    #[tokio::test]
+    async fn block_rpcs_only_return_data_from_the_selected_chain() {
+        for name in ["mainnet", "signet", "testnet4", "regtest"] {
+            let s = AppState::new(name, "u", "p", vec![], None, None, None);
+            let genesis = genesis_block(s.network_kind);
+            let hash = json!(genesis.block_hash());
+            assert_eq!(
+                dispatch(&s, None, "getblockhash", &json!([0]))
+                    .await
+                    .unwrap(),
+                hash
+            );
+            let header = dispatch(&s, None, "getblockheader", &json!([hash]))
+                .await
+                .unwrap();
+            assert_eq!(header["time"], json!(genesis.header.time));
+            assert_eq!(
+                dispatch(&s, None, "getblockheader", &json!([hash, false]))
+                    .await
+                    .unwrap(),
+                consensus::encode::serialize_hex(&genesis.header)
+            );
+            assert!(header.get("previousblockhash").is_none());
+            assert_eq!(
+                dispatch(
+                    &s,
+                    None,
+                    "getblockstats",
+                    &json!([hash, ["height", "blockhash"]])
+                )
+                .await
+                .unwrap(),
+                json!({"height":0,"blockhash":hash})
+            );
+            assert!(
+                dispatch(&s, None, "getblockstats", &json!([0]))
+                    .await
+                    .is_err()
+            );
+            for height in [json!(-1), json!(1), json!(4294967296_u64)] {
+                assert_eq!(
+                    dispatch(&s, None, "getblockhash", &json!([height]))
+                        .await
+                        .unwrap_err()
+                        .code,
+                    -8
+                );
+            }
+            for (text, code) in [("bad".to_owned(), -8), ("01".repeat(32), -5)] {
+                assert_eq!(
+                    dispatch(&s, None, "getblockheader", &json!([text]))
+                        .await
+                        .unwrap_err()
+                        .code,
+                    code
+                );
+            }
+        }
     }
 
     #[tokio::test]
     async fn getrawmempool_verbose_is_an_object_and_unknown_txs_are_not_found() {
         let s = state();
-        assert_eq!(dispatch(&s, None, "getrawmempool", &json!([])).await.unwrap(), json!([]));
-        assert_eq!(dispatch(&s, None, "getrawmempool", &json!([true])).await.unwrap(), json!({}));
+        assert_eq!(
+            dispatch(&s, None, "getrawmempool", &json!([]))
+                .await
+                .unwrap(),
+            json!([])
+        );
+        assert_eq!(
+            dispatch(&s, None, "getrawmempool", &json!([true]))
+                .await
+                .unwrap(),
+            json!({})
+        );
         let txid = "8a9cc9253407b3f5842a3a7bd1308f9ae84a79c51126af48abe5ec16284c8cdf";
-        let err = dispatch(&s, None, "getrawtransaction", &json!([txid, true])).await.unwrap_err();
+        let err = dispatch(&s, None, "getrawtransaction", &json!([txid, true]))
+            .await
+            .unwrap_err();
         assert_eq!(err.code, -5);
     }
 
@@ -1979,12 +3108,20 @@ mod tests {
 
     #[test]
     fn within_a_block_a_spend_comes_after_the_transaction_it_spends() {
-        use bdk_wallet::bitcoin::{absolute, transaction, Amount, OutPoint, ScriptBuf, TxIn, TxOut};
+        use bdk_wallet::bitcoin::{
+            Amount, OutPoint, ScriptBuf, TxIn, TxOut, absolute, transaction,
+        };
         let tx = |prev: OutPoint, lock: u32| Transaction {
             version: transaction::Version::TWO,
             lock_time: absolute::LockTime::from_consensus(lock),
-            input: vec![TxIn { previous_output: prev, ..Default::default() }],
-            output: vec![TxOut { value: Amount::from_sat(1_000), script_pubkey: ScriptBuf::new() }],
+            input: vec![TxIn {
+                previous_output: prev,
+                ..Default::default()
+            }],
+            output: vec![TxOut {
+                value: Amount::from_sat(1_000),
+                script_pubkey: ScriptBuf::new(),
+            }],
         };
         let parent = tx(OutPoint::null(), 1);
         // A child whose txid sorts before its parent's, so txid order alone would be wrong.
@@ -1993,7 +3130,12 @@ mod tests {
             .find(|c| c.compute_txid() < parent.compute_txid())
             .unwrap();
         let other = tx(OutPoint::null(), 2);
-        let txs = vec![info(&child, Some(10)), info(&parent, Some(10)), info(&other, Some(11)), info(&other, Some(11))];
+        let txs = vec![
+            info(&child, Some(10)),
+            info(&parent, Some(10)),
+            info(&other, Some(11)),
+            info(&other, Some(11)),
+        ];
         let idx = block_indexes(&txs);
         assert!(idx[&parent.compute_txid()] < idx[&child.compute_txid()]);
         assert_eq!(idx[&other.compute_txid()], 1, "each block counts from 1");
@@ -2009,12 +3151,20 @@ mod tests {
 
     #[test]
     fn a_verbose_transaction_carries_the_decoded_fields_cormorant_reads() {
-        use bdk_wallet::bitcoin::{absolute, transaction, Amount, OutPoint, ScriptBuf, TxIn, TxOut};
+        use bdk_wallet::bitcoin::{
+            Amount, OutPoint, ScriptBuf, TxIn, TxOut, absolute, transaction,
+        };
         let tx = Transaction {
             version: transaction::Version::TWO,
             lock_time: absolute::LockTime::from_consensus(800_000),
-            input: vec![TxIn { previous_output: OutPoint::null(), ..Default::default() }],
-            output: vec![TxOut { value: Amount::from_sat(1_000), script_pubkey: ScriptBuf::new() }],
+            input: vec![TxIn {
+                previous_output: OutPoint::null(),
+                ..Default::default()
+            }],
+            output: vec![TxOut {
+                value: Amount::from_sat(1_000),
+                script_pubkey: ScriptBuf::new(),
+            }],
         };
         let d = decoded_tx(&consensus::encode::serialize_hex(&tx)).unwrap();
         assert_eq!(d["txid"], json!(tx.compute_txid().to_string()));
@@ -2028,37 +3178,142 @@ mod tests {
     #[test]
     fn the_fingerprint_is_the_one_in_the_key_origin() {
         let key = DESC_A.trim_start_matches("wpkh(");
-        assert_eq!(fingerprint_of(&format!("wpkh([73C5DA0A/84h/1h/0h]{key}")).as_deref(), Some("73c5da0a"));
-        assert_eq!(fingerprint_of(&format!("wpkh([73c5da0a]{key}")).as_deref(), Some("73c5da0a"));
+        assert_eq!(
+            fingerprint_of(&format!("wpkh([73C5DA0A/84h/1h/0h]{key}")).as_deref(),
+            Some("73c5da0a")
+        );
+        assert_eq!(
+            fingerprint_of(&format!("wpkh([73c5da0a]{key}")).as_deref(),
+            Some("73c5da0a")
+        );
         assert_eq!(fingerprint_of(DESC_A), None);
-        assert_eq!(fingerprint_of("wpkh([zz/84h]xpub)"), None, "not a fingerprint");
+        assert_eq!(
+            fingerprint_of("wpkh([zz/84h]xpub)"),
+            None,
+            "not a fingerprint"
+        );
+    }
+
+    #[tokio::test]
+    async fn integrity_export_only_contains_public_status_and_aggregate_scan_counts() {
+        use crate::own_node::OwnNode;
+        let directory = vault_dir("private-diagnostic");
+        let node = OwnNode {
+            host: "private-host.example".into(),
+            port: 19444,
+        };
+        let mut state = AppState::with_peer_book(
+            "regtest",
+            "secret-user",
+            "secret-password",
+            crate::peer_book::PeerBook::restricted(node.clone()),
+            None,
+            Some(directory.clone()),
+            Some("127.0.0.1:39050".parse().unwrap()),
+        );
+        state.node_settings_dir = Some(directory.clone());
+        *state.node_settings.lock().unwrap() = crate::own_node::Settings {
+            exclusive: Some(node.clone()),
+            preferred: None,
+            saved: vec![node.clone()],
+        };
+        state.create_wallet("private-wallet-name");
+        let mut descriptors = account(12, 0, json!(125));
+        for d in &mut descriptors {
+            d["range"] = json!(4);
+        }
+        dispatch(
+            &state,
+            Some("private-wallet-name"),
+            "importdescriptors",
+            &json!([descriptors]),
+        )
+        .await
+        .unwrap();
+        let engine = engines(&state).await.pop().unwrap();
+        engine.begin_gap(173);
+        let status = dispatch(&state, None, "exportjson", &json!(["integrity"]))
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            json!({
+                "schema_version": 1, "nido_version": env!("CARGO_PKG_VERSION"), "network": "regtest",
+                "headers": {"height": null, "state":"offline", "writes_pending":null},
+                "filter_store": {"enabled":false,"tip_height":null},
+                "connection":{"node_mode":"exclusive", "tor_mode":"proxy"},
+                "wallet_scan_counts":{"synced":0,"scanning":0,"queued":1,"filling":0,"invalid_chain":0,"persistence_error":0}
+            })
+        );
+        let personal = dispatch(&state, None, "exportjson", &json!(["node-settings"]))
+            .await
+            .unwrap();
+        assert_eq!(
+            personal,
+            json!({
+                "schema_version":1, "network":"regtest", "exclusive": node, "preferred":null, "saved":[node]
+            })
+        );
+        assert_eq!(
+            dispatch(&state, None, "exportjson", &json!(["integrity", true]))
+                .await
+                .unwrap_err()
+                .code,
+            -8
+        );
+        assert_eq!(
+            dispatch(&state, None, "exportjson", &json!(["logs"]))
+                .await
+                .unwrap_err()
+                .code,
+            -8
+        );
+        std::fs::remove_dir_all(directory).unwrap();
     }
 
     #[tokio::test]
     async fn the_page_gets_the_anonymous_log_and_only_the_app_saves_it() {
         let dir = vault_dir("registro");
-        std::fs::write(dir.join("registro.log"), "cabeceras sincronizadas hasta 900000\n").unwrap();
+        std::fs::write(
+            dir.join("registro.log"),
+            "cabeceras sincronizadas hasta 900000\n",
+        )
+        .unwrap();
         let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
         let logs = dispatch(&s, None, "getlogs", &json!([])).await.unwrap();
-        assert_eq!(logs, json!({ "text": "cabeceras sincronizadas hasta 900000\n" }));
-        let refused = dispatch(&s, None, "savelogs", &json!(["nido-registro.log"])).await.unwrap_err();
-        assert_eq!((refused.code, refused.message.as_str()), (-8, "Only Nido's app saves the log: download it from the page"));
+        assert_eq!(
+            logs,
+            json!({ "text": "cabeceras sincronizadas hasta 900000\n" })
+        );
+        let refused = dispatch(&s, None, "savelogs", &json!(["nido-registro.log"]))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (refused.code, refused.message.as_str()),
+            (
+                -8,
+                "Only Nido's app saves the log: download it from the page"
+            )
+        );
         let none = AppState::new("regtest", "u", "p", vec![], None, None, None);
-        assert_eq!(dispatch(&none, None, "getlogs", &json!([])).await.unwrap(), json!({ "text": "" }));
+        assert_eq!(
+            dispatch(&none, None, "getlogs", &json!([])).await.unwrap(),
+            json!({ "text": "" })
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[test]
     fn a_saved_log_never_replaces_a_file_nor_leaves_its_folder() {
         let dir = vault_dir("descargas");
-        let first = save_log(&dir, "nido-registro-2026-11-09.log", "uno").unwrap();
-        let second = save_log(&dir, "nido-registro-2026-11-09.log", "dos").unwrap();
+        let first = save_download(&dir, "nido-registro-2026-11-09.log", "uno").unwrap();
+        let second = save_download(&dir, "nido-registro-2026-11-09.log", "dos").unwrap();
         assert_eq!(first, dir.join("nido-registro-2026-11-09.log"));
         assert_eq!(second, dir.join("nido-registro-2026-11-09-2.log"));
         assert_eq!(std::fs::read_to_string(&first).unwrap(), "uno");
         assert_eq!(std::fs::read_to_string(&second).unwrap(), "dos");
         for name in ["../fuera.log", "a/b.log", "", ".log"] {
-            assert!(save_log(&dir, name, "x").is_err(), "{name}");
+            assert!(save_download(&dir, name, "x").is_err(), "{name}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2066,41 +3321,172 @@ mod tests {
     #[test]
     fn a_full_scan_starts_where_the_address_type_could_first_be_paid() {
         let main = Network::Bitcoin;
-        assert_eq!(full_scan_from("wpkh(X/0/*)", main), (481_824, 1_503_446_400));
-        assert_eq!(full_scan_from("sh(wpkh(X/0/*))", main), (481_824, 1_503_446_400));
-        assert_eq!(full_scan_from("wsh(multi(2,X/0/*,Y/0/*))", main), (481_824, 1_503_446_400));
+        assert_eq!(
+            full_scan_from("wpkh(X/0/*)", main),
+            (481_824, 1_503_446_400)
+        );
+        assert_eq!(
+            full_scan_from("sh(wpkh(X/0/*))", main),
+            (481_824, 1_503_446_400)
+        );
+        assert_eq!(
+            full_scan_from("wsh(multi(2,X/0/*,Y/0/*))", main),
+            (481_824, 1_503_446_400)
+        );
         assert_eq!(full_scan_from("tr(X/0/*)", main), (709_632, 1_636_761_600));
-        assert_eq!(full_scan_from("pkh(X/0/*)", main), (0, 0), "legacy: from the start of the chain");
-        assert_eq!(full_scan_from("wpkh(X/0/*)", Network::Signet), (0, 0), "other chains: from their start");
+        assert_eq!(
+            full_scan_from("pkh(X/0/*)", main),
+            (0, 0),
+            "legacy: from the start of the chain"
+        );
+        assert_eq!(
+            full_scan_from("wpkh(X/0/*)", Network::Signet),
+            (0, 0),
+            "other chains: from their start"
+        );
+    }
+
+    #[tokio::test]
+    async fn gui_range_expansion_replays_from_the_birthday_and_survives_restart() {
+        let dir = vault_dir("gui-range");
+        let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        let mut pair = account(9, 0, json!(12345));
+        pair[0]["range"] = json!([4, 10]);
+        pair[1]["range"] = json!([3, 8]);
+        for owner in ["first", "second"] {
+            s.create_wallet(owner);
+            dispatch(&s, Some(owner), "importdescriptors", &json!([pair]))
+                .await
+                .unwrap();
+        }
+        let engine = engines(&s).await[0].clone();
+        let id = engine.id();
+        let status = dispatch(&s, None, "getscanstatus", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            status[0]["ranges"]["receive"],
+            json!({"start": 4, "end": 10})
+        );
+        assert_eq!(status[0]["ranges"]["change"], json!({"start": 3, "end": 8}));
+        assert_eq!(status[0]["watched_ranges"], status[0]["ranges"]);
+        assert_eq!(status[0]["range_max"], 999_999);
+        assert!(!status.to_string().contains("tpub"));
+
+        for invalid in [
+            json!([id, [5, 15], [3, 8]]),
+            json!([id, [0, 15], [3, 7]]),
+            json!([id, [4, 10], [3, 8]]),
+            json!([id, 1_000_000, [3, 9]]),
+            json!([id, null, [3, 9]]),
+        ] {
+            assert_eq!(
+                dispatch(&s, None, "expandwalletranges", &invalid)
+                    .await
+                    .unwrap_err()
+                    .code,
+                -8
+            );
+            assert_eq!(s.descriptors("first"), pair);
+            assert!(Arc::ptr_eq(&engine, &engines(&s).await[0]));
+        }
+
+        let result = dispatch(
+            &s,
+            None,
+            "expandwalletranges",
+            &json!([id, [0, 15], [3, 8]]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, json!({"wallet": id}));
+        let expanded = engines(&s).await[0].clone();
+        assert!(!Arc::ptr_eq(&engine, &expanded));
+        assert_eq!(expanded.scan_from().height, engine.start_height());
+        assert!(expanded.is_recovering());
+        pair[0]["range"] = json!([0, 15]);
+        for owner in ["first", "second"] {
+            assert_eq!(s.descriptors(owner), pair);
+        }
+        drop(s);
+        let reopened = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        restore_wallets(&reopened).await;
+        let status = dispatch(&reopened, None, "getscanstatus", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(status[0]["wallet"], id);
+        assert_eq!(status[0]["start"], engine.start_height());
+        assert_eq!(
+            status[0]["ranges"]["receive"],
+            json!({"start": 0, "end": 15})
+        );
+        assert_eq!(status[0]["ranges"]["change"], json!({"start": 3, "end": 8}));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
     async fn a_wallet_is_scanned_again_from_where_its_address_type_starts() {
         let dir = vault_dir("reescanear");
         let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
-        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
-        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([account(7, 0, json!("now"))])).await.unwrap();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"]))
+            .await
+            .unwrap();
+        dispatch(
+            &s,
+            Some("cormorant"),
+            "importdescriptors",
+            &json!([account(7, 0, json!("now"))]),
+        )
+        .await
+        .unwrap();
         let id = engines(&s).await[0].id();
-        let status = dispatch(&s, None, "getscanstatus", &json!([])).await.unwrap();
-        assert_eq!((&status[0]["start"], &status[0]["full_from"]), (&json!(0), &json!(0)), "{status}");
+        let status = dispatch(&s, None, "getscanstatus", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            (&status[0]["start"], &status[0]["full_from"]),
+            (&json!(0), &json!(0)),
+            "{status}"
+        );
 
-        let unknown = dispatch(&s, None, "rescanwallet", &json!(["0000000000000000"])).await.unwrap_err();
-        assert_eq!((unknown.code, unknown.message.as_str()), (-18, "Unknown wallet: use an id from getscanstatus"));
+        let unknown = dispatch(&s, None, "rescanwallet", &json!(["0000000000000000"]))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (unknown.code, unknown.message.as_str()),
+            (-18, "Unknown wallet: use an id from getscanstatus")
+        );
 
-        let r = dispatch(&s, None, "rescanwallet", &json!([id])).await.unwrap();
+        let r = dispatch(&s, None, "rescanwallet", &json!([id]))
+            .await
+            .unwrap();
         assert_eq!(r, json!({ "wallet": id, "from": 0 }));
         // The earlier birthday is kept with its descriptors, so a restart scans from it too.
-        let descs = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false])).await.unwrap();
-        let stamps: Vec<&Value> = descs["descriptors"].as_array().unwrap().iter().map(|d| &d["timestamp"]).collect();
+        let descs = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false]))
+            .await
+            .unwrap();
+        let stamps: Vec<&Value> = descs["descriptors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|d| &d["timestamp"])
+            .collect();
         assert_eq!(stamps, vec![&json!(0), &json!(0)]);
         assert_eq!(engines(&s).await.len(), 1, "still one wallet");
 
         // Already from there, a plain request keeps the wallet and what it found.
         let before = engines(&s).await[0].clone();
-        dispatch(&s, None, "rescanwallet", &json!([id])).await.unwrap();
-        assert!(Arc::ptr_eq(&before, &engines(&s).await[0]), "same wallet, not scanned again");
+        dispatch(&s, None, "rescanwallet", &json!([id]))
+            .await
+            .unwrap();
+        assert!(
+            Arc::ptr_eq(&before, &engines(&s).await[0]),
+            "same wallet, not scanned again"
+        );
         // Forced, it drops what Nido saved of it and scans it again from the same start.
-        let r = dispatch(&s, None, "rescanwallet", &json!([id, true])).await.unwrap();
+        let r = dispatch(&s, None, "rescanwallet", &json!([id, true]))
+            .await
+            .unwrap();
         assert_eq!(r, json!({ "wallet": id, "from": 0 }));
         let after = engines(&s).await;
         assert_eq!(after.len(), 1, "still one wallet");
@@ -2117,7 +3503,11 @@ mod tests {
         let cp = compute_checkpoint(&s, &entries, "wpkh(xpub/0/*)").await;
         assert_eq!(cp, HashCheckpoint::segwit_activation());
         let cp = compute_checkpoint(&s, &[json!({"desc": "tr(xpub/0/*)"})], "tr(xpub/0/*)").await;
-        assert_eq!(cp, HashCheckpoint::taproot_activation(), "no birthday either");
+        assert_eq!(
+            cp,
+            HashCheckpoint::taproot_activation(),
+            "no birthday either"
+        );
         let cp = compute_checkpoint(&s, &[json!({"desc": "pkh(xpub/0/*)"})], "pkh(xpub/0/*)").await;
         assert_eq!(cp.height, 0);
     }
@@ -2130,7 +3520,7 @@ mod tests {
             &DESC_A.replace("/0/*", "/1/*"),
             Network::Regtest,
             HashCheckpoint::from_genesis(Network::Regtest),
-            10,
+            [DescriptorRange { start: 0, end: 9 }; 2],
             None,
             s.scanner.link(),
         )
@@ -2139,33 +3529,51 @@ mod tests {
         let first = engine.first_address().await;
         s.engines.write().await.push(Arc::new(engine));
 
-        let status = dispatch(&s, None, "getscanstatus", &json!([])).await.unwrap();
+        let status = dispatch(&s, None, "getscanstatus", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(status[0]["name"], Value::Null);
         assert_eq!(status[0]["type"], json!("Native Segwit (P2WPKH)"));
         assert_eq!(status[0]["first_address"], json!(first));
-        assert_eq!(status[0]["fingerprint"], Value::Null, "no key origin, no fingerprint");
+        assert_eq!(
+            status[0]["fingerprint"],
+            Value::Null,
+            "no key origin, no fingerprint"
+        );
         assert!(first.starts_with("bcrt1q"), "{first}");
         assert_eq!(status[0]["balance_sat"], json!(0));
         assert_eq!(status[0]["txs"], json!(0));
         assert_eq!(status[0]["blocks_fetched"], json!(0));
         assert_eq!(status[0]["blocks_with_txs"], json!(0));
 
-        let set = dispatch(&s, None, "setwalletname", &json!([id, " Abandon about "])).await.unwrap();
+        let set = dispatch(&s, None, "setwalletname", &json!([id, " Abandon about "]))
+            .await
+            .unwrap();
         assert_eq!(set, json!({"wallet": id, "name": "Abandon about"}));
-        let status = dispatch(&s, None, "getscanstatus", &json!([])).await.unwrap();
+        let status = dispatch(&s, None, "getscanstatus", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(status[0]["name"], json!("Abandon about"));
 
-        let unknown = dispatch(&s, None, "setwalletname", &json!(["0000", "x"])).await.unwrap_err();
+        let unknown = dispatch(&s, None, "setwalletname", &json!(["0000", "x"]))
+            .await
+            .unwrap_err();
         assert_eq!(unknown.code, -18);
-        let long = dispatch(&s, None, "setwalletname", &json!([id, "n".repeat(65)])).await.unwrap_err();
+        let long = dispatch(&s, None, "setwalletname", &json!([id, "n".repeat(65)]))
+            .await
+            .unwrap_err();
         assert_eq!(long.code, -8);
-        let cleared = dispatch(&s, None, "setwalletname", &json!([id, ""])).await.unwrap();
+        let cleared = dispatch(&s, None, "setwalletname", &json!([id, ""]))
+            .await
+            .unwrap();
         assert_eq!(cleared["name"], Value::Null);
     }
 
     #[tokio::test]
     async fn rpc_auth_returns_the_credentials_sparrow_needs() {
-        let auth = dispatch(&state(), None, "getrpcauth", &json!([])).await.unwrap();
+        let auth = dispatch(&state(), None, "getrpcauth", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(auth, json!({"user": "u", "password": "p"}));
     }
 
@@ -2189,16 +3597,22 @@ mod tests {
 
     #[tokio::test]
     async fn outside_the_app_the_password_is_fixed() {
-        let err = dispatch(&state(), None, "setrpcpassword", &json!(["nueva"])).await.unwrap_err();
+        let err = dispatch(&state(), None, "setrpcpassword", &json!(["nueva"]))
+            .await
+            .unwrap_err();
         assert_eq!(err.code, -8);
-        let info = dispatch(&state(), None, "getappinfo", &json!([])).await.unwrap();
+        let info = dispatch(&state(), None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(info["password_changeable"], json!(false));
         assert!(crate::rpc::authorized(&state(), &basic("u:p")));
     }
 
     #[tokio::test]
     async fn the_app_info_says_which_version_runs_even_while_locked() {
-        let info = dispatch(&state(), None, "getappinfo", &json!([])).await.unwrap();
+        let info = dispatch(&state(), None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(info["version"], json!(env!("CARGO_PKG_VERSION")));
         assert!(ALLOWED_WHILE_LOCKED.contains(&"getappinfo"));
     }
@@ -2213,17 +3627,34 @@ mod tests {
         let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
         assert_eq!(info["password_changeable"], json!(true));
 
-        for bad in [json!([""]), json!(["  "]), json!([" lead"]), json!(["trail "]), json!([]), json!([7])] {
-            let err = dispatch(&s, None, "setrpcpassword", &bad).await.unwrap_err();
+        for bad in [
+            json!([""]),
+            json!(["  "]),
+            json!([" lead"]),
+            json!(["trail "]),
+            json!([]),
+            json!([7]),
+        ] {
+            let err = dispatch(&s, None, "setrpcpassword", &bad)
+                .await
+                .unwrap_err();
             assert_eq!(err.code, -8, "{bad}");
         }
-        assert!(crate::rpc::authorized(&s, &basic("u:p")), "a refused change keeps the old one");
+        assert!(
+            crate::rpc::authorized(&s, &basic("u:p")),
+            "a refused change keeps the old one"
+        );
         assert_eq!(crate::desktop::saved_password(&base), None);
 
-        dispatch(&s, None, "setrpcpassword", &json!(["nueva clave"])).await.unwrap();
+        dispatch(&s, None, "setrpcpassword", &json!(["nueva clave"]))
+            .await
+            .unwrap();
         assert!(crate::rpc::authorized(&s, &basic("u:nueva clave")));
         assert!(!crate::rpc::authorized(&s, &basic("u:p")));
-        assert_eq!(crate::desktop::saved_password(&base).as_deref(), Some("nueva clave"));
+        assert_eq!(
+            crate::desktop::saved_password(&base).as_deref(),
+            Some("nueva clave")
+        );
         let auth = dispatch(&s, None, "getrpcauth", &json!([])).await.unwrap();
         assert_eq!(auth["password"], json!("nueva clave"));
         std::fs::remove_dir_all(&base).unwrap();
@@ -2231,18 +3662,30 @@ mod tests {
 
     #[tokio::test]
     async fn outside_the_app_the_network_is_fixed() {
-        let info = dispatch(&state(), None, "getappinfo", &json!([])).await.unwrap();
+        let info = dispatch(&state(), None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(info["switchable"], json!(false));
         assert_eq!(info["network"], json!("regtest"));
-        let err = dispatch(&state(), None, "setnetwork", &json!(["signet"])).await.unwrap_err();
+        let err = dispatch(&state(), None, "setnetwork", &json!(["signet"]))
+            .await
+            .unwrap_err();
         assert_eq!(err.code, -8);
     }
 
     #[tokio::test]
     async fn on_tails_the_app_moves_its_data_to_the_persistent_folder_and_restarts() {
-        let info = dispatch(&state(), None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tails"], json!(null), "outside Tails nothing is offered");
-        let err = dispatch(&state(), None, "usepersistent", &json!([])).await.unwrap_err();
+        let info = dispatch(&state(), None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            info["tails"],
+            json!(null),
+            "outside Tails nothing is offered"
+        );
+        let err = dispatch(&state(), None, "usepersistent", &json!([]))
+            .await
+            .unwrap_err();
         assert_eq!(err.code, -8);
 
         let mut s = AppState::new("mainnet", "u", "p", vec![], None, None, None);
@@ -2250,7 +3693,9 @@ mod tests {
         let s = Arc::new(s);
         let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
         assert_eq!(info["tails"], json!("missing"));
-        let err = dispatch(&s, None, "usepersistent", &json!([])).await.unwrap_err();
+        let err = dispatch(&s, None, "usepersistent", &json!([]))
+            .await
+            .unwrap_err();
         assert_eq!(err.code, -8, "no Persistent Folder to move to");
         assert!(!s.restart.load(std::sync::atomic::Ordering::SeqCst));
 
@@ -2260,7 +3705,9 @@ mod tests {
         let s = Arc::new(s);
         let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
         assert_eq!(info["tails"], json!("available"));
-        let reply = dispatch(&s, None, "usepersistent", &json!([])).await.unwrap();
+        let reply = dispatch(&s, None, "usepersistent", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(reply, json!({"restarting": true}));
         assert_eq!(*s.move_to.lock().unwrap(), Some(folder));
         assert!(s.restart.load(std::sync::atomic::Ordering::SeqCst));
@@ -2270,7 +3717,9 @@ mod tests {
 
         let mut s = AppState::new("mainnet", "u", "p", vec![], None, None, None);
         s.tails = Some(crate::desktop::TailsStorage::Persistent);
-        let info = dispatch(&Arc::new(s), None, "getappinfo", &json!([])).await.unwrap();
+        let info = dispatch(&Arc::new(s), None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(info["tails"], json!("persistent"));
     }
 
@@ -2279,7 +3728,10 @@ mod tests {
         let base = std::env::temp_dir().join(format!("nido-switch-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
         let mut s = AppState::new("mainnet", "u", "p", vec![], None, None, None);
-        s.desktop = Some(crate::state::Desktop { base: base.clone(), supervised: true });
+        s.desktop = Some(crate::state::Desktop {
+            base: base.clone(),
+            supervised: true,
+        });
         let s = Arc::new(s);
 
         let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
@@ -2288,15 +3740,27 @@ mod tests {
         assert_eq!(info["networks"], json!(["mainnet", "testnet4", "signet"]));
         assert_eq!(info["ports"]["signet"], json!(38335));
 
-        let unknown = dispatch(&s, None, "setnetwork", &json!(["regtest"])).await.unwrap_err();
+        let unknown = dispatch(&s, None, "setnetwork", &json!(["regtest"]))
+            .await
+            .unwrap_err();
         assert_eq!(unknown.code, -8);
-        let same = dispatch(&s, None, "setnetwork", &json!(["mainnet"])).await.unwrap();
+        let same = dispatch(&s, None, "setnetwork", &json!(["mainnet"]))
+            .await
+            .unwrap();
         assert_eq!(same["restarting"], json!(false));
         assert!(!s.restart.load(std::sync::atomic::Ordering::SeqCst));
 
-        let reply = dispatch(&s, None, "setnetwork", &json!(["signet"])).await.unwrap();
-        assert_eq!(reply, json!({"network": "signet", "port": 38335, "restarting": true}));
-        assert_eq!(crate::desktop::saved_network(&base).as_deref(), Some("signet"));
+        let reply = dispatch(&s, None, "setnetwork", &json!(["signet"]))
+            .await
+            .unwrap();
+        assert_eq!(
+            reply,
+            json!({"network": "signet", "port": 38335, "restarting": true})
+        );
+        assert_eq!(
+            crate::desktop::saved_network(&base).as_deref(),
+            Some("signet")
+        );
         assert!(s.restart.load(std::sync::atomic::Ordering::SeqCst));
         tokio::time::timeout(std::time::Duration::from_secs(1), s.shutdown.notified())
             .await
@@ -2305,8 +3769,19 @@ mod tests {
     }
 
     fn encryptable(dir: &std::path::Path) -> AppState {
-        let mut s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.to_path_buf()), None);
-        s.vault = Some(crate::vault::Vault::open(dir.to_path_buf(), vec![dir.to_path_buf()]));
+        let mut s = AppState::new(
+            "regtest",
+            "u",
+            "p",
+            vec![],
+            None,
+            Some(dir.to_path_buf()),
+            None,
+        );
+        s.vault = Some(crate::vault::Vault::open(
+            dir.to_path_buf(),
+            vec![dir.to_path_buf()],
+        ));
         s.names.reload();
         s
     }
@@ -2322,44 +3797,182 @@ mod tests {
     async fn without_a_data_dir_there_is_nothing_to_encrypt() {
         let s = state();
         let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!((info["encryptable"].clone(), info["encrypted"].clone(), info["locked"].clone()), (json!(false), json!(false), json!(false)));
-        let err = dispatch(&s, None, "setwalletspassword", &json!(["secreta"])).await.unwrap_err();
+        assert_eq!(
+            (
+                info["encryptable"].clone(),
+                info["encrypted"].clone(),
+                info["locked"].clone()
+            ),
+            (json!(false), json!(false), json!(false))
+        );
+        let err = dispatch(&s, None, "setwalletspassword", &json!(["secreta"]))
+            .await
+            .unwrap_err();
         assert_eq!(err.code, -8);
-        assert_eq!(dispatch(&s, None, "listwallets", &json!([])).await.unwrap(), json!([]));
+        assert_eq!(
+            dispatch(&s, None, "listwallets", &json!([])).await.unwrap(),
+            json!([])
+        );
     }
 
     #[tokio::test]
     async fn encrypted_wallets_wait_for_their_password_and_sparrow_is_told_why() {
         let dir = vault_dir("espera");
-        std::fs::write(dir.join("nido.log"), "rellenando las alturas 840000 a 840100").unwrap();
+        std::fs::write(
+            dir.join("nido.log"),
+            "rellenando las alturas 840000 a 840100",
+        )
+        .unwrap();
         let s = encryptable(&dir);
         s.create_wallet("cormorant");
         s.names.set("0123456789abcdef", "Ahorros").unwrap();
-        let reply = dispatch(&s, None, "setwalletspassword", &json!(["secreta"])).await.unwrap();
+        let reply = dispatch(&s, None, "setwalletspassword", &json!(["secreta"]))
+            .await
+            .unwrap();
         assert_eq!(reply, json!({"encrypted": true}));
-        assert!(!dir.join("nido.log").exists(), "the log told the heights scanned");
-        let raw = String::from_utf8_lossy(&std::fs::read(dir.join("core-wallets.json")).unwrap()).to_string();
+        assert!(
+            !dir.join("nido.log").exists(),
+            "the log told the heights scanned"
+        );
+        let raw = String::from_utf8_lossy(&std::fs::read(dir.join("core-wallets.json")).unwrap())
+            .to_string();
         assert!(!raw.contains("cormorant"));
 
         // Opened again.
         let s = encryptable(&dir);
         let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!((info["encrypted"].clone(), info["locked"].clone()), (json!(true), json!(true)));
-        for method in ["getblockchaininfo", "listwallets", "getnetworkinfo", "setwalletspassword"] {
+        assert_eq!(
+            (info["encrypted"].clone(), info["locked"].clone()),
+            (json!(true), json!(true))
+        );
+        for method in [
+            "getblockchaininfo",
+            "listwallets",
+            "getnetworkinfo",
+            "setwalletspassword",
+        ] {
             let err = dispatch(&s, None, method, &json!([])).await.unwrap_err();
-            assert_eq!((err.code, err.message.contains("locked")), (-28, true), "{method}");
+            assert_eq!(
+                (err.code, err.message.contains("locked")),
+                (-28, true),
+                "{method}"
+            );
         }
         assert_eq!(s.restore_wallets(), vec![], "nothing read while locked");
-        let wrong = dispatch(&s, None, "unlockwallets", &json!(["mala"])).await.unwrap_err();
+        let wrong = dispatch(&s, None, "unlockwallets", &json!(["mala"]))
+            .await
+            .unwrap_err();
         assert_eq!(wrong.code, -14);
         assert!(s.locked());
 
-        assert_eq!(dispatch(&s, None, "unlockwallets", &json!(["secreta"])).await.unwrap(), json!(true));
+        assert_eq!(
+            dispatch(&s, None, "unlockwallets", &json!(["secreta"]))
+                .await
+                .unwrap(),
+            json!(true)
+        );
         assert!(!s.locked());
-        tokio::time::timeout(std::time::Duration::from_secs(1), s.wait_unlocked()).await.expect("restoring starts");
+        tokio::time::timeout(std::time::Duration::from_secs(1), s.wait_unlocked())
+            .await
+            .expect("restoring starts");
         assert_eq!(s.restore_wallets(), vec![("cormorant".to_string(), vec![])]);
         assert_eq!(s.names.get("0123456789abcdef"), Some("Ahorros".to_string()));
-        assert_eq!(dispatch(&s, None, "listwallets", &json!([])).await.unwrap(), json!(["cormorant"]));
+        assert_eq!(
+            dispatch(&s, None, "listwallets", &json!([])).await.unwrap(),
+            json!(["cormorant"])
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_wallet_encryption_is_reported_and_resumes_with_the_original_password() {
+        let dir = vault_dir("cifrado-pendiente");
+        let state = encryptable(&dir);
+        state.create_wallet("ahorros");
+        let wallets = dir.join("core-wallets.json");
+        let before = std::fs::read(&wallets).unwrap();
+        let obstruction = dir.join("core-wallets.json.nuevo");
+        std::fs::create_dir(&obstruction).unwrap();
+
+        let error = dispatch(&state, None, "setwalletspassword", &json!(["secreta"]))
+            .await
+            .unwrap_err();
+        assert_eq!(error.code, -1);
+        let info = dispatch(&state, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(info["encrypted"], false);
+        assert_eq!(info["encryptionpending"], true);
+        assert_eq!(std::fs::read(&wallets).unwrap(), before);
+        // The current session keeps protecting new writes while a file is still pending.
+        crate::vault::write(&dir.join("wallet-names.json"), b"{}").unwrap();
+        assert_ne!(std::fs::read(dir.join("wallet-names.json")).unwrap(), b"{}");
+        assert_eq!(
+            dispatch(&state, None, "unlockwallets", &json!(["wrong"]))
+                .await
+                .unwrap_err()
+                .code,
+            -14
+        );
+
+        let state = encryptable(&dir);
+        assert!(state.locked());
+        assert!(crate::vault::read(&wallets).is_err());
+        assert_eq!(
+            dispatch(&state, None, "getappinfo", &json!([]))
+                .await
+                .unwrap()["encryptionpending"],
+            true
+        );
+        assert!(
+            dispatch(&state, None, "unlockwallets", &json!(["secreta"]))
+                .await
+                .is_err()
+        );
+        assert!(state.locked());
+        std::fs::remove_dir(&obstruction).unwrap();
+        dispatch(&state, None, "unlockwallets", &json!(["secreta"]))
+            .await
+            .unwrap();
+        assert_eq!(crate::vault::read(&wallets).unwrap(), before);
+        assert_ne!(std::fs::read(&wallets).unwrap(), before);
+        let info = dispatch(&state, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(info["encrypted"], true);
+        assert_eq!(info["encryptionpending"], false);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn wallet_encryption_retries_removing_private_logs_before_reporting_success() {
+        let dir = vault_dir("registro-pendiente");
+        let state = encryptable(&dir);
+        state.create_wallet("ahorros");
+        let log = dir.join("nido.log");
+        std::fs::create_dir(&log).unwrap();
+        assert!(
+            dispatch(&state, None, "setwalletspassword", &json!(["secreta"]))
+                .await
+                .is_err()
+        );
+        let info = dispatch(&state, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(info["encrypted"], false);
+        assert_eq!(info["encryptionpending"], true);
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::write(&log, "old private log").unwrap();
+        dispatch(&state, None, "unlockwallets", &json!(["secreta"]))
+            .await
+            .unwrap();
+        assert!(!log.exists());
+        assert_eq!(
+            dispatch(&state, None, "getappinfo", &json!([]))
+                .await
+                .unwrap()["encrypted"],
+            true
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2368,17 +3981,37 @@ mod tests {
         let dir = vault_dir("cambio");
         let s = encryptable(&dir);
         s.create_wallet("cormorant");
-        dispatch(&s, None, "setwalletspassword", &json!(["vieja"])).await.unwrap();
-        let wrong = dispatch(&s, None, "setwalletspassword", &json!(["nueva", "mala"])).await.unwrap_err();
+        dispatch(&s, None, "setwalletspassword", &json!(["vieja"]))
+            .await
+            .unwrap();
+        let wrong = dispatch(&s, None, "setwalletspassword", &json!(["nueva", "mala"]))
+            .await
+            .unwrap_err();
         assert_eq!(wrong.code, -14);
-        dispatch(&s, None, "setwalletspassword", &json!(["nueva", "vieja"])).await.unwrap();
+        dispatch(&s, None, "setwalletspassword", &json!(["nueva", "vieja"]))
+            .await
+            .unwrap();
 
         let s = encryptable(&dir);
-        assert_eq!(dispatch(&s, None, "unlockwallets", &json!(["vieja"])).await.unwrap_err().code, -14);
-        dispatch(&s, None, "unlockwallets", &json!(["nueva"])).await.unwrap();
-        let reply = dispatch(&s, None, "setwalletspassword", &json!(["", "nueva"])).await.unwrap();
+        assert_eq!(
+            dispatch(&s, None, "unlockwallets", &json!(["vieja"]))
+                .await
+                .unwrap_err()
+                .code,
+            -14
+        );
+        dispatch(&s, None, "unlockwallets", &json!(["nueva"]))
+            .await
+            .unwrap();
+        let reply = dispatch(&s, None, "setwalletspassword", &json!(["", "nueva"]))
+            .await
+            .unwrap();
         assert_eq!(reply, json!({"encrypted": false}));
-        assert!(std::fs::read_to_string(dir.join("core-wallets.json")).unwrap().contains("cormorant"));
+        assert!(
+            std::fs::read_to_string(dir.join("core-wallets.json"))
+                .unwrap()
+                .contains("cormorant")
+        );
         let s = encryptable(&dir);
         assert!(!s.locked());
         std::fs::remove_dir_all(&dir).unwrap();
@@ -2390,18 +4023,30 @@ mod tests {
         let s = encryptable(&dir);
         s.create_wallet("cormorant");
         s.names.set("0123456789abcdef", "Ahorros").unwrap();
-        dispatch(&s, None, "setwalletspassword", &json!(["secreta"])).await.unwrap();
-        let unlocked = dispatch(&s, None, "forgetwallets", &json!([])).await.unwrap_err();
+        dispatch(&s, None, "setwalletspassword", &json!(["secreta"]))
+            .await
+            .unwrap();
+        let unlocked = dispatch(&s, None, "forgetwallets", &json!([]))
+            .await
+            .unwrap_err();
         assert_eq!(unlocked.code, -8, "open wallets are not deleted by mistake");
 
         let s = encryptable(&dir);
-        assert_eq!(dispatch(&s, None, "forgetwallets", &json!([])).await.unwrap(), json!(true));
+        assert_eq!(
+            dispatch(&s, None, "forgetwallets", &json!([]))
+                .await
+                .unwrap(),
+            json!(true)
+        );
         assert!(!s.locked());
         let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
         assert_eq!(info["encrypted"], json!(false));
         assert!(!dir.join("core-wallets.json").exists() && !dir.join("wallet-names.json").exists());
         assert_eq!(s.names.get("0123456789abcdef"), None);
-        assert_eq!(dispatch(&s, None, "listwallets", &json!([])).await.unwrap(), json!([]));
+        assert_eq!(
+            dispatch(&s, None, "listwallets", &json!([])).await.unwrap(),
+            json!([])
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2414,19 +4059,41 @@ mod tests {
         let dir = vault_dir("oferta");
         let app = || {
             let mut s = encryptable(&dir);
-            s.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: true });
+            s.desktop = Some(crate::state::Desktop {
+                base: dir.clone(),
+                supervised: true,
+            });
             s
         };
         let s = app();
         let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(offer(&info), (json!(true), json!(false)), "first opened: nothing in plain text yet");
+        assert_eq!(
+            offer(&info),
+            (json!(true), json!(false)),
+            "first opened: nothing in plain text yet"
+        );
         s.create_wallet("cormorant");
         let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(offer(&info), (json!(true), json!(true)), "wallets kept in plain text");
+        assert_eq!(
+            offer(&info),
+            (json!(true), json!(true)),
+            "wallets kept in plain text"
+        );
 
-        assert_eq!(dispatch(&s, None, "skipwalletspassword", &json!([])).await.unwrap(), json!(true));
-        let info = dispatch(&app(), None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["offerpassword"], json!(false), "not offered again once skipped");
+        assert_eq!(
+            dispatch(&s, None, "skipwalletspassword", &json!([]))
+                .await
+                .unwrap(),
+            json!(true)
+        );
+        let info = dispatch(&app(), None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            info["offerpassword"],
+            json!(false),
+            "not offered again once skipped"
+        );
         assert_eq!(info["encrypted"], json!(false), "skipping sets no password");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2435,13 +4102,23 @@ mod tests {
     async fn the_password_is_not_offered_again_once_set_or_removed() {
         let dir = vault_dir("oferta-puesta");
         let mut s = encryptable(&dir);
-        s.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: true });
-        dispatch(&s, None, "setwalletspassword", &json!(["secreta"])).await.unwrap();
+        s.desktop = Some(crate::state::Desktop {
+            base: dir.clone(),
+            supervised: true,
+        });
+        dispatch(&s, None, "setwalletspassword", &json!(["secreta"]))
+            .await
+            .unwrap();
         let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
         assert_eq!(offer(&info), (json!(false), json!(false)));
-        dispatch(&s, None, "setwalletspassword", &json!(["", "secreta"])).await.unwrap();
+        dispatch(&s, None, "setwalletspassword", &json!(["", "secreta"]))
+            .await
+            .unwrap();
         let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!((info["encrypted"].clone(), info["offerpassword"].clone()), (json!(false), json!(false)));
+        assert_eq!(
+            (info["encrypted"].clone(), info["offerpassword"].clone()),
+            (json!(false), json!(false))
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2449,24 +4126,54 @@ mod tests {
     async fn the_app_keeps_the_size_of_its_interface_for_every_network() {
         let dir = vault_dir("zoom");
         let app = |network: &str| {
-            let mut s = AppState::new(network, "u", "p", vec![], None, Some(dir.join(network)), None);
-            s.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: true });
+            let mut s = AppState::new(
+                network,
+                "u",
+                "p",
+                vec![],
+                None,
+                Some(dir.join(network)),
+                None,
+            );
+            s.desktop = Some(crate::state::Desktop {
+                base: dir.clone(),
+                supervised: true,
+            });
             s
         };
-        let info = dispatch(&app("signet"), None, "getappinfo", &json!([])).await.unwrap();
+        let info = dispatch(&app("signet"), None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(info["zoom"], json!(1.0), "normal size until one is chosen");
-        assert_eq!(dispatch(&app("signet"), None, "setzoom", &json!([1.4])).await.unwrap(), json!(1.4));
-        let info = dispatch(&app("bitcoin"), None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(
+            dispatch(&app("signet"), None, "setzoom", &json!([1.4]))
+                .await
+                .unwrap(),
+            json!(1.4)
+        );
+        let info = dispatch(&app("bitcoin"), None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(info["zoom"], json!(1.4), "the same size on another network");
 
         for wrong in [json!([0.2]), json!([4]), json!(["grande"]), json!([])] {
-            let e = dispatch(&app("signet"), None, "setzoom", &wrong).await.unwrap_err();
-            assert_eq!((e.code, e.message.as_str()), (-8, "The size goes from 0.5 to 3"), "{wrong}");
+            let e = dispatch(&app("signet"), None, "setzoom", &wrong)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                (e.code, e.message.as_str()),
+                (-8, "The size goes from 0.5 to 3"),
+                "{wrong}"
+            );
         }
-        let info = dispatch(&app("signet"), None, "getappinfo", &json!([])).await.unwrap();
+        let info = dispatch(&app("signet"), None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(info["zoom"], json!(1.4), "a wrong size changes nothing");
 
-        let service = dispatch(&state(), None, "setzoom", &json!([1.4])).await.unwrap_err();
+        let service = dispatch(&state(), None, "setzoom", &json!([1.4]))
+            .await
+            .unwrap_err();
         assert_eq!(service.code, -8, "only the desktop app keeps it");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2475,26 +4182,69 @@ mod tests {
     async fn the_app_keeps_its_language_for_every_network() {
         let dir = vault_dir("idioma");
         let app = |network: &str| {
-            let mut s = AppState::new(network, "u", "p", vec![], None, Some(dir.join(network)), None);
-            s.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: true });
+            let mut s = AppState::new(
+                network,
+                "u",
+                "p",
+                vec![],
+                None,
+                Some(dir.join(network)),
+                None,
+            );
+            s.desktop = Some(crate::state::Desktop {
+                base: dir.clone(),
+                supervised: true,
+            });
             s
         };
-        let info = dispatch(&app("signet"), None, "getappinfo", &json!([])).await.unwrap();
+        let info = dispatch(&app("signet"), None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(info["language"], json!(null), "none until one is chosen");
-        assert_eq!(dispatch(&app("signet"), None, "setlanguage", &json!(["en"])).await.unwrap(), json!("en"));
-        let info = dispatch(&app("bitcoin"), None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["language"], json!("en"), "the same language on another network");
+        assert_eq!(
+            dispatch(&app("signet"), None, "setlanguage", &json!(["en"]))
+                .await
+                .unwrap(),
+            json!("en")
+        );
+        let info = dispatch(&app("bitcoin"), None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            info["language"],
+            json!("en"),
+            "the same language on another network"
+        );
 
         for wrong in [json!(["fr"]), json!([1]), json!([])] {
-            let e = dispatch(&app("signet"), None, "setlanguage", &wrong).await.unwrap_err();
-            assert_eq!((e.code, e.message.as_str()), (-8, "The language is es or en"), "{wrong}");
+            let e = dispatch(&app("signet"), None, "setlanguage", &wrong)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                (e.code, e.message.as_str()),
+                (-8, "The language is es or en"),
+                "{wrong}"
+            );
         }
-        let info = dispatch(&app("signet"), None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["language"], json!("en"), "a wrong language changes nothing");
+        let info = dispatch(&app("signet"), None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            info["language"],
+            json!("en"),
+            "a wrong language changes nothing"
+        );
 
-        let service = dispatch(&state(), None, "setlanguage", &json!(["en"])).await.unwrap_err();
+        let service = dispatch(&state(), None, "setlanguage", &json!(["en"]))
+            .await
+            .unwrap_err();
         assert_eq!(service.code, -8, "only the desktop app keeps it");
-        assert_eq!(dispatch(&state(), None, "getappinfo", &json!([])).await.unwrap()["language"], json!(null));
+        assert_eq!(
+            dispatch(&state(), None, "getappinfo", &json!([]))
+                .await
+                .unwrap()["language"],
+            json!(null)
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2502,51 +4252,108 @@ mod tests {
     async fn the_app_turns_tor_on_for_its_next_start_on_every_network() {
         let dir = vault_dir("tor");
         let app = |network: &str, tor: Option<crate::tor::Status>| {
-            let mut s = AppState::new(network, "u", "p", vec![], None, Some(dir.join(network)), None);
-            s.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: true });
+            let mut s = AppState::new(
+                network,
+                "u",
+                "p",
+                vec![],
+                None,
+                Some(dir.join(network)),
+                None,
+            );
+            s.desktop = Some(crate::state::Desktop {
+                base: dir.clone(),
+                supervised: true,
+            });
             s.tor = tor.map(|status| Arc::new(crate::tor::Tor::fake(status)));
             s
         };
-        let info = dispatch(&app("signet", None), None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"], json!({"enabled": false, "saved": true, "proxy": false, "level": "clearnet", "saved_level": "all", "chosen": false, "tx": {"tor": false, "saved": true}}));
+        let info = dispatch(&app("signet", None), None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            info["tor"],
+            json!({"enabled": false, "saved": true, "proxy": false, "level": "clearnet", "saved_level": "all", "chosen": false, "tx": {"tor": false, "saved": true}})
+        );
 
         let off = app("signet", None);
-        let on = dispatch(&off, None, "settor", &json!([true])).await.unwrap();
+        let on = dispatch(&off, None, "settor", &json!([true]))
+            .await
+            .unwrap();
         assert_eq!(on, json!({"tor": true, "restarting": true}));
-        assert!(off.restart.load(std::sync::atomic::Ordering::SeqCst), "it starts again with Tor");
-        let info = dispatch(&app("bitcoin", None), None, "getappinfo", &json!([])).await.unwrap();
+        assert!(
+            off.restart.load(std::sync::atomic::Ordering::SeqCst),
+            "it starts again with Tor"
+        );
+        let info = dispatch(&app("bitcoin", None), None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(info["tor"]["saved"], json!(true), "kept for every network");
         let mut proxied = app("signet", None);
         proxied.socks5 = Some("127.0.0.1:9050".parse().unwrap());
-        let info = dispatch(&proxied, None, "getappinfo", &json!([])).await.unwrap();
+        let info = dispatch(&proxied, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(info["tor"]["proxy"], json!(true), "--socks5: not direct");
-        assert!(info["tor"].get("tx").is_none(), "--socks5: the proxy carries the transactions");
+        assert!(
+            info["tor"].get("tx").is_none(),
+            "--socks5: the proxy carries the transactions"
+        );
 
         let starting = app("signet", Some(crate::tor::Status::Starting(0.25)));
-        let info = dispatch(&starting, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "tx_saved": true, "level": "all", "saved_level": "all", "chosen": true, "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "starting", "progress": 0.25}));
-        let same = dispatch(&starting, None, "settor", &json!([true])).await.unwrap();
-        assert_eq!(same, json!({"tor": true, "restarting": false}), "already with Tor: no restart");
+        let info = dispatch(&starting, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            info["tor"],
+            json!({"enabled": true, "saved": true, "tx_saved": true, "level": "all", "saved_level": "all", "chosen": true, "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "starting", "progress": 0.25})
+        );
+        let same = dispatch(&starting, None, "settor", &json!([true]))
+            .await
+            .unwrap();
+        assert_eq!(
+            same,
+            json!({"tor": true, "restarting": false}),
+            "already with Tor: no restart"
+        );
         let failed = app("signet", Some(crate::tor::Status::Failed("sin red".into())));
-        let info = dispatch(&failed, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"], json!({"enabled": true, "saved": true, "tx_saved": true, "level": "all", "saved_level": "all", "chosen": true, "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "failed", "error": "sin red"}));
+        let info = dispatch(&failed, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            info["tor"],
+            json!({"enabled": true, "saved": true, "tx_saved": true, "level": "all", "saved_level": "all", "chosen": true, "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "failed", "error": "sin red"})
+        );
         let ready = app("signet", Some(crate::tor::Status::Ready));
-        let info = dispatch(&ready, None, "getappinfo", &json!([])).await.unwrap();
+        let info = dispatch(&ready, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(info["tor"]["state"], json!("ready"));
         assert_eq!(
-            dispatch(&ready, None, "settor", &json!([false])).await.unwrap(),
+            dispatch(&ready, None, "settor", &json!([false]))
+                .await
+                .unwrap(),
             json!({"tor": false, "restarting": true}),
             "and off again"
         );
 
         for wrong in [json!(["sí"]), json!([1]), json!([])] {
             let e = dispatch(&ready, None, "settor", &wrong).await.unwrap_err();
-            assert_eq!((e.code, e.message.as_str()), (-8, "Tor is on with true and off with false"), "{wrong}");
+            assert_eq!(
+                (e.code, e.message.as_str()),
+                (-8, "Tor is on with true and off with false"),
+                "{wrong}"
+            );
         }
-        let service = dispatch(&state(), None, "settor", &json!([true])).await.unwrap_err();
+        let service = dispatch(&state(), None, "settor", &json!([true]))
+            .await
+            .unwrap_err();
         assert_eq!(
             (service.code, service.message.as_str()),
-            (-8, "Only the desktop app keeps Tor on between starts: start Nido with --tor")
+            (
+                -8,
+                "Only the desktop app keeps Tor on between starts: start Nido with --tor"
+            )
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2555,75 +4362,179 @@ mod tests {
     async fn in_clearnet_transactions_go_through_tor_unless_the_app_chooses_otherwise() {
         let dir = vault_dir("tx-tor");
         let app = |tx_tor: Option<crate::tor::Status>| {
-            let mut s = AppState::new("signet", "u", "p", vec![], None, Some(dir.join("signet")), None);
-            s.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: true });
+            let mut s = AppState::new(
+                "signet",
+                "u",
+                "p",
+                vec![],
+                None,
+                Some(dir.join("signet")),
+                None,
+            );
+            s.desktop = Some(crate::state::Desktop {
+                base: dir.clone(),
+                supervised: true,
+            });
             s.tx_tor = tx_tor.map(|status| Arc::new(crate::tor::Tor::fake(status)));
             s
         };
         let starting = app(Some(crate::tor::Status::Starting(0.5)));
-        let info = dispatch(&starting, None, "getappinfo", &json!([])).await.unwrap();
+        let info = dispatch(&starting, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(
             info["tor"],
             json!({"enabled": false, "saved": true, "proxy": false, "level": "tx", "saved_level": "all", "chosen": false, "tx": {"tor": true, "saved": true, "state": "starting", "progress": 0.5}})
         );
         let failed = app(Some(crate::tor::Status::Failed("sin red".into())));
-        let info = dispatch(&failed, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"]["tx"], json!({"tor": true, "saved": true, "state": "failed", "error": "sin red"}));
+        let info = dispatch(&failed, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            info["tor"]["tx"],
+            json!({"tor": true, "saved": true, "state": "failed", "error": "sin red"})
+        );
 
-        let off = dispatch(&starting, None, "settxtor", &json!([false])).await.unwrap();
+        let off = dispatch(&starting, None, "settxtor", &json!([false]))
+            .await
+            .unwrap();
         assert_eq!(off, json!({"tor": false, "restarting": true}));
-        assert!(starting.restart.load(std::sync::atomic::Ordering::SeqCst), "it starts again without Tor for them");
+        assert!(
+            starting.restart.load(std::sync::atomic::Ordering::SeqCst),
+            "it starts again without Tor for them"
+        );
         let clear = app(None);
-        let info = dispatch(&clear, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"]["tx"], json!({"tor": false, "saved": false}), "kept, and shown");
-        let same = dispatch(&clear, None, "settxtor", &json!([false])).await.unwrap();
+        let info = dispatch(&clear, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            info["tor"]["tx"],
+            json!({"tor": false, "saved": false}),
+            "kept, and shown"
+        );
+        let same = dispatch(&clear, None, "settxtor", &json!([false]))
+            .await
+            .unwrap();
         assert_eq!(same, json!({"tor": false, "restarting": false}));
-        let back = dispatch(&clear, None, "settxtor", &json!([true])).await.unwrap();
-        assert_eq!(back, json!({"tor": true, "restarting": true}), "and through Tor again");
+        let back = dispatch(&clear, None, "settxtor", &json!([true]))
+            .await
+            .unwrap();
+        assert_eq!(
+            back,
+            json!({"tor": true, "restarting": true}),
+            "and through Tor again"
+        );
 
         let mut tor_mode = app(None);
         tor_mode.tor = Some(Arc::new(crate::tor::Tor::fake(crate::tor::Status::Ready)));
-        let info = dispatch(&tor_mode, None, "getappinfo", &json!([])).await.unwrap();
-        assert!(info["tor"].get("tx").is_none(), "Tor mode sends everything through Tor: no choice to show");
-        let kept = dispatch(&tor_mode, None, "settxtor", &json!([false])).await.unwrap();
-        assert_eq!(kept, json!({"tor": false, "restarting": false}), "kept for when Tor mode is off");
-        let info = dispatch(&tor_mode, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"]["tx_saved"], json!(false), "so leaving Tor mode can say where they will go");
+        let info = dispatch(&tor_mode, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert!(
+            info["tor"].get("tx").is_none(),
+            "Tor mode sends everything through Tor: no choice to show"
+        );
+        let kept = dispatch(&tor_mode, None, "settxtor", &json!([false]))
+            .await
+            .unwrap();
+        assert_eq!(
+            kept,
+            json!({"tor": false, "restarting": false}),
+            "kept for when Tor mode is off"
+        );
+        let info = dispatch(&tor_mode, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            info["tor"]["tx_saved"],
+            json!(false),
+            "so leaving Tor mode can say where they will go"
+        );
 
         for wrong in [json!(["no"]), json!([0]), json!([])] {
-            let e = dispatch(&clear, None, "settxtor", &wrong).await.unwrap_err();
-            assert_eq!((e.code, e.message.as_str()), (-8, "Transactions go through Tor with true and through clearnet with false"), "{wrong}");
+            let e = dispatch(&clear, None, "settxtor", &wrong)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                (e.code, e.message.as_str()),
+                (
+                    -8,
+                    "Transactions go through Tor with true and through clearnet with false"
+                ),
+                "{wrong}"
+            );
         }
-        let mut regtest = AppState::new("regtest", "u", "p", vec![], None, Some(dir.join("regtest")), None);
-        regtest.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: true });
-        let info = dispatch(&regtest, None, "getappinfo", &json!([])).await.unwrap();
-        assert!(info["tor"].get("tx").is_none(), "regtest: local nodes, no Tor for them");
-        let r = dispatch(&regtest, None, "settxtor", &json!([true])).await.unwrap();
+        let mut regtest = AppState::new(
+            "regtest",
+            "u",
+            "p",
+            vec![],
+            None,
+            Some(dir.join("regtest")),
+            None,
+        );
+        regtest.desktop = Some(crate::state::Desktop {
+            base: dir.clone(),
+            supervised: true,
+        });
+        let info = dispatch(&regtest, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert!(
+            info["tor"].get("tx").is_none(),
+            "regtest: local nodes, no Tor for them"
+        );
+        let r = dispatch(&regtest, None, "settxtor", &json!([true]))
+            .await
+            .unwrap();
         assert_eq!(r, json!({"tor": true, "restarting": false}));
 
         let tx = &bdk_wallet::bitcoin::constants::genesis_block(Network::Regtest).txdata[0];
         let hex = consensus::encode::serialize_hex(tx);
-        let e = dispatch(&starting, None, "sendrawtransaction", &json!([hex])).await.unwrap_err();
+        let e = dispatch(&starting, None, "sendrawtransaction", &json!([hex]))
+            .await
+            .unwrap_err();
         assert_eq!(
             (e.code, e.message.as_str()),
-            (-25, "Tor aún está arrancando (50 %): la transacción no ha salido. Vuelve a enviarla en un momento.")
+            (
+                -25,
+                "Tor aún está arrancando (50 %): la transacción no ha salido. Vuelve a enviarla en un momento."
+            )
         );
-        let e = dispatch(&failed, None, "sendrawtransaction", &json!([hex])).await.unwrap_err();
+        let e = dispatch(&failed, None, "sendrawtransaction", &json!([hex]))
+            .await
+            .unwrap_err();
         assert_eq!(
             (e.code, e.message.as_str()),
-            (-25, "Tor no ha podido arrancar (sin red): la transacción no ha salido. Revisa la conexión y reinicia Nido.")
+            (
+                -25,
+                "Tor no ha podido arrancar (sin red): la transacción no ha salido. Revisa la conexión y reinicia Nido."
+            )
         );
-        let e = dispatch(&clear, None, "sendrawtransaction", &json!([hex])).await.unwrap_err();
+        let e = dispatch(&clear, None, "sendrawtransaction", &json!([hex]))
+            .await
+            .unwrap_err();
         assert_eq!(e.code, -9, "clearnet: no Tor to wait for");
 
         let by_hand = AppState::new("signet", "u", "p", vec![], None, None, None);
-        let info = dispatch(&by_hand, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"]["tx"], json!({"tor": false, "saved": false}), "--tx-clearnet by hand: warned too");
+        let info = dispatch(&by_hand, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            info["tor"]["tx"],
+            json!({"tor": false, "saved": false}),
+            "--tx-clearnet by hand: warned too"
+        );
 
-        let service = dispatch(&state(), None, "settxtor", &json!([false])).await.unwrap_err();
+        let service = dispatch(&state(), None, "settxtor", &json!([false]))
+            .await
+            .unwrap_err();
         assert_eq!(
             (service.code, service.message.as_str()),
-            (-8, "Only the desktop app keeps this choice between starts: start Nido with --tx-clearnet")
+            (
+                -8,
+                "Only the desktop app keeps this choice between starts: start Nido with --tx-clearnet"
+            )
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2632,56 +4543,130 @@ mod tests {
     async fn the_app_chooses_one_of_three_tor_levels_and_starts_in_the_middle_one() {
         let dir = vault_dir("tor-level");
         let app = |tor: bool, tx_tor: bool| {
-            let mut s = AppState::new("signet", "u", "p", vec![], None, Some(dir.join("signet")), None);
-            s.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: true });
+            let mut s = AppState::new(
+                "signet",
+                "u",
+                "p",
+                vec![],
+                None,
+                Some(dir.join("signet")),
+                None,
+            );
+            s.desktop = Some(crate::state::Desktop {
+                base: dir.clone(),
+                supervised: true,
+            });
             let fake = || Arc::new(crate::tor::Tor::fake(crate::tor::Status::Ready));
             s.tor = tor.then(fake);
             s.tx_tor = tx_tor.then(fake);
             s
         };
-        let level = |info: &Value| (info["tor"]["level"].clone(), info["tor"]["saved_level"].clone());
+        let level = |info: &Value| {
+            (
+                info["tor"]["level"].clone(),
+                info["tor"]["saved_level"].clone(),
+            )
+        };
         let middle = app(false, true);
-        let info = dispatch(&middle, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(level(&info), (json!("tx"), json!("all")), "nothing chosen: the next start goes all through Tor");
-        assert_eq!(info["tor"]["chosen"], json!(false), "the first start offers the choice");
+        let info = dispatch(&middle, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            level(&info),
+            (json!("tx"), json!("all")),
+            "nothing chosen: the next start goes all through Tor"
+        );
+        assert_eq!(
+            info["tor"]["chosen"],
+            json!(false),
+            "the first start offers the choice"
+        );
 
-        let r = dispatch(&middle, None, "settorlevel", &json!(["all"])).await.unwrap();
+        let r = dispatch(&middle, None, "settorlevel", &json!(["all"]))
+            .await
+            .unwrap();
         assert_eq!(r, json!({"level": "all", "restarting": true}));
         assert!(middle.restart.load(std::sync::atomic::Ordering::SeqCst));
-        assert!(crate::desktop::saved_tor(&dir), "blocks and transactions through Tor");
+        assert!(
+            crate::desktop::saved_tor(&dir),
+            "blocks and transactions through Tor"
+        );
         let all = app(true, false);
-        let info = dispatch(&all, None, "getappinfo", &json!([])).await.unwrap();
+        let info = dispatch(&all, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(level(&info), (json!("all"), json!("all")));
-        assert_eq!(info["tor"]["chosen"], json!(true), "chosen: not offered again");
+        assert_eq!(
+            info["tor"]["chosen"],
+            json!(true),
+            "chosen: not offered again"
+        );
 
-        let r = dispatch(&all, None, "settorlevel", &json!(["clearnet"])).await.unwrap();
+        let r = dispatch(&all, None, "settorlevel", &json!(["clearnet"]))
+            .await
+            .unwrap();
         assert_eq!(r, json!({"level": "clearnet", "restarting": true}));
-        assert!(!crate::desktop::saved_tor(&dir) && !crate::desktop::saved_tx_tor(&dir), "nothing through Tor");
+        assert!(
+            !crate::desktop::saved_tor(&dir) && !crate::desktop::saved_tx_tor(&dir),
+            "nothing through Tor"
+        );
         let clear = app(false, false);
-        let info = dispatch(&clear, None, "getappinfo", &json!([])).await.unwrap();
+        let info = dispatch(&clear, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(level(&info), (json!("clearnet"), json!("clearnet")));
-        let same = dispatch(&clear, None, "settorlevel", &json!(["clearnet"])).await.unwrap();
+        let same = dispatch(&clear, None, "settorlevel", &json!(["clearnet"]))
+            .await
+            .unwrap();
         assert_eq!(same, json!({"level": "clearnet", "restarting": false}));
 
-        let r = dispatch(&clear, None, "settorlevel", &json!(["tx"])).await.unwrap();
+        let r = dispatch(&clear, None, "settorlevel", &json!(["tx"]))
+            .await
+            .unwrap();
         assert_eq!(r, json!({"level": "tx", "restarting": true}));
-        assert!(!crate::desktop::saved_tor(&dir) && crate::desktop::saved_tx_tor(&dir), "back in the middle");
+        assert!(
+            !crate::desktop::saved_tor(&dir) && crate::desktop::saved_tx_tor(&dir),
+            "back in the middle"
+        );
 
         let mut proxied = app(false, false);
         proxied.socks5 = Some("127.0.0.1:9050".parse().unwrap());
-        let info = dispatch(&proxied, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"]["level"], json!("proxy"), "--socks5: the proxy carries everything");
-        let r = dispatch(&proxied, None, "settorlevel", &json!(["all"])).await.unwrap();
-        assert_eq!(r, json!({"level": "all", "restarting": false}), "kept for a start without the proxy");
+        let info = dispatch(&proxied, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            info["tor"]["level"],
+            json!("proxy"),
+            "--socks5: the proxy carries everything"
+        );
+        let r = dispatch(&proxied, None, "settorlevel", &json!(["all"]))
+            .await
+            .unwrap();
+        assert_eq!(
+            r,
+            json!({"level": "all", "restarting": false}),
+            "kept for a start without the proxy"
+        );
 
         for wrong in [json!(["tor"]), json!([2]), json!([])] {
-            let e = dispatch(&clear, None, "settorlevel", &wrong).await.unwrap_err();
-            assert_eq!((e.code, e.message.as_str()), (-8, "The Tor level is clearnet, tx or all"), "{wrong}");
+            let e = dispatch(&clear, None, "settorlevel", &wrong)
+                .await
+                .unwrap_err();
+            assert_eq!(
+                (e.code, e.message.as_str()),
+                (-8, "The Tor level is clearnet, tx or all"),
+                "{wrong}"
+            );
         }
-        let service = dispatch(&state(), None, "settorlevel", &json!(["all"])).await.unwrap_err();
+        let service = dispatch(&state(), None, "settorlevel", &json!(["all"]))
+            .await
+            .unwrap_err();
         assert_eq!(
             (service.code, service.message.as_str()),
-            (-8, "Only the desktop app keeps the Tor level between starts: start Nido with --tor or --tx-clearnet")
+            (
+                -8,
+                "Only the desktop app keeps the Tor level between starts: start Nido with --tor or --tx-clearnet"
+            )
         );
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -2689,10 +4674,24 @@ mod tests {
     #[tokio::test]
     async fn on_tails_or_whonix_the_app_offers_the_systems_tor_as_a_fourth_level() {
         let dir = vault_dir("system-tor");
-        let tails = crate::desktop::SystemTor { name: "Tails", proxy: "127.0.0.1:9050".parse().unwrap() };
+        let tails = crate::desktop::SystemTor {
+            name: "Tails",
+            proxy: "127.0.0.1:9050".parse().unwrap(),
+        };
         let app = |system: Option<&crate::desktop::SystemTor>, proxy: Option<SocketAddr>| {
-            let mut s = AppState::new("signet", "u", "p", vec![], None, Some(dir.join("signet")), proxy);
-            s.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: true });
+            let mut s = AppState::new(
+                "signet",
+                "u",
+                "p",
+                vec![],
+                None,
+                Some(dir.join("signet")),
+                proxy,
+            );
+            s.desktop = Some(crate::state::Desktop {
+                base: dir.clone(),
+                supervised: true,
+            });
             s.system_tor = system.cloned();
             if proxy.is_none() {
                 s.tx_tor = Some(Arc::new(crate::tor::Tor::fake(crate::tor::Status::Ready)));
@@ -2700,27 +4699,56 @@ mod tests {
             s
         };
         let on_tails = app(Some(&tails), None);
-        let info = dispatch(&on_tails, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["tor"]["system"], json!({"name": "Tails", "proxy": "127.0.0.1:9050"}));
-        assert_eq!(info["tor"]["level"], json!("tx"), "offered, not taken until chosen");
+        let info = dispatch(&on_tails, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            info["tor"]["system"],
+            json!({"name": "Tails", "proxy": "127.0.0.1:9050"})
+        );
+        assert_eq!(
+            info["tor"]["level"],
+            json!("tx"),
+            "offered, not taken until chosen"
+        );
 
-        let r = dispatch(&on_tails, None, "settorlevel", &json!(["system"])).await.unwrap();
+        let r = dispatch(&on_tails, None, "settorlevel", &json!(["system"]))
+            .await
+            .unwrap();
         assert_eq!(r, json!({"level": "system", "restarting": true}));
         assert_eq!(crate::desktop::saved_system_proxy(&dir), Some(tails.proxy));
         assert!(!crate::desktop::saved_tor(&dir), "Nido's own Tor stays off");
 
         let through = app(Some(&tails), Some(tails.proxy));
-        let info = dispatch(&through, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!((&info["tor"]["level"], &info["tor"]["saved_level"]), (&json!("system"), &json!("system")));
-        let r = dispatch(&through, None, "settorlevel", &json!(["tx"])).await.unwrap();
-        assert_eq!(r, json!({"level": "tx", "restarting": true}), "leaving the system's Tor starts again");
+        let info = dispatch(&through, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            (&info["tor"]["level"], &info["tor"]["saved_level"]),
+            (&json!("system"), &json!("system"))
+        );
+        let r = dispatch(&through, None, "settorlevel", &json!(["tx"]))
+            .await
+            .unwrap();
+        assert_eq!(
+            r,
+            json!({"level": "tx", "restarting": true}),
+            "leaving the system's Tor starts again"
+        );
         assert_eq!(crate::desktop::saved_system_proxy(&dir), None);
 
         let elsewhere = app(None, None);
-        let info = dispatch(&elsewhere, None, "getappinfo", &json!([])).await.unwrap();
+        let info = dispatch(&elsewhere, None, "getappinfo", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(info["tor"]["system"], Value::Null);
-        let e = dispatch(&elsewhere, None, "settorlevel", &json!(["system"])).await.unwrap_err();
-        assert_eq!((e.code, e.message.as_str()), (-8, "The system's Tor is only offered on Tails and Whonix"));
+        let e = dispatch(&elsewhere, None, "settorlevel", &json!(["system"]))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            (e.code, e.message.as_str()),
+            (-8, "The system's Tor is only offered on Tails and Whonix")
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2729,11 +4757,21 @@ mod tests {
         let dir = vault_dir("oferta-servicio");
         let s = encryptable(&dir);
         let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!((info["encryptable"].clone(), info["offerpassword"].clone()), (json!(true), json!(false)));
+        assert_eq!(
+            (info["encryptable"].clone(), info["offerpassword"].clone()),
+            (json!(true), json!(false))
+        );
         let mut s = encryptable(&dir);
-        s.desktop = Some(crate::state::Desktop { base: dir.clone(), supervised: false });
+        s.desktop = Some(crate::state::Desktop {
+            base: dir.clone(),
+            supervised: false,
+        });
         let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
-        assert_eq!(info["offerpassword"], json!(false), "Nido in a browser tab, not the app's window");
+        assert_eq!(
+            info["offerpassword"],
+            json!(false),
+            "Nido in a browser tab, not the app's window"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -2741,17 +4779,24 @@ mod tests {
     async fn a_locked_nido_still_stops() {
         let dir = vault_dir("apagar");
         let s = encryptable(&dir);
-        dispatch(&s, None, "setwalletspassword", &json!(["secreta"])).await.unwrap();
+        dispatch(&s, None, "setwalletspassword", &json!(["secreta"]))
+            .await
+            .unwrap();
         let s = encryptable(&dir);
         assert!(s.locked());
-        assert_eq!(dispatch(&s, None, "stop", &json!([])).await.unwrap(), json!("Nido stopping"));
+        assert_eq!(
+            dispatch(&s, None, "stop", &json!([])).await.unwrap(),
+            json!("Nido stopping")
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
     async fn download_info_reports_what_came_from_the_network() {
         crate::traffic::DOWNLOADED.add(1_000);
-        let info = dispatch(&state(), None, "getdownloadinfo", &json!([])).await.unwrap();
+        let info = dispatch(&state(), None, "getdownloadinfo", &json!([]))
+            .await
+            .unwrap();
         // Other tests download too: at least what this one added.
         assert!(info["bytes"].as_u64().unwrap() >= 1_000, "{info}");
         assert!(info["rate"].as_u64().unwrap() >= 100, "{info}");
@@ -2759,7 +4804,9 @@ mod tests {
 
     #[tokio::test]
     async fn disk_usage_adds_up_every_file_in_the_data_dir() {
-        let none = dispatch(&state(), None, "getdiskusage", &json!([])).await.unwrap();
+        let none = dispatch(&state(), None, "getdiskusage", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(none, json!({"data_dir": null, "bytes": 0}));
 
         let dir = std::env::temp_dir().join(format!("nido-disk-{}", std::process::id()));
@@ -2771,16 +4818,23 @@ mod tests {
         std::fs::write(dir.join("wallet-names.json"), [0u8; 2]).unwrap();
         std::fs::write(dir.join("peers-bitcoin.txt"), [0u8; 7]).unwrap();
         let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
-        let usage = dispatch(&s, None, "getdiskusage", &json!([])).await.unwrap();
+        let usage = dispatch(&s, None, "getdiskusage", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(usage["bytes"], json!(1549));
         assert_eq!(usage["data_dir"], json!(dir.display().to_string()));
-        assert_eq!(usage["parts"], json!({"headers": 300, "filters": 1200, "blocks": 0, "wallets": 42, "other": 7}));
+        assert_eq!(
+            usage["parts"],
+            json!({"headers": 300, "filters": 1200, "blocks": 0, "wallets": 42, "other": 7})
+        );
         assert_eq!(usage["peak"]["bytes"], json!(1549));
 
         // The peak is kept on disk and stays when the data dir shrinks.
         std::fs::remove_file(dir.join("filtros").join("filters.dat")).unwrap();
         let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
-        let usage = dispatch(&s, None, "getdiskusage", &json!([])).await.unwrap();
+        let usage = dispatch(&s, None, "getdiskusage", &json!([]))
+            .await
+            .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(usage["parts"]["filters"], json!(0));
         assert_eq!(usage["peak"]["bytes"], json!(1549));
@@ -2789,19 +4843,36 @@ mod tests {
 
     #[tokio::test]
     async fn the_filter_store_is_switched_on_and_off_over_rpc() {
-        let without = dispatch(&state(), None, "setfilterstore", &json!([true, 0])).await.unwrap_err();
+        let without = dispatch(&state(), None, "setfilterstore", &json!([true, 0]))
+            .await
+            .unwrap_err();
         assert_eq!(without.code, -8);
 
         let dir = std::env::temp_dir().join(format!("nido-setstore-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let mut s = state();
-        let config = crate::scanner::NodeConfig::new(Network::Regtest, s.peer_book.clone(), None, None, None);
+        let config = crate::scanner::NodeConfig::new(
+            Network::Regtest,
+            s.peer_book.clone(),
+            None,
+            None,
+            None,
+        );
         s.filter_store = Some(crate::filter_store::Control::new(&dir, config));
-        let off = dispatch(&s, None, "getfilterstoreinfo", &json!([])).await.unwrap();
+        let off = dispatch(&s, None, "getfilterstoreinfo", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(off, json!({"enabled": false, "available": true}));
-        let on = dispatch(&s, None, "setfilterstore", &json!([true, 709_632])).await.unwrap();
-        assert_eq!((on["enabled"].clone(), on["from"].clone()), (json!(true), json!(709_632)));
-        let off = dispatch(&s, None, "setfilterstore", &json!([false])).await.unwrap();
+        let on = dispatch(&s, None, "setfilterstore", &json!([true, 709_632]))
+            .await
+            .unwrap();
+        assert_eq!(
+            (on["enabled"].clone(), on["from"].clone()),
+            (json!(true), json!(709_632))
+        );
+        let off = dispatch(&s, None, "setfilterstore", &json!([false]))
+            .await
+            .unwrap();
         assert_eq!(off, json!({"enabled": false, "available": true}));
         let _ = std::fs::remove_dir_all(&dir);
     }
@@ -2810,12 +4881,18 @@ mod tests {
     async fn peer_status_reports_connected_and_known_peers() {
         let s = state();
         let offer = s.peer_book.offer(1);
-        s.peer_book.set_connected(offer.node, &[bip157::AddrV2::Ipv4("1.2.3.4".parse().unwrap())]);
-        s.peer_book.observe(offer.node, &["1.2.3.4".parse().unwrap()]);
-        let status = dispatch(&s, None, "getpeerstatus", &json!([])).await.unwrap();
+        s.peer_book.set_connected(
+            offer.node,
+            &[bip157::AddrV2::Ipv4("1.2.3.4".parse().unwrap())],
+        );
+        s.peer_book
+            .observe(offer.node, &["1.2.3.4".parse().unwrap()]);
+        let status = dispatch(&s, None, "getpeerstatus", &json!([]))
+            .await
+            .unwrap();
         assert_eq!(
             status,
-            json!({"connected": 1, "known": 1, "filter_peers": 0, "onion_filter_peers": 0, "searching": false, "proxy": false})
+            json!({"connected": 1, "known": 1, "filter_peers": 0, "onion_filter_peers": 0, "searching": false, "proxy": false, "connections": [{"address": "1.2.3.4", "filters": false, "filters_per_second": null, "headers": true}]})
         );
     }
 
@@ -2826,8 +4903,17 @@ mod tests {
         let offer = s.peer_book.offer_filter_peers(1);
         s.peer_book.set_fed(offer.node, false);
         s.peer_book.add_onions(&[([7; 32], 8333)]);
-        let status = dispatch(&s, None, "getpeerstatus", &json!([])).await.unwrap();
-        assert_eq!((&status["searching"], &status["proxy"], &status["onion_filter_peers"]), (&json!(true), &json!(true), &json!(1)));
+        let status = dispatch(&s, None, "getpeerstatus", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            (
+                &status["searching"],
+                &status["proxy"],
+                &status["onion_filter_peers"]
+            ),
+            (&json!(true), &json!(true), &json!(1))
+        );
     }
 
     // Sparrow's "Scan for previous transactions?" re-imports the SAME descriptor with an
@@ -2835,14 +4921,28 @@ mod tests {
     #[tokio::test]
     async fn reimport_same_descriptor_replaces_its_entry() {
         let s = state();
-        dispatch(&s, Some("cormorant"), "createwallet", &json!(["cormorant"])).await.unwrap();
-        dispatch(&s, Some("cormorant"), "importdescriptors", &ext_only_with(DESC_A, json!("now")))
+        dispatch(&s, Some("cormorant"), "createwallet", &json!(["cormorant"]))
             .await
             .unwrap();
-        dispatch(&s, Some("cormorant"), "importdescriptors", &ext_only_with(DESC_A, json!(1739948014)))
+        dispatch(
+            &s,
+            Some("cormorant"),
+            "importdescriptors",
+            &ext_only_with(DESC_A, json!("now")),
+        )
+        .await
+        .unwrap();
+        dispatch(
+            &s,
+            Some("cormorant"),
+            "importdescriptors",
+            &ext_only_with(DESC_A, json!(1739948014)),
+        )
+        .await
+        .unwrap();
+        let r = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false]))
             .await
             .unwrap();
-        let r = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false])).await.unwrap();
         let descs = r["descriptors"].as_array().unwrap();
         assert_eq!(descs.len(), 1, "same descriptor must not be duplicated");
         assert_eq!(descs[0]["timestamp"], json!(1739948014));
@@ -2852,31 +4952,57 @@ mod tests {
     #[tokio::test]
     async fn import_of_different_descriptors_accumulates() {
         let s = state();
-        dispatch(&s, Some("cormorant"), "createwallet", &json!(["cormorant"])).await.unwrap();
-        dispatch(&s, Some("cormorant"), "importdescriptors", &ext_only_with(DESC_A, json!(0)))
+        dispatch(&s, Some("cormorant"), "createwallet", &json!(["cormorant"]))
             .await
             .unwrap();
-        dispatch(&s, Some("cormorant"), "importdescriptors", &ext_only_with(DESC_B, json!(0)))
+        dispatch(
+            &s,
+            Some("cormorant"),
+            "importdescriptors",
+            &ext_only_with(DESC_A, json!(0)),
+        )
+        .await
+        .unwrap();
+        dispatch(
+            &s,
+            Some("cormorant"),
+            "importdescriptors",
+            &ext_only_with(DESC_B, json!(0)),
+        )
+        .await
+        .unwrap();
+        let r = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false]))
             .await
             .unwrap();
-        let r = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false])).await.unwrap();
         assert_eq!(r["descriptors"].as_array().unwrap().len(), 2);
     }
 
     #[tokio::test]
     async fn node_level_methods_work_without_wallet() {
         let s = state();
-        let r = dispatch(&s, None, "getnetworkinfo", &json!([])).await.unwrap();
+        let r = dispatch(&s, None, "getnetworkinfo", &json!([]))
+            .await
+            .unwrap();
         assert!(r["version"].as_u64().unwrap() >= 240000); // Cormorant exige v24+
         // Sparrow shows the subversion under "Server Banner" when testing the connection.
         let banner = r["subversion"].as_str().unwrap();
-        let (agent, about) = banner.split_once('\n').expect("the agent, then what Nido is");
+        let (agent, about) = banner
+            .split_once('\n')
+            .expect("the agent, then what Nido is");
         assert_eq!(agent, format!("/Nido:{}/", env!("CARGO_PKG_VERSION")));
-        assert!(about.contains("BIP 157/158") && about.contains("Sparrow"), "{about}");
-        assert!(about.ends_with("Nido es un proyecto de Semilla Bitcoin: semillabitcoin.com"), "who makes it: {about}");
+        assert!(
+            about.contains("BIP 157/158") && about.contains("Sparrow"),
+            "{about}"
+        );
+        assert!(
+            about.ends_with("Nido es un proyecto de Semilla Bitcoin: semillabitcoin.com"),
+            "who makes it: {about}"
+        );
         // Sparrow wraps it to its box: a line break of ours would leave a short line behind.
         assert!(!about.contains('\n'), "one paragraph: {about:?}");
-        let e = dispatch(&s, None, "nosuchmethod", &json!([])).await.unwrap_err();
+        let e = dispatch(&s, None, "nosuchmethod", &json!([]))
+            .await
+            .unwrap_err();
         assert_eq!(e.code, -32601);
     }
 
@@ -2897,14 +5023,27 @@ mod tests {
 
     fn listed(r: &Value, tx: &Transaction) -> Vec<Value> {
         let txid = tx.compute_txid().to_string();
-        r["transactions"].as_array().unwrap().iter().filter(|t| t["txid"] == json!(txid)).cloned().collect()
+        r["transactions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|t| t["txid"] == json!(txid))
+            .cloned()
+            .collect()
     }
 
     #[tokio::test]
     async fn listsinceblock_shows_a_replaced_send_beside_its_replacement_as_core_does() {
         let (s, _e, a, b) = replaced_send().await;
         let (ta, tb) = (a.compute_txid().to_string(), b.compute_txid().to_string());
-        let r = dispatch(&s, Some("cormorant"), "listsinceblock", &json!([null, 1, true, true, true])).await.unwrap();
+        let r = dispatch(
+            &s,
+            Some("cormorant"),
+            "listsinceblock",
+            &json!([null, 1, true, true, true]),
+        )
+        .await
+        .unwrap();
         assert_eq!(r["removed"], json!([]));
         let replaced = listed(&r, &a);
         assert!(!replaced.is_empty(), "{r}");
@@ -2923,14 +5062,32 @@ mod tests {
             assert_eq!(t["walletconflicts"], json!([ta]));
         }
         // What Cormorant asks next: the replaced one is not in the mempool, the other is.
-        let err = dispatch(&s, Some("cormorant"), "getmempoolentry", &json!([ta])).await.unwrap_err();
+        let err = dispatch(&s, Some("cormorant"), "getmempoolentry", &json!([ta]))
+            .await
+            .unwrap_err();
         assert_eq!(err.code, -5);
-        dispatch(&s, Some("cormorant"), "getmempoolentry", &json!([tb])).await.unwrap();
-        let tx = dispatch(&s, Some("cormorant"), "gettransaction", &json!([ta, true, false])).await.unwrap();
+        dispatch(&s, Some("cormorant"), "getmempoolentry", &json!([tb]))
+            .await
+            .unwrap();
+        let tx = dispatch(
+            &s,
+            Some("cormorant"),
+            "gettransaction",
+            &json!([ta, true, false]),
+        )
+        .await
+        .unwrap();
         assert_eq!(tx["confirmations"], json!(0));
         assert_eq!(tx["trusted"], json!(false));
         assert_eq!(tx["walletconflicts"], json!([tb]));
-        let tx = dispatch(&s, Some("cormorant"), "gettransaction", &json!([tb, true, false])).await.unwrap();
+        let tx = dispatch(
+            &s,
+            Some("cormorant"),
+            "gettransaction",
+            &json!([tb, true, false]),
+        )
+        .await
+        .unwrap();
         assert_eq!(tx["trusted"], json!(true));
         assert_eq!(tx["walletconflicts"], json!([ta]));
     }
@@ -2940,10 +5097,20 @@ mod tests {
         let (s, e, a, b) = replaced_send().await;
         crate::engine::rbf_support::confirm(&e, &b, 2).await;
         let (ta, tb) = (a.compute_txid().to_string(), b.compute_txid().to_string());
-        let r = dispatch(&s, Some("cormorant"), "listsinceblock", &json!([null, 1, true, true, true])).await.unwrap();
+        let r = dispatch(
+            &s,
+            Some("cormorant"),
+            "listsinceblock",
+            &json!([null, 1, true, true, true]),
+        )
+        .await
+        .unwrap();
         let replaced = listed(&r, &a);
         // Core lists only its sends: a receive of it at a negative depth is left out.
-        assert!(!replaced.is_empty() && replaced.iter().all(|t| t["category"] == json!("send")), "{r}");
+        assert!(
+            !replaced.is_empty() && replaced.iter().all(|t| t["category"] == json!("send")),
+            "{r}"
+        );
         for t in &replaced {
             assert_eq!(t["confirmations"], json!(-1));
             assert_eq!(t["trusted"], json!(false));
@@ -2952,27 +5119,65 @@ mod tests {
         }
         for t in &listed(&r, &b) {
             assert_eq!(t["confirmations"], json!(1));
-            assert!(t.get("trusted").is_none(), "Core prints trusted only unconfirmed");
+            assert!(
+                t.get("trusted").is_none(),
+                "Core prints trusted only unconfirmed"
+            );
             assert_eq!(t["walletconflicts"], json!([ta]));
         }
-        let tx = dispatch(&s, Some("cormorant"), "gettransaction", &json!([ta, true, false])).await.unwrap();
+        let tx = dispatch(
+            &s,
+            Some("cormorant"),
+            "gettransaction",
+            &json!([ta, true, false]),
+        )
+        .await
+        .unwrap();
         assert_eq!(tx["confirmations"], json!(-1));
         assert_eq!(tx["walletconflicts"], json!([tb]));
-        assert!(tx["details"].as_array().unwrap().iter().all(|d| d["category"] == json!("send")));
+        assert!(
+            tx["details"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|d| d["category"] == json!("send"))
+        );
     }
 
     #[tokio::test]
     async fn getrawtransaction_still_does_not_find_a_replaced_send_as_before() {
         let (s, _e, a, b) = replaced_send().await;
-        let err = dispatch(&s, None, "getrawtransaction", &json!([a.compute_txid().to_string(), true])).await.unwrap_err();
+        let err = dispatch(
+            &s,
+            None,
+            "getrawtransaction",
+            &json!([a.compute_txid().to_string(), true]),
+        )
+        .await
+        .unwrap_err();
         assert_eq!(err.code, -5, "Core without txindex does not have it either");
-        assert!(dispatch(&s, None, "getrawtransaction", &json!([b.compute_txid().to_string()])).await.is_ok());
+        assert!(
+            dispatch(
+                &s,
+                None,
+                "getrawtransaction",
+                &json!([b.compute_txid().to_string()])
+            )
+            .await
+            .is_ok()
+        );
     }
 
     #[tokio::test]
     async fn the_page_counts_a_replaced_send_once() {
         let (s, _e, _a, _b) = replaced_send().await;
-        let status = dispatch(&s, None, "getscanstatus", &json!([])).await.unwrap();
-        assert_eq!(status[0]["txs"], json!(2), "the funding and the replacement");
+        let status = dispatch(&s, None, "getscanstatus", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            status[0]["txs"],
+            json!(2),
+            "the funding and the replacement"
+        );
     }
 }

@@ -5,8 +5,8 @@ name: app
 # checked to have started nido, and shut down before it is uploaded.
 on:
   workflow_dispatch:
+  workflow_call:
   push:
-    tags: ["v*"]
     # Also when the app or nido (its sidecar, with the interface) changes on a branch:
     # workflow_dispatch only runs from main.
     branches: ["**"]
@@ -14,6 +14,7 @@ on:
       - ".github/workflows/app.yml"
       - "app/**"
       - "src/**"
+      - "vendor/**"
       - "Cargo.toml"
       - "Cargo.lock"
 
@@ -26,17 +27,18 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  TAURI_CLI: "@tauri-apps/cli@2.12.4"
+  TAURI_CLI: "@tauri-apps/cli@2.12.6"
 
 jobs:
   macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
+          toolchain: 1.100.1
           targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
             . -> target
@@ -55,7 +57,9 @@ jobs:
             target/x86_64-apple-darwin/release/neutrino
       - name: Build Nido.app and the .dmg
         working-directory: app
-        run: npx --yes "$TAURI_CLI" build --ci --target universal-apple-darwin --bundles app,dmg
+        run: npx --yes "$TAURI_CLI" build --ci --target universal-apple-darwin --bundles app,dmg -- --locked
+      - name: Verify the Rust locks used for the desktop bundle
+        run: git diff --exit-code HEAD -- Cargo.lock app/Cargo.lock
       - name: Open the app, quit it, open it again and shut Nido down from its RPC
         run: |
           app=$(ls -d app/target/universal-apple-darwin/release/bundle/macos/Nido.app)
@@ -123,7 +127,7 @@ jobs:
           rpc 8335 stop
           gone
           ls -R "$data"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nido-app-macos-dmg
           path: app/target/universal-apple-darwin/release/bundle/dmg/*.dmg
@@ -135,9 +139,11 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
             . -> target
@@ -149,7 +155,9 @@ jobs:
           cp target/release/neutrino.exe app/binaries/nido-x86_64-pc-windows-msvc.exe
       - name: Build the .msi and the setup .exe
         working-directory: app
-        run: npx --yes "$TAURI_CLI" build --ci --bundles msi,nsis
+        run: npx --yes "$TAURI_CLI" build --ci --bundles msi,nsis -- --locked
+      - name: Verify the Rust locks used for the desktop bundle
+        run: git diff --exit-code HEAD -- Cargo.lock app/Cargo.lock
       - name: Open the app and shut Nido down from its RPC
         run: |
           ls app/target/release
@@ -207,7 +215,7 @@ jobs:
           rpc 8335 stop
           gone
           ls -R "$LOCALAPPDATA/Nido"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nido-app-windows
           path: |
@@ -219,9 +227,11 @@ jobs:
     # The oldest glibc GitHub still offers: the AppImage and the .deb run on more distros.
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
         with:
           workspaces: |
             . -> target
@@ -244,7 +254,9 @@ jobs:
         working-directory: app
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: npx --yes "$TAURI_CLI" build --ci --bundles deb,appimage
+        run: npx --yes "$TAURI_CLI" build --ci --bundles deb,appimage -- --locked
+      - name: Verify the Rust locks used for the desktop bundle
+        run: git diff --exit-code HEAD -- Cargo.lock app/Cargo.lock
       - name: Install the .deb, open the app, close its window, open it again and shut Nido down
         run: |
           deb=$(ls app/target/release/bundle/deb/*.deb)
@@ -357,14 +369,14 @@ jobs:
           grep -qF "Exec=\"$PWD/$appimage\"" ~/.local/share/applications/nido-appimage.desktop
           test -s ~/.local/share/icons/hicolor/256x256/apps/nido-appimage.png
           ls -R "$data"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nido-app-linux
           path: |
             app/target/release/bundle/deb/*.deb
             app/target/release/bundle/appimage/*.AppImage
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
           name: nido-app-linux-zoom

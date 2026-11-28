@@ -1,0 +1,44 @@
+name: Quality
+on:
+  push:
+    branches: [main, mejoras]
+  pull_request:
+    branches: [main, mejoras]
+permissions:
+  contents: read
+jobs:
+  service:
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.1
+          components: clippy,rustfmt
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo fmt --all -- --check
+      - run: cargo fmt --manifest-path app/Cargo.toml --all -- --check
+      - run: cargo clippy --locked --all-targets -- -D warnings
+      - run: cargo test --locked --all-targets
+      - run: cargo build --locked --bin neutrino
+      - name: Exercise the RPC with Bitcoin Core 31.1 and 32.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          while read -r version checksum; do
+            release="bitcoin-$version-x86_64-linux-gnu.tar.gz"
+            curl --fail --show-error --location --retry 3 --output "bin/$release" "https://bitcoincore.org/bin/bitcoin-core-$version/$release"
+            echo "$checksum  bin/$release" | sha256sum --check
+            tar -xf "bin/$release" -C bin "bitcoin-$version/bin/bitcoind" "bitcoin-$version/bin/bitcoin-cli"
+            export BITCOIN_BIN="$GITHUB_WORKSPACE/bin/bitcoin-$version/bin"
+            for scenario in engine persistence mempool rbf descriptor-range; do
+              echo "::group::Core $version · $scenario"
+              bash "scripts/test-$scenario-regtest.sh" </dev/null
+              echo "::endgroup::"
+            done
+          done <<'VERSIONS'
+          31.1 b80d9c3e04da78fb6f0569685673418cf686fadba9042d926d13fb87ff503f9e
+          32.1 61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963
+          VERSIONS

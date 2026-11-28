@@ -17,9 +17,9 @@ use std::time::Duration;
 
 use bdk_kyoto::bip157::tokio::sync::oneshot;
 use bdk_kyoto::builder::Builder;
-use bdk_kyoto::{HashCheckpoint, Info, Requester, TrustedPeer};
+use bdk_kyoto::{HashCheckpoint, Info, Requester};
 use bdk_wallet::bitcoin::bip158::BlockFilter;
-use bdk_wallet::bitcoin::{BlockHash, Network, ScriptBuf, Transaction};
+use bdk_wallet::bitcoin::{BlockHash, Network, OutPoint, ScriptBuf, Transaction};
 use bip157::chain::{BlockHeaderChanges, ChainState};
 use bip157::error::FetchBlockError;
 use bip157::{Event, GossipMonitorRequestBuilder, IndexedBlock, IndexedFilter, SyncUpdate};
@@ -85,7 +85,7 @@ enum Command {
     Leave(Arc<Engine>),
     Gossip(Transaction),
     /// The gap of this wallet was filled, or what its fill did before it stopped.
-    GapDone(Arc<Engine>, Result<bdk_wallet::Update, GapCarry>),
+    GapDone(Arc<Engine>, Box<Result<bdk_wallet::Update, Box<GapCarry>>>),
     /// Start the next gap in the queue if none is being filled.
     NextGap,
     /// Try again to apply the shared scan's blocks to this wallet after its gap.
@@ -124,7 +124,11 @@ impl Scanner {
             held: false,
             headers_wait: None,
         };
-        Scanner { tx, link, task: std::sync::Mutex::new(Some(task)) }
+        Scanner {
+            tx,
+            link,
+            task: std::sync::Mutex::new(Some(task)),
+        }
     }
 
     /// Tor mode: matched blocks and sent transactions go through Tor. Set before the
@@ -165,6 +169,10 @@ impl Scanner {
     /// Stop scanning for this wallet (it was replaced, e.g. to rescan from earlier).
     pub fn leave(&self, engine: Arc<Engine>) {
         let _ = self.tx.send(Command::Leave(engine));
+    }
+
+    pub fn observe_transaction(&self, tx: Transaction) {
+        let _ = self.tx.send(Command::Gossip(tx));
     }
 
     /// Save where the pass in progress is for each wallet, as Nido shuts down. Gives up after
@@ -220,11 +228,29 @@ impl NodeConfig {
         tor: Option<Arc<TorP2p>>,
         headers: Option<HeaderChain>,
     ) -> NodeConfig {
-        NodeConfig { network, peer_book, socks5, tor, headers, store: None, gap_save: Arc::default() }
+        NodeConfig {
+            network,
+            peer_book,
+            socks5,
+            tor,
+            headers,
+            store: None,
+            gap_save: Arc::default(),
+        }
     }
 
     pub fn network(&self) -> Network {
         self.network
+    }
+
+    // An explicitly selected node or an isolated regtest can attest alone.
+    // Public filters need agreement before the fastest peer serves the bytes.
+    fn filter_header_quorum(&self) -> u8 {
+        if self.peer_book.own_node.is_some() || self.network == Network::Regtest {
+            1
+        } else {
+            2
+        }
     }
 
     /// Record the peer speeds a node reports, until it stops.
@@ -241,37 +267,40 @@ impl NodeConfig {
     /// Start a node that scans from `start`. With `snapshot`, it starts from Nido's
     /// header chain instead of downloading the headers again; with `headers_only`, it
     /// downloads no filters, to fetch blocks.
-    pub async fn start(&self, start: HashCheckpoint, snapshot: bool, headers_only: bool) -> Started {
+    pub async fn start(
+        &self,
+        start: HashCheckpoint,
+        snapshot: bool,
+        headers_only: bool,
+    ) -> Started {
         // One peer downloads the filters. Kyoto first tries several and keeps the fastest:
         // hand it the fastest peers the book knows serve filters, so the trial starts with
         // them. Once every one was tried, it tries them again rather than random addresses,
         // most of which do not serve filters.
         let mut offer = self.peer_book.offer_filter_peers(1 + BOOK_PEERS);
-        if self.socks5.is_some() {
+        if self.socks5.is_some() && self.peer_book.own_node.is_none() {
             offer.through_proxy(self.peer_book.more_onions(&[], peer_book::MORE_ONIONS));
         }
         let mut builder = Builder::new(self.network)
+            .filter_header_quorum(self.filter_header_quorum())
             .retry_whitelist()
             .maximum_connection_time(peer_book::ROTATE_AFTER);
         // Route the P2P sync (and the C3 gossip connection) through a SOCKS5 proxy
         // when configured — e.g. Tor at 127.0.0.1:9050, or Nido's own in Tor mode — so the
         // user's IP is not exposed to the filter-serving peers.
-        builder = crate::tor::through(builder, self.socks5, self.network);
+        builder = self
+            .peer_book
+            .configure(builder, self.socks5, self.network, &offer);
         if let Some(proxy) = self.socks5 {
             tracing::info!(target: crate::logs::SAFE, "sync vía SOCKS5 en {proxy}");
-        }
-        for ip in &offer.peers {
-            builder = builder.add_peer(TrustedPeer::from_ip(*ip));
-        }
-        for onion in &offer.onions {
-            builder = builder.add_peer(peer_book::onion_peer(*onion));
         }
         let headers = match (&self.headers, snapshot) {
             (Some(chain), true) => chain.snapshot_from(start.height).await,
             _ => Vec::new(),
         };
-        let holds_start =
-            headers.iter().any(|h| h.height == start.height && h.header.block_hash() == start.hash);
+        let holds_start = headers
+            .iter()
+            .any(|h| h.height == start.height && h.header.block_hash() == start.hash);
         builder = if holds_start {
             tracing::info!(target: crate::logs::SAFE, "el nodo arranca con {} cabeceras de Nido", headers.len());
             builder.chain_state(ChainState::Snapshot(headers))
@@ -283,12 +312,38 @@ impl NodeConfig {
         }
         let (node, client) = builder.build();
         tokio::spawn(async move {
-            let _ = node.run().await;
+            if let Err(error) = node.run().await {
+                tracing::warn!("se detuvo el nodo de filtros: {error}");
+            }
         });
-        let bip157::Client { requester, info_rx, warn_rx: _, event_rx } = client;
-        tokio::spawn(peer_book::watch(self.peer_book.clone(), requester.clone(), offer, !headers_only));
-        let source = BlockSource { requester: requester.clone(), tor: self.tor.clone() };
-        Started { requester, source, events: event_rx, info: info_rx }
+        let bip157::Client {
+            requester,
+            info_rx,
+            mut warn_rx,
+            event_rx,
+        } = client;
+        tokio::spawn(async move {
+            while let Some(warning) = warn_rx.recv().await {
+                // This channel may carry a transaction ID. Use the privacy-filtered log target.
+                tracing::warn!("aviso del nodo de filtros: {warning:?}");
+            }
+        });
+        tokio::spawn(peer_book::watch(
+            self.peer_book.clone(),
+            requester.clone(),
+            offer,
+            !headers_only,
+        ));
+        let source = BlockSource {
+            requester: requester.clone(),
+            tor: self.tor.clone(),
+        };
+        Started {
+            requester,
+            source,
+            events: event_rx,
+            info: info_rx,
+        }
     }
 }
 
@@ -333,7 +388,8 @@ struct Node {
     chain_events: Vec<BlockHeaderChanges>,
     /// Every wallet's scripts, checked first so most filters need one check.
     union: HashSet<ScriptBuf>,
-    gossip: bool,
+    gossip: mpsc::UnboundedSender<GossipChange>,
+    gossip_outpoints: HashSet<OutPoint>,
     /// The last time the filters reached the tip, while no filter came after it.
     at_tip: Option<SyncUpdate>,
     /// The wallets in this node's pass: checked from their start, or from where they joined.
@@ -460,15 +516,17 @@ impl Task {
                 self.slots.retain(|s| !Arc::ptr_eq(&s.engine, &engine));
                 self.gaps.retain(|e| !Arc::ptr_eq(e, &engine));
                 self.gap_carry.retain(|c| !Arc::ptr_eq(&c.engine, &engine));
-                self.rebuild_union();
+                self.rebuild_union().await;
             }
             Command::Gossip(tx) => {
                 // Each wallet keeps it only if it is relevant to it.
-                for slot in &self.slots {
-                    slot.engine.track_unconfirmed(tx.clone()).await;
+                for slot in &mut self.slots {
+                    let indices = slot.scan.gossip_indices(&tx);
+                    slot.engine.track_gossip(tx.clone(), indices).await;
                 }
+                self.rebuild_union().await;
             }
-            Command::GapDone(engine, filled) => self.gap_done(engine, filled).await,
+            Command::GapDone(engine, filled) => self.gap_done(engine, *filled).await,
             Command::NextGap => self.next_gap(),
             Command::Replay(engine) => self.replay(engine).await,
             Command::Checkpoint(done) => {
@@ -476,9 +534,14 @@ impl Task {
                 // The gap fills run on their own: each saves at its next filter.
                 if !self.filling.is_empty() {
                     let gap_save = self.config.gap_save.clone();
-                    gap_save.asked.store(true, std::sync::atomic::Ordering::SeqCst);
+                    gap_save
+                        .asked
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
                     let until = Instant::now() + SHUTDOWN_SAVE / 2;
-                    while gap_save.saved.load(std::sync::atomic::Ordering::SeqCst) < self.filling.len() && Instant::now() < until {
+                    while gap_save.saved.load(std::sync::atomic::Ordering::SeqCst)
+                        < self.filling.len()
+                        && Instant::now() < until
+                    {
                         tokio::time::sleep(Duration::from_millis(50)).await;
                     }
                 }
@@ -515,13 +578,19 @@ impl Task {
             return;
         };
         if saved.is_some() {
-            tracing::info!("el escaneo ya estaba en marcha; la wallet no puede seguir desde su punto de control");
+            tracing::info!(
+                "el escaneo ya estaba en marcha; la wallet no puede seguir desde su punto de control"
+            );
         }
         // Below `checked_below` a node that went on checks nothing, even for a new wallet.
+        let mut retry_update = false;
         match node.next_filter.map(|next| next.max(node.checked_below)) {
             // Nothing scanned yet: starting the node lower costs nothing.
             None if start.height < node.from => {
-                tracing::info!("una wallet empieza en la altura {}, por debajo del nodo; lo arranco desde ahí", start.height);
+                tracing::info!(
+                    "una wallet empieza en la altura {}, por debajo del nodo; lo arranco desde ahí",
+                    start.height
+                );
                 self.slots.push(slot);
                 self.restart().await;
                 return;
@@ -531,7 +600,10 @@ impl Task {
                 let joined = match node.requester.get_header(next - 1).await {
                     Ok(Some(header)) => HashCheckpoint::new(next - 1, header.header.block_hash()),
                     _ => {
-                        tracing::warn!("sin la cabecera {}; arranco el nodo desde la wallet", next - 1);
+                        tracing::warn!(
+                            "sin la cabecera {}; arranco el nodo desde la wallet",
+                            next - 1
+                        );
                         self.slots.push(slot);
                         self.restart().await;
                         return;
@@ -549,29 +621,40 @@ impl Task {
                 if let Some(at_tip) = &node.at_tip {
                     slot.scan.insert_synced(at_tip);
                     let update = slot.scan.finish();
-                    engine.apply_update(update).await;
+                    retry_update = engine.apply_update(update).await.is_err();
                 }
             }
         }
         node.slots.push(slot.id);
         self.slots.push(slot);
-        self.subscribe_gossip(engine.gossip_spks().to_vec());
-        self.rebuild_union();
+        if retry_update {
+            self.node_stopped();
+            return;
+        }
+        self.rebuild_union().await;
         self.next_gap();
     }
 
     async fn start_node(&mut self) {
         // A wallet's checkpoint needs Nido's headers: wait a while for them to reach the tip.
         let synced = self.config.headers.as_ref().is_some_and(|h| h.is_synced());
-        if !synced && self.config.headers.is_some() && self.slots.iter().any(|s| s.saved.is_some()) {
-            let until = *self.headers_wait.get_or_insert_with(|| Instant::now() + HEADERS_WAIT);
+        if !synced && self.config.headers.is_some() && self.slots.iter().any(|s| s.saved.is_some())
+        {
+            let until = *self
+                .headers_wait
+                .get_or_insert_with(|| Instant::now() + HEADERS_WAIT);
             if Instant::now() < until {
                 self.start_at = Some(Instant::now() + Duration::from_secs(1));
                 return;
             }
         }
         self.headers_wait = None;
-        let earlier: Vec<u64> = self.slots.iter().filter(|s| s.went_on).map(|s| s.id).collect();
+        let earlier: Vec<u64> = self
+            .slots
+            .iter()
+            .filter(|s| s.went_on)
+            .map(|s| s.id)
+            .collect();
         let checkpointed = self.go_on_from_checkpoints().await;
         if self.slots.is_empty() {
             return;
@@ -584,7 +667,15 @@ impl Task {
             let blocks: Vec<_> = r
                 .blocks
                 .into_iter()
-                .map(|(height, hash, ids)| (height, hash, ids.into_iter().filter(|id| self.slots.iter().any(|s| s.id == *id)).collect::<Vec<u64>>()))
+                .map(|(height, hash, ids)| {
+                    (
+                        height,
+                        hash,
+                        ids.into_iter()
+                            .filter(|id| self.slots.iter().any(|s| s.id == *id))
+                            .collect::<Vec<u64>>(),
+                    )
+                })
                 .filter(|(_, _, ids)| !ids.is_empty())
                 .collect();
             Resumed { blocks, ..r }
@@ -595,7 +686,9 @@ impl Task {
             Some((lowest, _, _)) => {
                 let fetcher = self.start_fetcher(*lowest).await;
                 if fetcher.is_none() {
-                    tracing::info!("no se pudo arrancar un nodo para los bloques pendientes; el escaneo vuelve a empezar");
+                    tracing::info!(
+                        "no se pudo arrancar un nodo para los bloques pendientes; el escaneo vuelve a empezar"
+                    );
                     resumed = None;
                 }
                 fetcher
@@ -606,7 +699,9 @@ impl Task {
             Some(r) => (r.start, r.checked_below, r.blocks),
             None => {
                 self.start_over_from_checkpoints(&earlier);
-                let Some(lowest) = lowest_start(self.slots.iter().map(|s| s.start)) else { return };
+                let Some(lowest) = lowest_start(self.slots.iter().map(|s| s.start)) else {
+                    return;
+                };
                 (lowest, 0, Vec::new())
             }
         };
@@ -615,7 +710,10 @@ impl Task {
         // needs none.
         let from_headers = checked_below > 0
             || !checkpointed.is_empty()
-            || self.slots.iter().any(|s| s.start.height == start.height && s.engine.is_recovering());
+            || self
+                .slots
+                .iter()
+                .any(|s| s.start.height == start.height && s.engine.is_recovering());
         let started = self.config.start(start, from_headers, false).await;
         // A node started from Nido's headers reports no new chain height for them: the
         // header chain gives the tip the progress is measured against.
@@ -643,7 +741,9 @@ impl Task {
                 slot.engine.block_matched(Pass::Shared);
             }
             kept.insert(hash);
-            blocks.push(hash, |hash| source_for(&started.source, &fetcher, &kept, hash).request(hash));
+            blocks.push(hash, |hash| {
+                source_for(&started.source, &fetcher, &kept, hash).request(hash)
+            });
             matched.push_back(ids);
         }
         if checked_below > 0 {
@@ -652,6 +752,7 @@ impl Task {
                 matched.len()
             );
         }
+        let gossip = gossip_worker(started.requester.clone(), self.tx.clone());
         self.node = Some(Node {
             requester: started.requester,
             source: started.source,
@@ -661,7 +762,8 @@ impl Task {
             matched,
             chain_events: Vec::new(),
             union: HashSet::new(),
-            gossip: false,
+            gossip,
+            gossip_outpoints: HashSet::new(),
             at_tip: None,
             slots: self.slots.iter().map(|s| s.id).collect(),
             checked_below,
@@ -670,9 +772,7 @@ impl Task {
             applied_early: 0,
             saved_at: Instant::now(),
         });
-        self.rebuild_union();
-        let spks = self.slots.iter().flat_map(|s| s.engine.gossip_spks().iter().cloned()).collect();
-        self.subscribe_gossip(spks);
+        self.rebuild_union().await;
         tracing::info!(
             "nodo Kyoto compartido arrancado desde la altura {} para {} wallets",
             start.height,
@@ -690,18 +790,26 @@ impl Task {
         // node for blocks since it joined, which may lie below. Either way, start over.
         let headers = self.config.headers.as_ref().filter(|h| h.is_synced())?;
         if self.slots.iter().any(|s| s.replay.is_some()) {
-            tracing::info!("una wallet tiene bloques por volver a aplicar; el escaneo vuelve a empezar");
+            tracing::info!(
+                "una wallet tiene bloques por volver a aplicar; el escaneo vuelve a empezar"
+            );
             return None;
         }
         let next = carry.next.saturating_sub(RESUME_MARGIN).max(1);
         let slots = self.slots.iter().map(|s| (s.id, s.start.height));
         let Some(height) = resume_height(slots, next, &carry.slots) else {
-            tracing::info!("una wallet necesita filtros por debajo de {next}; el escaneo vuelve a empezar");
+            tracing::info!(
+                "una wallet necesita filtros por debajo de {next}; el escaneo vuelve a empezar"
+            );
             return None;
         };
         let hash = headers.block_hash(height).await?;
         let blocks = still_pending(headers, carry.blocks, next).await;
-        Some(Resumed { start: HashCheckpoint::new(height, hash), checked_below: next, blocks })
+        Some(Resumed {
+            start: HashCheckpoint::new(height, hash),
+            checked_below: next,
+            blocks,
+        })
     }
 
     /// Wallets saved halfway through a pass go on from their checkpoints: each one's scan
@@ -712,7 +820,9 @@ impl Task {
     async fn go_on_from_checkpoints(&mut self) -> Vec<(BlockHash, u64)> {
         let mut pending = Vec::new();
         for i in 0..self.slots.len() {
-            let Some(saved) = self.slots[i].saved.take() else { continue };
+            let Some(saved) = self.slots[i].saved.take() else {
+                continue;
+            };
             let Some((start, from, blocks)) = self.go_on_from(saved).await else {
                 tracing::info!(
                     "no se puede usar el punto de control de la wallet; empieza de nuevo desde la altura {}",
@@ -720,7 +830,10 @@ impl Task {
                 );
                 continue;
             };
-            tracing::info!("la wallet sigue desde su punto de control en la altura {from}, con {} bloques por aplicar", blocks.len());
+            tracing::info!(
+                "la wallet sigue desde su punto de control en la altura {from}, con {} bloques por aplicar",
+                blocks.len()
+            );
             let slot = &mut self.slots[i];
             slot.start = start;
             slot.from = from;
@@ -734,7 +847,11 @@ impl Task {
     /// the checkpoints wallets went on from: each wallet in `went_on` (of an earlier node) checks
     /// every filter again from where its pass started, so none of those blocks is lost.
     fn start_over_from_checkpoints(&mut self, went_on: &[u64]) {
-        for slot in self.slots.iter_mut().filter(|s| s.went_on && went_on.contains(&s.id)) {
+        for slot in self
+            .slots
+            .iter_mut()
+            .filter(|s| s.went_on && went_on.contains(&s.id))
+        {
             slot.start = slot.engine.scan_from();
             slot.from = slot.start.height;
             slot.went_on = false;
@@ -748,10 +865,21 @@ impl Task {
     /// Where a wallet's scan goes on from its checkpoint, as `resume` does for a pass the
     /// node before stopped: its start, the height filters are checked from, and its pending
     /// blocks below that, by height.
-    async fn go_on_from(&self, saved: SavedScan) -> Option<(HashCheckpoint, u32, Vec<(u32, BlockHash, ())>)> {
+    async fn go_on_from(
+        &self,
+        saved: SavedScan,
+    ) -> Option<(HashCheckpoint, u32, Vec<(u32, BlockHash, ())>)> {
         let headers = self.config.headers.as_ref().filter(|h| h.is_synced())?;
-        let next = saved.next.saturating_sub(RESUME_MARGIN).max(saved.from.height);
-        let blocks = still_pending(headers, saved.blocks.into_iter().map(|b| (b, ())).collect(), next).await;
+        let next = saved
+            .next
+            .saturating_sub(RESUME_MARGIN)
+            .max(saved.from.height);
+        let blocks = still_pending(
+            headers,
+            saved.blocks.into_iter().map(|b| (b, ())).collect(),
+            next,
+        )
+        .await;
         let lowest = blocks.first().map_or(next, |(h, _, _)| (*h).min(next));
         let below = lowest.saturating_sub(1);
         let start = if below <= saved.from.height {
@@ -773,13 +901,27 @@ impl Task {
             return;
         }
         let next = node.next_filter.unwrap_or(0).max(node.checked_below);
-        let pending: Vec<(BlockHash, Vec<u64>)> = node.blocks.hashes().zip(node.matched.iter().cloned()).collect();
+        let pending: Vec<(BlockHash, Vec<u64>)> = node
+            .blocks
+            .hashes()
+            .zip(node.matched.iter().cloned())
+            .collect();
         for slot in &self.slots {
-            if !node.slots.contains(&slot.id) || slot.replay.is_some() || slot.engine.is_synced() || next <= slot.from {
+            if !node.slots.contains(&slot.id)
+                || slot.replay.is_some()
+                || slot.engine.is_synced()
+                || next <= slot.from
+            {
                 continue;
             }
-            let blocks = pending.iter().filter(|(_, ids)| ids.contains(&slot.id)).map(|(hash, _)| *hash).collect();
-            slot.engine.save_checkpoint(slot.scan.snapshot(), next, blocks).await;
+            let blocks = pending
+                .iter()
+                .filter(|(_, ids)| ids.contains(&slot.id))
+                .map(|(hash, _)| *hash)
+                .collect();
+            slot.engine
+                .save_checkpoint(slot.scan.snapshot(), next, blocks)
+                .await;
         }
     }
 
@@ -792,11 +934,16 @@ impl Task {
         }
         let below = height.saturating_sub(1);
         let hash = self.config.headers.as_ref()?.block_hash(below).await?;
-        let started = self.config.start(HashCheckpoint::new(below, hash), true, true).await;
+        let started = self
+            .config
+            .start(HashCheckpoint::new(below, hash), true, true)
+            .await;
         self.config.drain_info(started.info);
         let mut events = started.events;
         tokio::spawn(async move { while events.recv().await.is_some() {} });
-        tracing::info!("los bloques pendientes se piden a un nodo aparte, desde la altura {height}");
+        tracing::info!(
+            "los bloques pendientes se piden a un nodo aparte, desde la altura {height}"
+        );
         Some(started.source)
     }
 
@@ -817,9 +964,16 @@ impl Task {
             // Stopped on its way to the tip: the next node goes on from here. One at the tip
             // has nothing pending, and the wallets' starts are near it.
             self.carry = node.at_tip.is_none().then(|| Carry {
-                next: node.next_filter.unwrap_or(node.from + 1).max(node.checked_below),
+                next: node
+                    .next_filter
+                    .unwrap_or(node.from + 1)
+                    .max(node.checked_below),
                 slots: node.slots,
-                blocks: node.blocks.hashes().zip(node.matched.iter().cloned()).collect(),
+                blocks: node
+                    .blocks
+                    .hashes()
+                    .zip(node.matched.iter().cloned())
+                    .collect(),
             });
         }
         for slot in &self.slots {
@@ -865,7 +1019,10 @@ impl Task {
                 let height = filter.height();
                 self.filter(filter);
                 self.apply_ready();
-                let due = self.node.as_ref().is_some_and(|n| n.saved_at.elapsed() >= CHECKPOINT_EVERY);
+                let due = self
+                    .node
+                    .as_ref()
+                    .is_some_and(|n| n.saved_at.elapsed() >= CHECKPOINT_EVERY);
                 if due || crate::test_hooks::checkpoint_at(height) {
                     self.save_checkpoints().await;
                 }
@@ -914,23 +1071,28 @@ impl Task {
             slot.engine.block_matched(Pass::Shared);
         }
         let (source, fetcher, carried) = (&node.source, &node.fetcher, &node.carried);
-        node.blocks.push(filter.block_hash(), |hash| source_for(source, fetcher, carried, hash).request(hash));
+        node.blocks.push(filter.block_hash(), |hash| {
+            source_for(source, fetcher, carried, hash).request(hash)
+        });
         node.matched.push_back(ids);
     }
 
     /// What a matched block came to: its transactions applied to the wallets that matched
     /// it. False when it failed and the node was stopped, to go on with another one.
     fn take_block(&mut self, hash: BlockHash, ids: Vec<u64>, fetched: Fetched) -> bool {
-        let Some(node) = &mut self.node else { return false };
+        let Some(node) = &mut self.node else {
+            return false;
+        };
         if matches!(fetched, Fetched::Block(_) | Fetched::Reorganized) {
             for slot in self.slots.iter().filter(|s| ids.contains(&s.id)) {
                 slot.engine.block_done(Pass::Shared);
             }
             // The last carried block: the node that served them is not needed any more.
-            if node.carried.remove(&hash) && node.carried.is_empty() {
-                if let Some(fetcher) = node.fetcher.take() {
-                    let _ = fetcher.requester.shutdown();
-                }
+            if node.carried.remove(&hash)
+                && node.carried.is_empty()
+                && let Some(fetcher) = node.fetcher.take()
+            {
+                let _ = fetcher.requester.shutdown();
             }
         }
         let block = match fetched {
@@ -939,7 +1101,9 @@ impl Task {
             // Going on without it would lose the wallets' transactions in it: start the
             // node again, which asks for it and the blocks after it once more.
             Fetched::Failed => {
-                tracing::warn!("no se pudo bajar el bloque {hash}; arranco el nodo de nuevo para no seguir sin él");
+                tracing::warn!(
+                    "no se pudo bajar el bloque {hash}; arranco el nodo de nuevo para no seguir sin él"
+                );
                 node.blocks.push_front(hash);
                 node.matched.push_front(ids);
                 self.node_stopped();
@@ -972,9 +1136,9 @@ impl Task {
         loop {
             let Some(node) = &mut self.node else { return };
             let (source, fetcher, carried) = (&node.source, &node.fetcher, &node.carried);
-            let Some((hash, came)) =
-                node.blocks.pop_ready(poll_block, |hash| source_for(source, fetcher, carried, hash).request(hash))
-            else {
+            let Some((hash, came)) = node.blocks.pop_ready(poll_block, |hash| {
+                source_for(source, fetcher, carried, hash).request(hash)
+            }) else {
                 return;
             };
             let ids = node.matched.pop_front().unwrap_or_default();
@@ -1009,7 +1173,9 @@ impl Task {
         loop {
             let Some(node) = &mut self.node else { return };
             let (source, fetcher, carried) = (&node.source, &node.fetcher, &node.carried);
-            let Some((hash, pending)) = node.blocks.pop(|hash| source_for(source, fetcher, carried, hash).request(hash))
+            let Some((hash, pending)) = node
+                .blocks
+                .pop(|hash| source_for(source, fetcher, carried, hash).request(hash))
             else {
                 break;
             };
@@ -1031,6 +1197,7 @@ impl Task {
         let node_from = node.from;
         node.at_tip = Some(update.clone());
         self.scanned = true;
+        let mut retry_update = false;
         for slot in &mut self.slots {
             slot.went_on = false;
             for event in &events {
@@ -1038,13 +1205,21 @@ impl Task {
             }
             slot.scan.insert_synced(&update);
             let wallet_update = slot.scan.finish();
-            slot.engine.apply_update(wallet_update).await;
+            if slot.engine.apply_update(wallet_update).await.is_err() {
+                slot.scan = slot.engine.scan().await;
+                retry_update = true;
+                continue;
+            }
             // A later node starts near its tip instead of from its birthday again.
             if slot.replay.is_none() {
                 slot.start = slot.engine.near_tip().await;
             }
         }
-        self.rebuild_union();
+        if retry_update {
+            self.node_stopped();
+            return;
+        }
+        self.rebuild_union().await;
         self.link.set_filter_height(update.tip.height);
         self.link.set_chain_tip(update.tip.height);
         let all_synced = self.slots.iter().all(|s| s.engine.is_synced());
@@ -1069,20 +1244,35 @@ impl Task {
             return;
         }
         while self.filling.len() < GAP_FILLS {
-            let Some(engine) = self.gaps.pop_front() else { return };
+            let Some(engine) = self.gaps.pop_front() else {
+                return;
+            };
             self.filling.push(engine.clone());
             let carry = self
                 .gap_carry
                 .iter()
                 .position(|c| Arc::ptr_eq(&c.engine, &engine))
                 .map(|i| self.gap_carry.swap_remove(i));
-            tokio::spawn(fill_gap(self.config.clone(), engine, carry, self.tx.clone()));
+            tokio::spawn(fill_gap(
+                self.config.clone(),
+                engine,
+                carry,
+                self.tx.clone(),
+            ));
         }
     }
 
-    async fn gap_done(&mut self, engine: Arc<Engine>, filled: Result<bdk_wallet::Update, GapCarry>) {
+    async fn gap_done(
+        &mut self,
+        engine: Arc<Engine>,
+        filled: Result<bdk_wallet::Update, Box<GapCarry>>,
+    ) {
         self.filling.retain(|e| !Arc::ptr_eq(e, &engine));
-        let Some(slot) = self.slots.iter_mut().find(|s| Arc::ptr_eq(&s.engine, &engine)) else {
+        let Some(slot) = self
+            .slots
+            .iter_mut()
+            .find(|s| Arc::ptr_eq(&s.engine, &engine))
+        else {
             self.next_gap();
             return;
         };
@@ -1091,13 +1281,17 @@ impl Task {
             Err(carry) => {
                 tracing::warn!(target: crate::logs::SAFE, "no se pudo rellenar; lo intento de nuevo en {} s", RETRY_AFTER.as_secs());
                 self.gap_carry.retain(|c| !Arc::ptr_eq(&c.engine, &engine));
-                self.gap_carry.push(carry);
+                self.gap_carry.push(*carry);
                 self.gaps.push_front(engine);
                 retry(&self.tx, Command::NextGap);
                 return;
             }
         };
-        engine.apply_gap(update).await;
+        if engine.apply_gap(update).await.is_err() {
+            self.gaps.push_front(engine);
+            retry(&self.tx, Command::NextGap);
+            return;
+        }
         slot.scan = engine.scan().await;
         self.replay(engine).await;
         self.next_gap();
@@ -1108,7 +1302,11 @@ impl Task {
     /// until every block is applied; meanwhile the wallet keeps its gap, saved as pending,
     /// so a restart recovers it rather than lose those spends.
     async fn replay(&mut self, engine: Arc<Engine>) {
-        let Some(slot) = self.slots.iter_mut().find(|s| Arc::ptr_eq(&s.engine, &engine)) else {
+        let Some(slot) = self
+            .slots
+            .iter_mut()
+            .find(|s| Arc::ptr_eq(&s.engine, &engine))
+        else {
             return;
         };
         let Some(node) = &self.node else {
@@ -1124,7 +1322,10 @@ impl Task {
                 }
                 Fetched::Reorganized => slot.replayed += 1,
                 Fetched::Failed | Fetched::Stopped => {
-                    tracing::warn!("no se pudo volver a aplicar el bloque {hash}; lo intento de nuevo en {} s", RETRY_AFTER.as_secs());
+                    tracing::warn!(
+                        "no se pudo volver a aplicar el bloque {hash}; lo intento de nuevo en {} s",
+                        RETRY_AFTER.as_secs()
+                    );
                     retry(&self.tx, Command::Replay(engine));
                     return;
                 }
@@ -1134,46 +1335,114 @@ impl Task {
             slot.scan.insert_synced(at_tip);
         }
         let wallet_update = slot.scan.finish();
-        engine.apply_update(wallet_update).await;
-        engine.end_gap();
+        if engine.apply_update(wallet_update).await.is_err() || engine.end_gap().await.is_err() {
+            slot.scan = engine.scan().await;
+            slot.replayed = 0;
+            retry(&self.tx, Command::Replay(engine));
+            return;
+        }
         slot.replay = None;
         slot.replayed = 0;
         slot.start = engine.near_tip().await;
-        tracing::info!("relleno aplicado; {} bloques del escaneo compartido aplicados de nuevo", replay.len());
+        tracing::info!(
+            "relleno aplicado; {} bloques del escaneo compartido aplicados de nuevo",
+            replay.len()
+        );
+        self.rebuild_union().await;
     }
 
-    fn rebuild_union(&mut self) {
-        if let Some(node) = &mut self.node {
-            node.union = self.slots.iter().flat_map(|s| s.scan.scripts().iter().cloned()).collect();
-        }
-    }
-
-    /// Watch the mempool for payments to these scripts. The node keeps one subscription:
-    /// the first request opens it and receives the transactions, later ones add their
-    /// scripts to it.
-    fn subscribe_gossip(&mut self, spks: Vec<ScriptBuf>) {
+    async fn rebuild_union(&mut self) {
         let Some(node) = &mut self.node else { return };
-        node.gossip = true;
-        let requester = node.requester.clone();
-        let tx = self.tx.clone();
-        tokio::spawn(async move {
-            let request = GossipMonitorRequestBuilder::from_expected_output_scripts(spks).build();
-            // Whichever request reaches the node first gets the receiver.
-            if let Ok(Some(mut rx)) = requester.subscribe_to_gossip(request).await {
-                while let Some(gossiped) = rx.recv().await {
-                    if tx.send(Command::Gossip(gossiped)).is_err() {
-                        return;
-                    }
-                }
-            }
-        });
+        let scripts: HashSet<_> = self
+            .slots
+            .iter()
+            .flat_map(|s| s.scan.scripts().iter().cloned())
+            .collect();
+        let mut outpoints = HashSet::new();
+        for slot in &self.slots {
+            outpoints.extend(slot.engine.gossip_outpoints().await);
+        }
+        // Kyoto extends a subscription; explicitly replace it when a wallet leaves.
+        let reset =
+            !scripts.is_superset(&node.union) || !outpoints.is_superset(&node.gossip_outpoints);
+        let added = if reset {
+            scripts.iter().cloned().collect()
+        } else {
+            scripts.difference(&node.union).cloned().collect()
+        };
+        let spent = if reset {
+            outpoints.iter().copied().collect()
+        } else {
+            outpoints
+                .difference(&node.gossip_outpoints)
+                .copied()
+                .collect()
+        };
+        let change = GossipChange {
+            reset,
+            scripts: added,
+            outpoints: spent,
+        };
+        if change.reset || !change.scripts.is_empty() || !change.outpoints.is_empty() {
+            let _ = node.gossip.send(change);
+        }
+        node.union = scripts;
+        node.gossip_outpoints = outpoints;
     }
+}
+
+struct GossipChange {
+    reset: bool,
+    scripts: Vec<ScriptBuf>,
+    outpoints: Vec<OutPoint>,
+}
+
+// Keep subscription changes ordered off the scan loop: Kyoto can be waiting for that
+// loop to consume events while the request to extend the local monitor is pending.
+fn gossip_worker(
+    requester: Requester,
+    tx: mpsc::UnboundedSender<Command>,
+) -> mpsc::UnboundedSender<GossipChange> {
+    let (send, mut changes) = mpsc::unbounded_channel::<GossipChange>();
+    tokio::spawn(async move {
+        while let Some(change) = changes.recv().await {
+            if change.reset && requester.unsubscribe_from_gossip().is_err() {
+                break;
+            }
+            if change.scripts.is_empty() && change.outpoints.is_empty() {
+                continue;
+            }
+            let request = GossipMonitorRequestBuilder::from_expected_output_scripts(change.scripts)
+                .add_outpoints(change.outpoints)
+                .build();
+            match requester.subscribe_to_gossip(request).await {
+                Ok(Some(mut rx)) => {
+                    let tx = tx.clone();
+                    tokio::spawn(async move {
+                        while let Some(transaction) = rx.recv().await {
+                            if tx.send(Command::Gossip(transaction)).is_err() {
+                                break;
+                            }
+                        }
+                    });
+                }
+                Ok(None) => {}
+                Err(_) => break,
+            }
+        }
+    });
+    send
 }
 
 /// Fill the gap of a wallet with a node of its own that scans from the wallet's start, or
 /// from where the try before stopped, to the end of the gap, then report what it found to
 /// the scanner.
-async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, carry: Option<GapCarry>, tx: mpsc::UnboundedSender<Command>) {
+async fn fill_gap(
+    config: NodeConfig,
+    engine: Arc<Engine>,
+    carry: Option<GapCarry>,
+    tx: mpsc::UnboundedSender<Command>,
+) {
     let Some(gap) = engine.gap() else { return };
     let resumed = match carry {
         Some(carry) => resume_gap(&config, &engine, gap, carry).await,
@@ -1183,11 +1452,15 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, carry: Option<GapCarr
         engine.gap_restart();
     }
     let stored = config.store.as_ref().is_some_and(|store| {
-        store.lock().unwrap().as_ref().is_some_and(|s| s.covers(first_filter(gap.from), gap.until))
+        store
+            .lock()
+            .unwrap()
+            .as_ref()
+            .is_some_and(|s| s.covers(first_filter(gap.from), gap.until))
     });
     if stored {
         let filled = fill_gap_from_store(&config, &engine, gap, resumed).await;
-        let _ = tx.send(Command::GapDone(engine, filled));
+        let _ = tx.send(Command::GapDone(engine, Box::new(filled)));
         return;
     }
     let (start, from_headers) = match &resumed {
@@ -1215,8 +1488,10 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, carry: Option<GapCarr
     let mut next = checked_below.max(first_filter(gap.from));
     let mut first = true;
     let mut stall_at = Instant::now() + STALL_AFTER;
-    let mut saved_at = Instant::now();
-    let mut answered = false;
+    let mut checkpoint = GapCheckpointTimer {
+        saved_at: Instant::now(),
+        answered: false,
+    };
     let reached_end = loop {
         let event = match tokio::time::timeout_at(stall_at, events.recv()).await {
             Ok(event) => event,
@@ -1248,13 +1523,31 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, carry: Option<GapCarr
                 if !apply_ready_gap(&mut blocks, &source, &mut scan, &engine) {
                     break false;
                 }
-                save_gap_checkpoint(&config, &engine, &scan, &blocks, next, height, &mut saved_at, &mut answered).await;
+                save_gap_checkpoint(
+                    &config,
+                    &engine,
+                    &scan,
+                    &blocks,
+                    next,
+                    height,
+                    &mut checkpoint,
+                )
+                .await;
                 if crate::test_hooks::gap_hold_at(height) {
                     tracing::warn!(target: crate::logs::SAFE, "prueba: el relleno se detiene en la altura {height}");
                     // Still saving its checkpoint when Nido shuts down.
                     loop {
                         tokio::time::sleep(Duration::from_millis(200)).await;
-                        save_gap_checkpoint(&config, &engine, &scan, &blocks, next, height, &mut saved_at, &mut answered).await;
+                        save_gap_checkpoint(
+                            &config,
+                            &engine,
+                            &scan,
+                            &blocks,
+                            next,
+                            height,
+                            &mut checkpoint,
+                        )
+                        .await;
                     }
                 }
             }
@@ -1300,16 +1593,26 @@ async fn fill_gap(config: NodeConfig, engine: Arc<Engine>, carry: Option<GapCarr
     let filled = if complete {
         Ok(scan.finish())
     } else {
-        Err(GapCarry { engine: engine.clone(), scan, next, blocks: blocks.hashes().collect() })
+        Err(Box::new(GapCarry {
+            engine: engine.clone(),
+            scan,
+            next,
+            blocks: blocks.hashes().collect(),
+        }))
     };
-    let _ = tx.send(Command::GapDone(engine, filled));
+    let _ = tx.send(Command::GapDone(engine, Box::new(filled)));
 }
 
 /// Where a gap fill goes on after a try that stopped: a few blocks below its first filter
 /// not checked, so a reorg meanwhile is checked again, and from below its first pending
 /// block, so the node holds the headers to ask for it. None, to start over, if Nido's
 /// headers do not hold those blocks.
-async fn resume_gap(config: &NodeConfig, engine: &Engine, gap: Gap, carry: GapCarry) -> Option<GapResume> {
+async fn resume_gap(
+    config: &NodeConfig,
+    engine: &Engine,
+    gap: Gap,
+    carry: GapCarry,
+) -> Option<GapResume> {
     let headers = config.headers.as_ref().filter(|h| h.is_synced())?;
     let first = first_filter(gap.from);
     let next = carry.next.saturating_sub(RESUME_MARGIN).max(first);
@@ -1336,8 +1639,16 @@ async fn resume_gap(config: &NodeConfig, engine: &Engine, gap: Gap, carry: GapCa
     } else {
         HashCheckpoint::new(below, headers.block_hash(below).await?)
     };
-    tracing::info!("el relleno sigue desde la altura {next}, con {} bloques por aplicar", blocks.len());
-    Some(GapResume { start, checked_below: next, scan: carry.scan, blocks })
+    tracing::info!(
+        "el relleno sigue desde la altura {next}, con {} bloques por aplicar",
+        blocks.len()
+    );
+    Some(GapResume {
+        start,
+        checked_below: next,
+        scan: carry.scan,
+        blocks,
+    })
 }
 
 /// Fill a gap from the filters kept on disk: only its blocks come from the network, through
@@ -1347,14 +1658,19 @@ async fn fill_gap_from_store(
     engine: &Arc<Engine>,
     gap: Gap,
     resumed: Option<GapResume>,
-) -> Result<bdk_wallet::Update, GapCarry> {
+) -> Result<bdk_wallet::Update, Box<GapCarry>> {
     let first = first_filter(gap.from);
     let (mut scan, checked_below, carried) = match resumed {
         Some(r) => (r.scan, r.checked_below, r.blocks),
         None => (engine.scan().await, first, Vec::new()),
     };
     let (Some(store), Some(headers)) = (&config.store, &config.headers) else {
-        return Err(GapCarry { engine: engine.clone(), scan, next: checked_below, blocks: carried });
+        return Err(Box::new(GapCarry {
+            engine: engine.clone(),
+            scan,
+            next: checked_below,
+            blocks: carried,
+        }));
     };
     let started = config.start(engine.scan_from(), true, true).await;
     let requester = started.requester;
@@ -1363,7 +1679,11 @@ async fn fill_gap_from_store(
     let mut events = started.events;
     tokio::spawn(async move { while events.recv().await.is_some() {} });
     engine.gap_progress(gap.from);
-    tracing::info!("relleno desde el almacén de filtros: alturas {} a {}", gap.from, gap.until);
+    tracing::info!(
+        "relleno desde el almacén de filtros: alturas {} a {}",
+        gap.from,
+        gap.until
+    );
     let mut blocks = source.prefetch();
     for hash in carried {
         engine.block_matched(Pass::Gap);
@@ -1371,8 +1691,10 @@ async fn fill_gap_from_store(
     }
     let mut complete = true;
     let mut next = gap.until;
-    let mut saved_at = Instant::now();
-    let mut answered = false;
+    let mut checkpoint = GapCheckpointTimer {
+        saved_at: Instant::now(),
+        answered: false,
+    };
     // Below `checked_below`, the try before checked them: what they matched is carried.
     for height in checked_below.max(first)..gap.until {
         let read = store.lock().unwrap().as_ref().map(|s| s.read(height));
@@ -1382,10 +1704,10 @@ async fn fill_gap_from_store(
                 // Drop the damaged filters, so the follower stores them again and the next
                 // try of this gap, no longer covered, downloads them meanwhile.
                 tracing::warn!("{e}; recorto el almacén desde ahí");
-                if let Some(s) = store.lock().unwrap().as_mut() {
-                    if let Err(e) = s.truncate(height) {
-                        tracing::warn!("no se pudo recortar el almacén en {height}: {e}");
-                    }
+                if let Some(s) = store.lock().unwrap().as_mut()
+                    && let Err(e) = s.truncate(height)
+                {
+                    tracing::warn!("no se pudo recortar el almacén en {height}: {e}");
                 }
                 None
             }
@@ -1402,7 +1724,10 @@ async fn fill_gap_from_store(
         };
         let filter = BlockFilter::new(&content);
         // A filter that cannot be decoded is checked by its block instead.
-        if filter.match_any(&hash, scan.scripts().iter().map(|s| s.as_bytes())).unwrap_or(true) {
+        if filter
+            .match_any(&hash, scan.scripts().iter().map(|s| s.as_bytes()))
+            .unwrap_or(true)
+        {
             engine.block_matched(Pass::Gap);
             blocks.push(hash, |hash| source.request(hash));
         }
@@ -1414,10 +1739,21 @@ async fn fill_gap_from_store(
         if height % 1_000 == 0 {
             engine.gap_progress(height);
         }
-        save_gap_checkpoint(config, engine, &scan, &blocks, height + 1, height, &mut saved_at, &mut answered).await;
+        save_gap_checkpoint(
+            config,
+            engine,
+            &scan,
+            &blocks,
+            height + 1,
+            height,
+            &mut checkpoint,
+        )
+        .await;
     }
     while complete {
-        let Some((hash, pending)) = blocks.pop(|hash| source.request(hash)) else { break };
+        let Some((hash, pending)) = blocks.pop(|hash| source.request(hash)) else {
+            break;
+        };
         let fetched = if crate::test_hooks::fail_gap_block() {
             tracing::warn!(target: crate::logs::SAFE, "prueba: el bloque del relleno falla");
             Fetched::Failed
@@ -1443,8 +1779,18 @@ async fn fill_gap_from_store(
     if complete {
         Ok(scan.finish())
     } else {
-        Err(GapCarry { engine: engine.clone(), scan, next, blocks: blocks.hashes().collect() })
+        Err(Box::new(GapCarry {
+            engine: engine.clone(),
+            scan,
+            next,
+            blocks: blocks.hashes().collect(),
+        }))
     }
+}
+
+struct GapCheckpointTimer {
+    saved_at: Instant,
+    answered: bool,
 }
 
 /// Save the gap fill's checkpoint when one is due: every `CHECKPOINT_EVERY`, when Nido shuts
@@ -1458,25 +1804,41 @@ async fn save_gap_checkpoint(
     blocks: &Prefetch<BlockReceiver>,
     next: u32,
     height: u32,
-    saved_at: &mut Instant,
-    answered: &mut bool,
+    checkpoint: &mut GapCheckpointTimer,
 ) {
-    let asked = !*answered && config.gap_save.asked.load(std::sync::atomic::Ordering::SeqCst);
-    if !asked && saved_at.elapsed() < CHECKPOINT_EVERY && !crate::test_hooks::gap_checkpoint_at(height) {
+    let asked = !checkpoint.answered
+        && config
+            .gap_save
+            .asked
+            .load(std::sync::atomic::Ordering::SeqCst);
+    if !asked
+        && checkpoint.saved_at.elapsed() < CHECKPOINT_EVERY
+        && !crate::test_hooks::gap_checkpoint_at(height)
+    {
         return;
     }
-    engine.save_checkpoint(scan.snapshot(), next, blocks.hashes().collect()).await;
-    *saved_at = Instant::now();
+    engine
+        .save_checkpoint(scan.snapshot(), next, blocks.hashes().collect())
+        .await;
+    checkpoint.saved_at = Instant::now();
     if asked {
-        *answered = true;
-        config.gap_save.saved.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        checkpoint.answered = true;
+        config
+            .gap_save
+            .saved
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
     }
 }
 
 /// Apply the gap's matched blocks whose downloads already came, in order, without waiting
 /// for the others, as the shared pass does. False when one failed: the fill stops there,
 /// for its next try to go on from it.
-fn apply_ready_gap(blocks: &mut Prefetch<BlockReceiver>, source: &BlockSource, scan: &mut WalletScan, engine: &Engine) -> bool {
+fn apply_ready_gap(
+    blocks: &mut Prefetch<BlockReceiver>,
+    source: &BlockSource,
+    scan: &mut WalletScan,
+    engine: &Engine,
+) -> bool {
     while let Some((hash, came)) = blocks.pop_ready(poll_block, |hash| source.request(hash)) {
         if crate::test_hooks::fail_gap_block() {
             tracing::warn!(target: crate::logs::SAFE, "prueba: el bloque del relleno falla");
@@ -1525,14 +1887,21 @@ enum Fetched {
 /// the tip or it stops.
 fn log_applied_early(node: &mut Node) {
     if node.applied_early > 0 {
-        tracing::info!("{} bloques se aplicaron mientras se miraban los filtros", node.applied_early);
+        tracing::info!(
+            "{} bloques se aplicaron mientras se miraban los filtros",
+            node.applied_early
+        );
         node.applied_early = 0;
     }
 }
 
 /// Fetch a matched block and, in Tor mode, ask for it again while it fails, up to
 /// [`TOR_ROUNDS`] in all.
-async fn fetch_block(source: &BlockSource, hash: BlockHash, pending: Option<BlockReceiver>) -> Fetched {
+async fn fetch_block(
+    source: &BlockSource,
+    hash: BlockHash,
+    pending: Option<BlockReceiver>,
+) -> Fetched {
     let first = fetch(source, hash, pending).await;
     let rounds = if source.tor.is_some() { TOR_ROUNDS } else { 1 };
     ask_again(rounds, first, || fetch(source, hash, None)).await
@@ -1568,10 +1937,20 @@ async fn fetch(source: &BlockSource, hash: BlockHash, pending: Option<BlockRecei
     fetch_within(source, hash, pending, BLOCK_TIMEOUT).await
 }
 
-async fn fetch_within(source: &BlockSource, hash: BlockHash, pending: Option<BlockReceiver>, wait: Duration) -> Fetched {
+async fn fetch_within(
+    source: &BlockSource,
+    hash: BlockHash,
+    pending: Option<BlockReceiver>,
+    wait: Duration,
+) -> Fetched {
     let requester = &source.requester;
     let first = match pending {
-        Some(receiver) => tokio::time::timeout(wait, async { receiver.await.unwrap_or(Err(FetchBlockError::RecvError)) }).await,
+        Some(receiver) => {
+            tokio::time::timeout(wait, async {
+                receiver.await.unwrap_or(Err(FetchBlockError::RecvError))
+            })
+            .await
+        }
         None => tokio::time::timeout(wait, source.get(hash)).await,
     };
     match first {
@@ -1589,7 +1968,10 @@ async fn fetch_within(source: &BlockSource, hash: BlockHash, pending: Option<Blo
             Fetched::Failed
         }
         Err(_) => {
-            tracing::warn!("el bloque {hash} no llegó en {} s, dos veces", wait.as_secs());
+            tracing::warn!(
+                "el bloque {hash} no llegó en {} s, dos veces",
+                wait.as_secs()
+            );
             Fetched::Failed
         }
     }
@@ -1626,7 +2008,11 @@ impl BlockSource {
 
     /// An empty list of matched blocks, requesting as many ahead as this source needs.
     fn prefetch(&self) -> Prefetch<BlockReceiver> {
-        Prefetch::with_window(if self.tor.is_some() { prefetch::TOR_WINDOW } else { prefetch::WINDOW })
+        Prefetch::with_window(if self.tor.is_some() {
+            prefetch::TOR_WINDOW
+        } else {
+            prefetch::WINDOW
+        })
     }
 
     async fn get(&self, hash: BlockHash) -> Result<IndexedBlock, FetchBlockError> {
@@ -1652,7 +2038,11 @@ pub fn count_filter(filter: &IndexedFilter) {
 
 /// A block through Tor, once the node's chain holds it: its height comes from there, and a
 /// hash the chain does not hold was reorganized away, as when the node's peers serve it.
-async fn through_tor(requester: &Requester, tor: &TorP2p, hash: BlockHash) -> Result<IndexedBlock, FetchBlockError> {
+async fn through_tor(
+    requester: &Requester,
+    tor: &TorP2p,
+    hash: BlockHash,
+) -> Result<IndexedBlock, FetchBlockError> {
     let height = requester
         .height_of_hash(hash)
         .await
@@ -1677,21 +2067,38 @@ fn record_info(peer_book: &PeerBook, link: &ScanLink, info: Info) {
         // A new node checks the filter headers before its first filter: through Tor that
         // takes minutes, and it is progress, not a stall.
         Info::CFHeadersAdded(_) => link.moved(),
-        Info::PeerSpeed { peer, filters_per_second } | Info::SlowPeerDropped { peer, filters_per_second } => {
+        Info::PeerSpeed {
+            peer,
+            filters_per_second,
+        }
+        | Info::SlowPeerDropped {
+            peer,
+            filters_per_second,
+        } => {
             peer_book.record_speed(peer, filters_per_second);
         }
-        Info::RaceSettled { principal, filters_per_second, backups } => {
+        Info::RaceSettled {
+            principal,
+            filters_per_second,
+            backups,
+        } => {
             tracing::info!(target: crate::logs::SAFE, "peer de filtros elegido: {principal:?} a {filters_per_second} filtros/s");
             peer_book.record_speed(principal, filters_per_second);
             for (peer, filters_per_second) in backups {
                 peer_book.record_speed(peer, filters_per_second);
             }
         }
-        Info::RaceReopened { principal, filters_per_second } => {
+        Info::RaceReopened {
+            principal,
+            filters_per_second,
+        } => {
             tracing::info!(target: crate::logs::SAFE, "el peer de filtros {principal:?} bajó a {filters_per_second} filtros/s; pruebo otros");
             peer_book.record_speed(principal, filters_per_second);
         }
-        Info::PrincipalChanged { peer, filters_per_second } => {
+        Info::PrincipalChanged {
+            peer,
+            filters_per_second,
+        } => {
             tracing::info!(target: crate::logs::SAFE, "nuevo peer de filtros: {peer:?} a {filters_per_second} filtros/s");
         }
         _ => {}
@@ -1708,7 +2115,12 @@ fn stalled(at_tip: bool, idle_secs: Option<u64>, fed: bool) -> bool {
 
 /// Where to ask for `hash`: a block carried from a stopped node, to the node started below
 /// them; any other, to the shared node.
-fn source_for<'a>(source: &'a BlockSource, fetcher: &'a Option<BlockSource>, carried: &HashSet<BlockHash>, hash: BlockHash) -> &'a BlockSource {
+fn source_for<'a>(
+    source: &'a BlockSource,
+    fetcher: &'a Option<BlockSource>,
+    carried: &HashSet<BlockHash>,
+    hash: BlockHash,
+) -> &'a BlockSource {
     match fetcher {
         Some(fetcher) if carried.contains(&hash) => fetcher,
         _ => source,
@@ -1718,9 +2130,21 @@ fn source_for<'a>(source: &'a BlockSource, fetcher: &'a Option<BlockSource>, car
 /// The height a node starts at to go on with a pass that stopped: below `next`, the first
 /// filter not checked for the wallets in the pass (`in_pass`). A wallet that came meanwhile
 /// from lower down needs those filters again: then there is no going on (None).
-fn resume_height(slots: impl Iterator<Item = (u64, u32)>, next: u32, in_pass: &[u64]) -> Option<u32> {
+fn resume_height(
+    slots: impl Iterator<Item = (u64, u32)>,
+    next: u32,
+    in_pass: &[u64],
+) -> Option<u32> {
     let floor = next.saturating_sub(1);
-    let height = slots.map(|(id, start)| if in_pass.contains(&id) { start.max(floor) } else { start }).min()?;
+    let height = slots
+        .map(|(id, start)| {
+            if in_pass.contains(&id) {
+                start.max(floor)
+            } else {
+                start
+            }
+        })
+        .min()?;
     (height >= floor).then_some(height)
 }
 
@@ -1728,7 +2152,11 @@ fn resume_height(slots: impl Iterator<Item = (u64, u32)>, next: u32, in_pass: &[
 /// below `below`, by height. A block at or above it is matched again by its filter; one off the
 /// chain was reorganized away, and a payment in it comes back in the block that replaces it,
 /// which the margin checks again only if the reorg is no deeper.
-async fn still_pending<T>(headers: &HeaderChain, blocks: Vec<(BlockHash, T)>, below: u32) -> Vec<(u32, BlockHash, T)> {
+async fn still_pending<T>(
+    headers: &HeaderChain,
+    blocks: Vec<(BlockHash, T)>,
+    below: u32,
+) -> Vec<(u32, BlockHash, T)> {
     let mut kept = Vec::new();
     let mut gone = 0;
     for (hash, with) in blocks {
@@ -1794,15 +2222,24 @@ mod tests {
         assert!(!stalled(false, None, true), "no node yet");
         assert!(!stalled(false, Some(limit - 1), true));
         assert!(stalled(false, Some(limit), true));
-        assert!(!stalled(true, Some(limit * 10), true), "at the tip it waits for the next block");
+        assert!(
+            !stalled(true, Some(limit * 10), true),
+            "at the tip it waits for the next block"
+        );
     }
 
     #[test]
     fn a_node_still_looking_for_a_filter_peer_is_given_longer() {
         let (limit, searching) = (STALL_AFTER.as_secs(), SEARCH_STALL_AFTER.as_secs());
-        assert!(!stalled(false, Some(limit), false), "a new node would start looking again");
+        assert!(
+            !stalled(false, Some(limit), false),
+            "a new node would start looking again"
+        );
         assert!(!stalled(false, Some(searching - 1), false));
-        assert!(stalled(false, Some(searching), false), "a node stuck looking gets a fresh sample in the end");
+        assert!(
+            stalled(false, Some(searching), false),
+            "a node stuck looking gets a fresh sample in the end"
+        );
         assert!(!stalled(true, Some(searching * 10), false));
     }
 
@@ -1811,7 +2248,11 @@ mod tests {
         // Before its first filter a node checks the filter headers of every block it will
         // scan; through Tor that alone can take longer than the stall limit.
         let link = ScanLink::default();
-        record_info(&PeerBook::open(None, vec![]), &link, Info::CFHeadersAdded(772_000));
+        record_info(
+            &PeerBook::open(None, vec![]),
+            &link,
+            Info::CFHeadersAdded(772_000),
+        );
         assert_eq!(link.idle_secs(), Some(0));
     }
 
@@ -1821,36 +2262,72 @@ mod tests {
         let tries = AtomicU32::new(0);
         // Fails twice, then comes (Reorganized stands for any answer that is not a failure).
         let flaky = || async {
-            if tries.fetch_add(1, Ordering::SeqCst) < 1 { Fetched::Failed } else { Fetched::Reorganized }
+            if tries.fetch_add(1, Ordering::SeqCst) < 1 {
+                Fetched::Failed
+            } else {
+                Fetched::Reorganized
+            }
         };
-        assert!(matches!(ask_again(3, Fetched::Failed, flaky).await, Fetched::Reorganized));
-        assert_eq!(tries.load(Ordering::SeqCst), 2, "the first failure, then two more tries");
+        assert!(matches!(
+            ask_again(3, Fetched::Failed, flaky).await,
+            Fetched::Reorganized
+        ));
+        assert_eq!(
+            tries.load(Ordering::SeqCst),
+            2,
+            "the first failure, then two more tries"
+        );
 
         tries.store(0, Ordering::SeqCst);
         let never = || async {
             tries.fetch_add(1, Ordering::SeqCst);
             Fetched::Failed
         };
-        assert!(matches!(ask_again(3, Fetched::Failed, never).await, Fetched::Failed));
-        assert_eq!(tries.load(Ordering::SeqCst), 2, "three rounds in all, counting the first");
+        assert!(matches!(
+            ask_again(3, Fetched::Failed, never).await,
+            Fetched::Failed
+        ));
+        assert_eq!(
+            tries.load(Ordering::SeqCst),
+            2,
+            "three rounds in all, counting the first"
+        );
 
         // A stopped node is not asked again, and one round means no retry at all.
         tries.store(0, Ordering::SeqCst);
-        assert!(matches!(ask_again(3, Fetched::Stopped, never).await, Fetched::Stopped));
-        assert!(matches!(ask_again(1, Fetched::Failed, never).await, Fetched::Failed));
+        assert!(matches!(
+            ask_again(3, Fetched::Stopped, never).await,
+            Fetched::Stopped
+        ));
+        assert!(matches!(
+            ask_again(1, Fetched::Failed, never).await,
+            Fetched::Failed
+        ));
         assert_eq!(tries.load(Ordering::SeqCst), 0);
     }
 
     #[test]
     fn after_a_restart_the_node_goes_on_from_where_the_scan_was() {
         // Wallets 1 and 2 were in the pass, checked below 500.
-        assert_eq!(resume_height([(1, 100), (2, 300)].into_iter(), 500, &[1, 2]), Some(499));
+        assert_eq!(
+            resume_height([(1, 100), (2, 300)].into_iter(), 500, &[1, 2]),
+            Some(499)
+        );
         // One already started higher keeps nothing lower.
-        assert_eq!(resume_height([(1, 100), (2, 800)].into_iter(), 500, &[1, 2]), Some(499));
+        assert_eq!(
+            resume_height([(1, 100), (2, 800)].into_iter(), 500, &[1, 2]),
+            Some(499)
+        );
         // A wallet that came meanwhile, from higher up: no need to go lower.
-        assert_eq!(resume_height([(1, 100), (3, 700)].into_iter(), 500, &[1]), Some(499));
+        assert_eq!(
+            resume_height([(1, 100), (3, 700)].into_iter(), 500, &[1]),
+            Some(499)
+        );
         // One from lower down needs the filters again: no resume.
-        assert_eq!(resume_height([(1, 100), (3, 50)].into_iter(), 500, &[1]), None);
+        assert_eq!(
+            resume_height([(1, 100), (3, 50)].into_iter(), 500, &[1]),
+            None
+        );
         assert_eq!(resume_height(std::iter::empty(), 500, &[1]), None);
     }
 
@@ -1862,6 +2339,35 @@ mod tests {
         assert!(lowest_start(std::iter::empty()).is_none());
     }
 
+    #[test]
+    fn public_filter_scans_need_two_voters_even_with_preferred_peers() {
+        let book = Arc::new(PeerBook::open(None, vec!["127.0.0.1".parse().unwrap()]));
+        for network in [
+            Network::Bitcoin,
+            Network::Signet,
+            Network::Testnet,
+            Network::Testnet4,
+        ] {
+            assert_eq!(
+                NodeConfig::new(network, book.clone(), None, None, None).filter_header_quorum(),
+                2
+            );
+        }
+        assert_eq!(
+            NodeConfig::new(Network::Regtest, book, None, None, None).filter_header_quorum(),
+            1
+        );
+        let own = crate::own_node::OwnNode {
+            host: "localhost".into(),
+            port: 8333,
+        };
+        let trusted = Arc::new(PeerBook::restricted(own));
+        assert_eq!(
+            NodeConfig::new(Network::Bitcoin, trusted, None, None, None).filter_header_quorum(),
+            1
+        );
+    }
+
     #[tokio::test]
     async fn a_block_that_never_comes_fails_in_time() {
         // A node that is built but never run takes requests and answers none.
@@ -1870,8 +2376,15 @@ mod tests {
         let hash = BlockHash::hash(b"never");
         let pending = requester.request_block(hash).ok();
         let wait = Duration::from_millis(50);
-        let source = BlockSource { requester, tor: None };
-        let fetched = tokio::time::timeout(Duration::from_secs(5), fetch_within(&source, hash, pending, wait)).await;
+        let source = BlockSource {
+            requester,
+            tor: None,
+        };
+        let fetched = tokio::time::timeout(
+            Duration::from_secs(5),
+            fetch_within(&source, hash, pending, wait),
+        )
+        .await;
         assert!(matches!(fetched, Ok(Fetched::Failed)));
     }
 }

@@ -5,8 +5,8 @@ name: binaries
 # before it is uploaded.
 on:
   workflow_dispatch:
+  workflow_call:
   push:
-    tags: ["v*"]
     # Also when the code or the packaging changes on a branch, so what only breaks on macOS
     # or Windows shows up: workflow_dispatch only runs from main.
     branches: ["**"]
@@ -16,6 +16,7 @@ on:
       - "packaging/windows/**"
       - "build.rs"
       - "src/**"
+      - "vendor/**"
       - "Cargo.toml"
       - "Cargo.lock"
 
@@ -31,11 +32,12 @@ jobs:
   macos:
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
         with:
+          toolchain: 1.100.1
           targets: aarch64-apple-darwin,x86_64-apple-darwin
-      - uses: Swatinem/rust-cache@v2
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Test
         run: cargo test --locked -q
       - name: Build the universal binary
@@ -71,22 +73,25 @@ jobs:
           }
           rpc getblockchaininfo | grep -q '"chain":"mainnet"'
           log="$HOME/Library/Application Support/Nido/mainnet/nido.log"
-          # A second double click only opens the tab of the one already running.
+          # A second launch must leave the original server answering on the same PID.
+          original=$(pgrep -x nido)
           "$app/Contents/MacOS/launch"
-          for i in $(seq 20); do grep -q "ya está en marcha" "$log" && break; sleep 1; done
-          grep "ya está en marcha" "$log"
-          test "$(pgrep -x nido | wc -l)" -eq 1
+          "$app/Contents/MacOS/nido" --app --no-browser 2>"$RUNNER_TEMP/nido-second-launch.log"
+          grep -q "ya está en marcha" "$RUNNER_TEMP/nido-second-launch.log"
+          for i in $(seq 20); do [ "$(pgrep -x nido)" = "$original" ] && break; sleep 1; done
+          test "$(pgrep -x nido)" = "$original"
+          rpc getblockchaininfo | grep -q '"chain":"mainnet"'
           rpc stop
           for i in $(seq 20); do pgrep -x nido >/dev/null || break; sleep 1; done
           if pgrep -x nido; then echo 'nido is still running'; exit 1; fi
           cat "$log"
           hdiutil detach -quiet /tmp/nido-dmg
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nido-macos-dmg
           path: ${{ steps.dmg.outputs.dmg }}
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nido-macos-universal
           path: dist/nido
@@ -98,9 +103,11 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
       - name: Test
         run: cargo test --locked -q
       - name: Build nido.exe (terminal) and Nido.exe (app, no console)
@@ -140,18 +147,19 @@ jobs:
           rpc getblockchaininfo | grep -q '"chain":"mainnet"'
           log="$LOCALAPPDATA/Nido/mainnet/nido.log"
           # Opened again: it only opens the tab of the one already running, and exits.
-          timeout 20 dist/app/Nido.exe
-          grep "ya está en marcha" "$log"
+          timeout 20 dist/app/Nido.exe 2>"$RUNNER_TEMP/nido-second-launch.log"
+          grep -q "ya está en marcha" "$RUNNER_TEMP/nido-second-launch.log"
+          rpc getblockchaininfo | grep -q '"chain":"mainnet"'
           rpc stop
           for i in $(seq 20); do tasklist //FI "IMAGENAME eq Nido.exe" | grep -qi nido.exe || break; sleep 1; done
           if tasklist //FI "IMAGENAME eq Nido.exe" | grep -qi nido.exe; then echo 'Nido.exe is still running'; exit 1; fi
           cat "$log"
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nido-windows-app
           path: dist/app/Nido.exe
           if-no-files-found: error
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nido-windows-x86_64
           path: dist/cli/nido.exe

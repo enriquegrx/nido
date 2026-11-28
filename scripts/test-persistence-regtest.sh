@@ -12,15 +12,16 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
-BD="bin/bitcoin-31.1/bin/bitcoind"; BCLI_BIN="bin/bitcoin-31.1/bin/bitcoin-cli"
-NEUTRINO="target/debug/neutrino"; TDIR="$ROOT/test-regtest"; DATADIR="$TDIR/data"; SRV_PORT=18560
+BITCOIN_BIN="${BITCOIN_BIN:-bin/bitcoin-31.1/bin}"
+BD="$BITCOIN_BIN/bitcoind"; BCLI_BIN="$BITCOIN_BIN/bitcoin-cli"
+NEUTRINO="${NEUTRINO_BIN:-target/debug/neutrino}"; TDIR="$ROOT/test-regtest"; DATADIR="$TDIR/data"; SRV_PORT=18560
 RPC_USER=test RPC_PASS=test
 TPUB="tpubDDMzuftV5wjCfAa9hgkVbqMDeFNiaqF2XGEdMkSak6Cis2PtB6Dsuz9LmzcixXgm7bDaeazF1t6SVaLQb2aeNVr9ZzHe1yRt9e4SLojDu4G"
 DESC_EXT="wpkh([a59e0e76/84h/1h/0h]${TPUB}/0/*)"
 DESC_INT="wpkh([a59e0e76/84h/1h/0h]${TPUB}/1/*)"
 EXPECT_TXS=3; EXPECT_BTC="0.87500000"
 
-BCLI(){ $BCLI_BIN -datadir="$TDIR" "$@"; }
+BCLI(){ "$BCLI_BIN" -datadir="$TDIR" "$@"; }
 SRV(){ curl -s --max-time 10 --user "$RPC_USER:$RPC_PASS" -H Content-Type:application/json --data-binary "$2" "http://127.0.0.1:$SRV_PORT$1"; }
 SRV_PID=""; cleanup(){ [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null; BCLI stop >/dev/null 2>&1; sleep 1; }
 trap cleanup EXIT
@@ -41,7 +42,7 @@ except: print('0 0')")
   done
 }
 fund(){ BCLI -rpcwallet=miner sendtoaddress "$1" "$2" >/dev/null; BCLI generatetoaddress 1 "$MADDR" >/dev/null; BCLI generatetoaddress 5 "$MADDR" >/dev/null; }
-launch(){ $NEUTRINO --listen-port $SRV_PORT --rpc-user "$RPC_USER" --rpc-password "$RPC_PASS" --network regtest --peers 127.0.0.1 --data-dir "$DATADIR" > "$1" 2>&1 & SRV_PID=$!
+launch(){ "$NEUTRINO" --listen-port $SRV_PORT --rpc-user "$RPC_USER" --rpc-password "$RPC_PASS" --network regtest --peers 127.0.0.1 --data-dir "$DATADIR" > "$1" 2>&1 & SRV_PID=$!
   for i in $(seq 1 20); do SRV / '{"id":1,"method":"getnetworkinfo","params":[]}' | grep -q result && break; sleep 0.5; done; }
 
 echo "### 1. regtest con filtros + historial conocido (0.875)"
@@ -61,7 +62,7 @@ rpcport=18443
 rpcuser=$RPC_USER
 rpcpassword=$RPC_PASS
 CONF
-$BD -datadir="$TDIR" -daemon >/dev/null 2>&1
+"$BD" -datadir="$TDIR" -daemon >/dev/null 2>&1
 for i in $(seq 1 30); do BCLI getblockchaininfo >/dev/null 2>&1 && break; sleep 1; done
 BCLI -named createwallet wallet_name=miner descriptors=true >/dev/null 2>&1
 MADDR=$(BCLI -rpcwallet=miner getnewaddress); BCLI generatetoaddress 101 "$MADDR" >/dev/null

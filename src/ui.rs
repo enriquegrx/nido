@@ -7,7 +7,7 @@ use std::sync::Arc;
 
 use axum::{
     extract::{RawQuery, State},
-    http::{header, HeaderMap, StatusCode},
+    http::{HeaderMap, StatusCode, header},
     response::{IntoResponse, Response},
 };
 
@@ -35,30 +35,52 @@ pub async fn favicon() -> Response {
 
 // No cache: a new version's logo shows at once instead of a day later.
 fn png(bytes: &'static [u8]) -> Response {
-    ([(header::CONTENT_TYPE, "image/png"), (header::CACHE_CONTROL, "no-cache")], bytes).into_response()
+    (
+        [
+            (header::CONTENT_TYPE, "image/png"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        bytes,
+    )
+        .into_response()
 }
 
-pub async fn index(State(state): State<Arc<AppState>>, RawQuery(query): RawQuery, headers: HeaderMap) -> Response {
+pub async fn index(
+    State(state): State<Arc<AppState>>,
+    RawQuery(query): RawQuery,
+    headers: HeaderMap,
+) -> Response {
     // The desktop app opens `/?token=<its secret>`: trade it for a session cookie and drop
     // it from the address, so the page and its RPC calls go in without a login prompt.
-    let offered = query.as_deref().and_then(|q| q.split('&').find_map(|p| p.strip_prefix("token=")));
-    if let (Some(offered), Some(token)) = (offered, rpc::ui_token(&state)) {
-        if offered == token {
-            return (
-                StatusCode::SEE_OTHER,
-                [
-                    (header::LOCATION, "/".to_string()),
-                    (header::SET_COOKIE, format!("{}={token}; HttpOnly; SameSite=Strict; Path=/", rpc::SESSION_COOKIE)),
-                    (header::CACHE_CONTROL, "no-store".to_string()),
-                ],
-            )
-                .into_response();
-        }
+    let offered = query
+        .as_deref()
+        .and_then(|q| q.split('&').find_map(|p| p.strip_prefix("token=")));
+    if let (Some(offered), Some(token)) = (offered, rpc::ui_token(&state))
+        && offered == token
+    {
+        return (
+            StatusCode::SEE_OTHER,
+            [
+                (header::LOCATION, "/".to_string()),
+                (
+                    header::SET_COOKIE,
+                    format!(
+                        "{}={token}; HttpOnly; SameSite=Strict; Path=/",
+                        rpc::SESSION_COOKIE
+                    ),
+                ),
+                (header::CACHE_CONTROL, "no-store".to_string()),
+            ],
+        )
+            .into_response();
     }
     if !rpc::authorized(&state, &headers) {
         return (
             StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Basic realm=\"Nido\", charset=\"UTF-8\"")],
+            [(
+                header::WWW_AUTHENTICATE,
+                "Basic realm=\"Nido\", charset=\"UTF-8\"",
+            )],
             "401 Unauthorized",
         )
             .into_response();
@@ -93,7 +115,10 @@ mod tests {
     fn basic(creds: &str) -> HeaderMap {
         let mut h = HeaderMap::new();
         let b64 = base64::engine::general_purpose::STANDARD.encode(creds);
-        h.insert(header::AUTHORIZATION, format!("Basic {b64}").parse().unwrap());
+        h.insert(
+            header::AUTHORIZATION,
+            format!("Basic {b64}").parse().unwrap(),
+        );
         h
     }
 
@@ -102,7 +127,10 @@ mod tests {
         for headers in [HeaderMap::new(), basic("u:wrong")] {
             let r = index(State(state()), RawQuery(None), headers).await;
             assert_eq!(r.status(), StatusCode::UNAUTHORIZED);
-            assert_eq!(r.headers()[header::WWW_AUTHENTICATE], "Basic realm=\"Nido\", charset=\"UTF-8\"");
+            assert_eq!(
+                r.headers()[header::WWW_AUTHENTICATE],
+                "Basic realm=\"Nido\", charset=\"UTF-8\""
+            );
         }
     }
 
@@ -110,12 +138,23 @@ mod tests {
     async fn with_credentials_it_serves_the_page_that_no_site_can_frame() {
         let r = index(State(state()), RawQuery(None), basic("u:p")).await;
         assert_eq!(r.status(), StatusCode::OK);
-        assert_eq!(r.headers()[header::CONTENT_TYPE], "text/html; charset=utf-8");
+        assert_eq!(
+            r.headers()[header::CONTENT_TYPE],
+            "text/html; charset=utf-8"
+        );
         assert_eq!(r.headers()[header::X_FRAME_OPTIONS], "DENY");
-        let csp = r.headers()[header::CONTENT_SECURITY_POLICY].to_str().unwrap();
+        let csp = r.headers()[header::CONTENT_SECURITY_POLICY]
+            .to_str()
+            .unwrap();
         assert!(csp.contains("frame-ancestors 'none'") && csp.contains("connect-src 'self'"));
-        let body = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
-        assert!(std::str::from_utf8(&body).unwrap().contains("<title>Nido</title>"));
+        let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        assert!(
+            std::str::from_utf8(&body)
+                .unwrap()
+                .contains("<title>Nido</title>")
+        );
     }
 
     fn with_token(token: &str) -> Arc<AppState> {
@@ -132,12 +171,25 @@ mod tests {
 
     #[tokio::test]
     async fn the_apps_token_opens_a_session_without_the_login_prompt() {
-        let r = index(State(with_token("t0k3n")), RawQuery(Some("token=t0k3n".into())), HeaderMap::new()).await;
+        let r = index(
+            State(with_token("t0k3n")),
+            RawQuery(Some("token=t0k3n".into())),
+            HeaderMap::new(),
+        )
+        .await;
         assert_eq!(r.status(), StatusCode::SEE_OTHER);
         assert_eq!(r.headers()[header::LOCATION], "/");
-        assert_eq!(r.headers()[header::SET_COOKIE], "nido_ui=t0k3n; HttpOnly; SameSite=Strict; Path=/");
+        assert_eq!(
+            r.headers()[header::SET_COOKIE],
+            "nido_ui=t0k3n; HttpOnly; SameSite=Strict; Path=/"
+        );
 
-        let page = index(State(with_token("t0k3n")), RawQuery(None), cookie("theme=x; nido_ui=t0k3n")).await;
+        let page = index(
+            State(with_token("t0k3n")),
+            RawQuery(None),
+            cookie("theme=x; nido_ui=t0k3n"),
+        )
+        .await;
         assert_eq!(page.status(), StatusCode::OK);
     }
 
@@ -152,7 +204,11 @@ mod tests {
             assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{query}");
             assert!(r.headers().get(header::SET_COOKIE).is_none());
         }
-        for (state, value) in [(state(), "nido_ui="), (with_token(""), "nido_ui="), (with_token("t0k3n"), "nido_ui=wrong")] {
+        for (state, value) in [
+            (state(), "nido_ui="),
+            (with_token(""), "nido_ui="),
+            (with_token("t0k3n"), "nido_ui=wrong"),
+        ] {
             let r = index(State(state), RawQuery(None), cookie(value)).await;
             assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{value}");
         }
@@ -163,8 +219,14 @@ mod tests {
         for r in [logo().await, empty_logo().await, favicon().await] {
             assert_eq!(r.status(), StatusCode::OK);
             assert_eq!(r.headers()[header::CONTENT_TYPE], "image/png");
-            assert_eq!(r.headers()[header::CACHE_CONTROL], "no-cache", "a new version's logo shows at once");
-            let body = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+            assert_eq!(
+                r.headers()[header::CACHE_CONTROL],
+                "no-cache",
+                "a new version's logo shows at once"
+            );
+            let body = axum::body::to_bytes(r.into_body(), usize::MAX)
+                .await
+                .unwrap();
             assert_eq!(&body[..4], b"\x89PNG");
         }
     }

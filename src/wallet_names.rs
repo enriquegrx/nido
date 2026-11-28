@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use anyhow::{bail, Result};
+use anyhow::{Result, bail};
 
 /// Longest name accepted, in characters.
 pub const MAX_NAME_CHARS: usize = 64;
@@ -23,7 +23,10 @@ impl WalletNames {
     pub fn open(dir: Option<&Path>) -> WalletNames {
         let path = dir.map(|dir| dir.join("wallet-names.json"));
         let names = load(path.as_deref());
-        WalletNames { path, names: Mutex::new(names) }
+        WalletNames {
+            path,
+            names: Mutex::new(names),
+        }
     }
 
     /// Read the names again: once the wallets are unlocked, or after they were forgotten.
@@ -97,8 +100,14 @@ mod tests {
     fn a_name_is_kept_across_restarts_and_removed_when_empty() {
         let d = dir("keep");
         let names = WalletNames::open(Some(&d));
-        assert_eq!(names.set("abc", "  Ahorros  ").unwrap(), Some("Ahorros".to_string()));
-        assert_eq!(WalletNames::open(Some(&d)).get("abc"), Some("Ahorros".to_string()));
+        assert_eq!(
+            names.set("abc", "  Ahorros  ").unwrap(),
+            Some("Ahorros".to_string())
+        );
+        assert_eq!(
+            WalletNames::open(Some(&d)).get("abc"),
+            Some("Ahorros".to_string())
+        );
         assert_eq!(names.set("abc", "").unwrap(), None);
         assert_eq!(WalletNames::open(Some(&d)).get("abc"), None);
         std::fs::remove_dir_all(&d).unwrap();
@@ -111,7 +120,10 @@ mod tests {
         let long = "n".repeat(MAX_NAME_CHARS + 1);
         assert!(names.set("abc", &long).is_err());
         assert_eq!(names.get("abc"), Some("Diario".to_string()));
-        assert!(names.set("abc", &"ñ".repeat(MAX_NAME_CHARS)).is_ok(), "characters, not bytes");
+        assert!(
+            names.set("abc", &"ñ".repeat(MAX_NAME_CHARS)).is_ok(),
+            "characters, not bytes"
+        );
     }
 
     #[test]
@@ -120,12 +132,18 @@ mod tests {
         let vault = crate::vault::Vault::open(d.clone(), vec![d.clone()]);
         vault.set_password(Some("secreta"), None).unwrap();
         WalletNames::open(Some(&d)).set("abc", "Ahorros").unwrap();
-        assert!(!String::from_utf8_lossy(&std::fs::read(d.join("wallet-names.json")).unwrap()).contains("Ahorros"));
+        assert!(
+            !String::from_utf8_lossy(&std::fs::read(d.join("wallet-names.json")).unwrap())
+                .contains("Ahorros")
+        );
 
         let vault = crate::vault::Vault::open(d.clone(), vec![d.clone()]);
         let names = WalletNames::open(Some(&d));
         assert_eq!(names.get("abc"), None, "locked: no names yet");
-        assert!(names.set("abc", "Otra").is_err(), "nothing written while locked");
+        assert!(
+            names.set("abc", "Otra").is_err(),
+            "nothing written while locked"
+        );
         vault.unlock("secreta").unwrap();
         names.reload();
         assert_eq!(names.get("abc"), Some("Ahorros".to_string()));

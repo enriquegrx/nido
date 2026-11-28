@@ -18,7 +18,7 @@ use std::io::Write;
 use std::net::IpAddr;
 use std::time::Instant;
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use bip157::{Builder, Event, Info, Network, TrustedPeer};
 
 /// Heights a wallet scan can start at, by the oldest script type it holds (mainnet).
@@ -34,11 +34,17 @@ const BLOCK_HEADER_BYTES: u64 = 80;
 
 #[tokio::main]
 async fn main() -> Result<()> {
-    tracing_subscriber::fmt().with_writer(std::io::stderr).init();
+    tracing_subscriber::fmt()
+        .with_writer(std::io::stderr)
+        .init();
     let args: Vec<String> = env::args().collect();
     let (net, out) = match args.as_slice() {
         [_, net, out] => (net.as_str(), out.as_str()),
-        _ => return Err(anyhow!("uso: filter_sizes <mainnet|signet|testnet4> <out.csv>")),
+        _ => {
+            return Err(anyhow!(
+                "uso: filter_sizes <mainnet|signet|testnet4> <out.csv>"
+            ));
+        }
     };
     let network = match net {
         "mainnet" | "bitcoin" => Network::Bitcoin,
@@ -48,13 +54,22 @@ async fn main() -> Result<()> {
     };
 
     let mut builder = Builder::new(network).retry_whitelist();
-    for ip in env::var("PEERS").unwrap_or_default().split(',').filter(|s| !s.is_empty()) {
+    for ip in env::var("PEERS")
+        .unwrap_or_default()
+        .split(',')
+        .filter(|s| !s.is_empty())
+    {
         let ip: IpAddr = ip.parse()?;
         builder = builder.add_peer(TrustedPeer::from_ip(ip));
     }
     let (node, client) = builder.build();
     tokio::spawn(async move { node.run().await });
-    let bip157::Client { requester, mut info_rx, mut warn_rx, mut event_rx } = client;
+    let bip157::Client {
+        requester,
+        mut info_rx,
+        mut warn_rx,
+        mut event_rx,
+    } = client;
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -96,27 +111,44 @@ async fn main() -> Result<()> {
                     writeln!(csv, "{height},{count},{bytes}")?;
                 }
                 if height % 50_000 == 0 {
-                    tracing::info!("altura {height}: {count} filtros, {} MB, {} s", bytes / 1_000_000, started.elapsed().as_secs());
+                    tracing::info!(
+                        "altura {height}: {count} filtros, {} MB, {} s",
+                        bytes / 1_000_000,
+                        started.elapsed().as_secs()
+                    );
                 }
             }
             Event::FiltersSynced(update) => {
                 writeln!(csv, "{last},{count},{bytes}")?;
                 csv.flush()?;
                 let tip = update.tip.height;
-                println!("red {net}, tip {tip}, {count} filtros en {} s", started.elapsed().as_secs());
-                println!("desde | altura | bloques | filtros (MB) | cab. filtros (MB) | cab. bloques (MB) | total (MB)");
+                println!(
+                    "red {net}, tip {tip}, {count} filtros en {} s",
+                    started.elapsed().as_secs()
+                );
+                println!(
+                    "desde | altura | bloques | filtros (MB) | cab. filtros (MB) | cab. bloques (MB) | total (MB)"
+                );
                 for (name, start) in STARTS {
                     // Every soft fork is active from genesis on the test networks.
                     if start > 0 && network != Network::Bitcoin {
                         continue;
                     }
-                    let Some(&before) = below.get(&start) else { continue };
+                    let Some(&before) = below.get(&start) else {
+                        continue;
+                    };
                     let blocks = (tip - start + 1) as u64;
                     let f = bytes - before;
                     let fh = blocks * FILTER_HEADER_BYTES;
                     let bh = blocks * BLOCK_HEADER_BYTES;
                     let mb = |b: u64| b as f64 / 1e6;
-                    println!("{name} | {start} | {blocks} | {:.1} | {:.1} | {:.1} | {:.1}", mb(f), mb(fh), mb(bh), mb(f + fh + bh));
+                    println!(
+                        "{name} | {start} | {blocks} | {:.1} | {:.1} | {:.1} | {:.1}",
+                        mb(f),
+                        mb(fh),
+                        mb(bh),
+                        mb(f + fh + bh)
+                    );
                 }
                 let _ = requester.shutdown();
                 return Ok(());
@@ -124,5 +156,7 @@ async fn main() -> Result<()> {
             Event::ChainUpdate(_) => {}
         }
     }
-    Err(anyhow!("el nodo se detuvo antes de sincronizar los filtros"))
+    Err(anyhow!(
+        "el nodo se detuvo antes de sincronizar los filtros"
+    ))
 }

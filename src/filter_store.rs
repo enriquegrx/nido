@@ -18,14 +18,14 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use bdk_kyoto::HashCheckpoint;
+use bdk_wallet::bitcoin::Network;
 use bdk_wallet::bitcoin::bip158::{self, BlockFilter, FilterHeader};
 use bdk_wallet::bitcoin::constants::genesis_block;
-use bdk_wallet::bitcoin::Network;
 use bdk_wallet::bitcoin::hashes::Hash;
-use bip157::chain::BlockHeaderChanges;
 use bip157::Event;
+use bip157::chain::BlockHeaderChanges;
 
 use crate::header_store::{read_at, write_at};
 use crate::scanner::NodeConfig;
@@ -76,7 +76,11 @@ impl Control {
 
     /// The height the store in `<data_dir>/filtros` was switched on from, if it is on.
     pub fn saved_from(data_dir: &Path) -> Option<u32> {
-        std::fs::read_to_string(data_dir.join("filtros").join(SWITCH_FILE)).ok()?.trim().parse().ok()
+        std::fs::read_to_string(data_dir.join("filtros").join(SWITCH_FILE))
+            .ok()?
+            .trim()
+            .parse()
+            .ok()
     }
 
     pub fn store(&self) -> SharedStore {
@@ -85,7 +89,10 @@ impl Control {
 
     /// The height the store keeps filters from, while it is on.
     pub fn from(&self) -> Option<u32> {
-        self.running.try_lock().ok().and_then(|r| r.as_ref().map(|r| r.from))
+        self.running
+            .try_lock()
+            .ok()
+            .and_then(|r| r.as_ref().map(|r| r.from))
     }
 
     /// Keep the filters from `from` on: open what is stored, follow the chain from there, and
@@ -110,7 +117,13 @@ impl Control {
         };
         *self.store.lock().unwrap() = store;
         let (stop, stopped) = tokio::sync::watch::channel(false);
-        let task = tokio::spawn(follow(self.config.clone(), self.store.clone(), self.dir.clone(), from, stopped));
+        let task = tokio::spawn(follow(
+            self.config.clone(),
+            self.store.clone(),
+            self.dir.clone(),
+            from,
+            stopped,
+        ));
         *running = Some(Running { from, stop, task });
         tracing::info!("almacén de filtros encendido desde la altura {from}");
         Ok(())
@@ -161,7 +174,9 @@ impl FilterStore {
     pub fn open(dir: &Path, start: u32, anchor: FilterHeader) -> Result<FilterStore> {
         std::fs::create_dir_all(dir).with_context(|| format!("no se pudo crear {dir:?}"))?;
         let meta_path = dir.join("meta.json");
-        let existing = std::fs::read_to_string(&meta_path).ok().and_then(|json| parse_meta(&json));
+        let existing = std::fs::read_to_string(&meta_path)
+            .ok()
+            .and_then(|json| parse_meta(&json));
         let (start, anchor) = match existing {
             Some((s, a)) if s <= start => (s, a),
             _ => {
@@ -181,7 +196,11 @@ impl FilterStore {
                 .open(dir.join(name))
                 .with_context(|| format!("no se pudo abrir {name} en {dir:?}"))
         };
-        let (filters, index, headers) = (file("filters.dat")?, file("index.dat")?, file("headers.dat")?);
+        let (filters, index, headers) = (
+            file("filters.dat")?,
+            file("index.dat")?,
+            file("headers.dat")?,
+        );
         let mut store = FilterStore {
             dir: dir.to_path_buf(),
             start,
@@ -199,8 +218,9 @@ impl FilterStore {
 
     /// Open the store in `dir` if one was started there.
     pub fn open_existing(dir: &Path) -> Result<Option<FilterStore>> {
-        let Some((start, anchor)) =
-            std::fs::read_to_string(dir.join("meta.json")).ok().and_then(|json| parse_meta(&json))
+        let Some((start, anchor)) = std::fs::read_to_string(dir.join("meta.json"))
+            .ok()
+            .and_then(|json| parse_meta(&json))
         else {
             return Ok(None);
         };
@@ -279,14 +299,22 @@ impl FilterStore {
             return None;
         }
         let mut buf = [0u8; HEADER_BYTES as usize];
-        read_at(&self.headers, &mut buf, (height - self.start) as u64 * HEADER_BYTES).ok()?;
+        read_at(
+            &self.headers,
+            &mut buf,
+            (height - self.start) as u64 * HEADER_BYTES,
+        )
+        .ok()?;
         Some(FilterHeader::from_byte_array(buf))
     }
 
     /// Store the filter of the next height and return its header.
     pub fn append(&mut self, height: u32, content: &[u8]) -> Result<FilterHeader> {
         if height != self.next_height() {
-            bail!("filtro de la altura {height} cuando el almacén espera la {}", self.next_height());
+            bail!(
+                "filtro de la altura {height} cuando el almacén espera la {}",
+                self.next_height()
+            );
         }
         let header = BlockFilter::new(content).filter_header(&self.last_header);
         write_at(&self.filters, content, self.filters_len)?;
@@ -327,17 +355,27 @@ impl FilterStore {
         let end = self.end_of(i)?;
         // A damaged index could point anywhere: refuse it instead of allocating from it.
         if end < begin || end > self.filters_len {
-            bail!("índice dañado en la altura {height}: almacén dañado en {:?}", self.dir);
+            bail!(
+                "índice dañado en la altura {height}: almacén dañado en {:?}",
+                self.dir
+            );
         }
         let mut content = vec![0u8; (end - begin) as usize];
         read_at(&self.filters, &mut content, begin)?;
         let prev = match height.checked_sub(1) {
-            Some(below) => self.header(below).ok_or_else(|| anyhow!("sin cabecera bajo {height}"))?,
+            Some(below) => self
+                .header(below)
+                .ok_or_else(|| anyhow!("sin cabecera bajo {height}"))?,
             None => self.anchor,
         };
-        let stored = self.header(height).ok_or_else(|| anyhow!("sin cabecera en {height}"))?;
+        let stored = self
+            .header(height)
+            .ok_or_else(|| anyhow!("sin cabecera en {height}"))?;
         if BlockFilter::new(&content).filter_header(&prev) != stored {
-            bail!("el filtro de la altura {height} no coincide con su cabecera: almacén dañado en {:?}", self.dir);
+            bail!(
+                "el filtro de la altura {height} no coincide con su cabecera: almacén dañado en {:?}",
+                self.dir
+            );
         }
         Ok(content)
     }
@@ -352,13 +390,23 @@ impl FilterStore {
     fn cut(&mut self, count: u32) -> Result<()> {
         // Everything the new end needs is read before any file changes, so a failed read
         // leaves the store as it was.
-        let filters_len = if count == 0 { 0 } else { self.end_of(count - 1)? };
+        let filters_len = if count == 0 {
+            0
+        } else {
+            self.end_of(count - 1)?
+        };
         let last_header = match count {
             0 => self.anchor,
             _ => {
                 let mut buf = [0u8; HEADER_BYTES as usize];
-                read_at(&self.headers, &mut buf, (count - 1) as u64 * HEADER_BYTES)
-                    .map_err(|e| anyhow!("no se pudo leer la cabecera {} del almacén: {e}", self.start + count - 1))?;
+                read_at(&self.headers, &mut buf, (count - 1) as u64 * HEADER_BYTES).map_err(
+                    |e| {
+                        anyhow!(
+                            "no se pudo leer la cabecera {} del almacén: {e}",
+                            self.start + count - 1
+                        )
+                    },
+                )?;
                 FilterHeader::from_byte_array(buf)
             }
         };
@@ -386,7 +434,11 @@ async fn follow(
     // Kyoto delivers no filter for genesis: the first one is at height 1.
     let from = from.max(1);
     while !*stop.borrow() {
-        let next = store.lock().unwrap().as_ref().map_or(from, |s| s.next_height());
+        let next = store
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map_or(from, |s| s.next_height());
         if let Err(e) = follow_once(&config, &store, &dir, next, &mut stop).await {
             tracing::warn!(target: crate::logs::SAFE, "almacén de filtros: {e}; vuelvo a arrancar su nodo en {} s", RETRY_AFTER.as_secs());
         }
@@ -406,7 +458,10 @@ async fn follow_once(
     next: u32,
     stop: &mut tokio::sync::watch::Receiver<bool>,
 ) -> Result<()> {
-    let headers = config.headers.as_ref().ok_or_else(|| anyhow!("sin cadena de cabeceras"))?;
+    let headers = config
+        .headers
+        .as_ref()
+        .ok_or_else(|| anyhow!("sin cadena de cabeceras"))?;
     // The node holds the filter header of every height above the one it starts at: start
     // it two below `next`, so it holds the one under `next` that the store continues. Below
     // height 2 that is genesis, whose filter header is computed here.
@@ -414,8 +469,13 @@ async fn follow_once(
         0 | 1 => (0, Some(genesis_filter_header(config.network()))),
         _ => (next - 2, None),
     };
-    let hash = headers.block_hash(start_at).await.ok_or_else(|| anyhow!("cabeceras aún bajando"))?;
-    let started = config.start(HashCheckpoint::new(start_at, hash), false, false).await;
+    let hash = headers
+        .block_hash(start_at)
+        .await
+        .ok_or_else(|| anyhow!("cabeceras aún bajando"))?;
+    let started = config
+        .start(HashCheckpoint::new(start_at, hash), false, false)
+        .await;
     let requester = started.requester.clone();
     config.drain_info(started.info);
     tracing::info!(target: crate::logs::SAFE, "almacén de filtros: nodo desde la altura {next}");
@@ -439,7 +499,9 @@ async fn fill(
 ) -> Result<()> {
     let mut checked = false;
     loop {
-        let Some(event) = events.recv().await else { return Err(anyhow!("el nodo se detuvo")) };
+        let Some(event) = events.recv().await else {
+            return Err(anyhow!("el nodo se detuvo"));
+        };
         match event {
             Event::IndexedFilter(filter) => {
                 if !checked {
@@ -450,18 +512,26 @@ async fn fill(
                         None => requester.get_filter_header(next - 1).await?,
                     };
                     let Some(theirs) = theirs else {
-                        break Err(anyhow!("el nodo no tiene la cabecera de filtro {}", next - 1));
+                        break Err(anyhow!(
+                            "el nodo no tiene la cabecera de filtro {}",
+                            next - 1
+                        ));
                     };
                     continue_chain(&mut store.lock().unwrap(), dir, next, theirs)?;
                 }
                 let height = filter.height();
                 let mut guard = store.lock().unwrap();
-                let Some(s) = guard.as_mut() else { break Err(anyhow!("el almacén se cerró")) };
+                let Some(s) = guard.as_mut() else {
+                    break Err(anyhow!("el almacén se cerró"));
+                };
                 if height < s.next_height() {
                     continue;
                 }
                 if height > s.next_height() {
-                    break Err(anyhow!("falta el filtro {} (llegó el {height})", s.next_height()));
+                    break Err(anyhow!(
+                        "falta el filtro {} (llegó el {height})",
+                        s.next_height()
+                    ));
                 }
                 let contents = filter.into_contents();
                 crate::traffic::DOWNLOADED.add(contents.len() as u64);
@@ -472,10 +542,10 @@ async fn fill(
                 }
             }
             Event::ChainUpdate(BlockHeaderChanges::Reorganized { reorganized, .. }) => {
-                if let Some(lowest) = reorganized.iter().map(|h| h.height).min() {
-                    if let Some(s) = store.lock().unwrap().as_mut() {
-                        s.truncate(lowest)?;
-                    }
+                if let Some(lowest) = reorganized.iter().map(|h| h.height).min()
+                    && let Some(s) = store.lock().unwrap().as_mut()
+                {
+                    s.truncate(lowest)?;
                 }
             }
             Event::ChainUpdate(_) => {}
@@ -488,7 +558,9 @@ async fn fill(
                 if s.tip() == Some(tip) && s.header(tip) != theirs {
                     let back = tip.saturating_sub(MISMATCH_BACKOFF);
                     s.truncate(back)?;
-                    break Err(anyhow!("la cabecera de filtro del tip {tip} no coincide con la del nodo; recorto a {back}"));
+                    break Err(anyhow!(
+                        "la cabecera de filtro del tip {tip} no coincide con la del nodo; recorto a {back}"
+                    ));
                 }
                 tracing::info!(target: crate::logs::SAFE, "almacén de filtros al día en la altura {tip}, {} MB", s.filter_bytes() / 1_000_000);
             }
@@ -499,7 +571,12 @@ async fn fill(
 /// Make sure the store continues `theirs`, the node's filter header at `next - 1`, opening it
 /// at `next` if there is none. If it disagrees, cut it `MISMATCH_BACKOFF` filters back, or
 /// start it again when even its anchor disagrees, and fail so the follower starts over.
-fn continue_chain(slot: &mut Option<FilterStore>, dir: &Path, next: u32, theirs: FilterHeader) -> Result<()> {
+fn continue_chain(
+    slot: &mut Option<FilterStore>,
+    dir: &Path,
+    next: u32,
+    theirs: FilterHeader,
+) -> Result<()> {
     match slot.as_mut() {
         None => {
             *slot = Some(FilterStore::open(dir, next, theirs)?);
@@ -511,10 +588,15 @@ fn continue_chain(slot: &mut Option<FilterStore>, dir: &Path, next: u32, theirs:
                 // Even its anchor disagrees: start the store again.
                 *slot = None;
                 FilterStore::remove(dir);
-                bail!("la cabecera ancla del almacén no coincide con la del nodo; lo empiezo de nuevo");
+                bail!(
+                    "la cabecera ancla del almacén no coincide con la del nodo; lo empiezo de nuevo"
+                );
             }
             s.truncate(back)?;
-            bail!("la cabecera de filtro {} no coincide con la del nodo; recorto a {back}", next - 1);
+            bail!(
+                "la cabecera de filtro {} no coincide con la del nodo; recorto a {back}",
+                next - 1
+            );
         }
         Some(_) => {}
     }
@@ -525,8 +607,10 @@ fn continue_chain(slot: &mut Option<FilterStore>, dir: &Path, next: u32, theirs:
 /// no previous script) chained to the all-zero header.
 fn genesis_filter_header(network: Network) -> FilterHeader {
     let genesis = genesis_block(network);
-    let filter = BlockFilter::new_script_filter(&genesis, |_| Err::<bdk_wallet::bitcoin::ScriptBuf, _>(bip158::Error::UtxoMissing(Default::default())))
-        .expect("genesis spends no previous output");
+    let filter = BlockFilter::new_script_filter(&genesis, |_| {
+        Err::<bdk_wallet::bitcoin::ScriptBuf, _>(bip158::Error::UtxoMissing(Default::default()))
+    })
+    .expect("genesis spends no previous output");
     filter.filter_header(&FilterHeader::all_zeros())
 }
 
@@ -577,7 +661,8 @@ mod tests {
         assert_eq!(Control::saved_from(&d), Some(481_824));
 
         // Some filters were stored; switching off stops the follower and deletes them.
-        *c.store().lock().unwrap() = Some(FilterStore::open(&d.join("filtros"), 481_824, anchor()).unwrap());
+        *c.store().lock().unwrap() =
+            Some(FilterStore::open(&d.join("filtros"), 481_824, anchor()).unwrap());
         c.disable().await;
         assert_eq!(c.from(), None);
         assert!(c.store().lock().unwrap().is_none());
@@ -597,10 +682,16 @@ mod tests {
         assert_eq!(h101, BlockFilter::new(&filter(2)).filter_header(&h100));
         assert_eq!(store.read(100).unwrap(), filter(1));
         assert_eq!(store.read(101).unwrap(), filter(2));
-        assert_eq!((store.header(99), store.header(101)), (Some(anchor()), Some(h101)));
+        assert_eq!(
+            (store.header(99), store.header(101)),
+            (Some(anchor()), Some(h101))
+        );
         assert_eq!(store.tip(), Some(101));
         assert!(store.covers(100, 102) && !store.covers(99, 101) && !store.covers(100, 103));
-        assert!(store.append(103, &filter(3)).is_err(), "heights go one after another");
+        assert!(
+            store.append(103, &filter(3)).is_err(),
+            "heights go one after another"
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -614,7 +705,10 @@ mod tests {
         // A later start keeps the existing, lower one.
         let mut store = FilterStore::open(&d, 50, anchor()).unwrap();
         assert_eq!((store.start(), store.tip()), (5, Some(6)));
-        assert_eq!(store.append(7, &filter(3)).unwrap(), BlockFilter::new(&filter(3)).filter_header(&h6));
+        assert_eq!(
+            store.append(7, &filter(3)).unwrap(),
+            BlockFilter::new(&filter(3)).filter_header(&h6)
+        );
         std::fs::remove_dir_all(&d).unwrap();
     }
 
@@ -655,7 +749,10 @@ mod tests {
         store.append(1, &filter(2)).unwrap();
         drop(store);
         // The last filter lost its tail before its index entry reached the disk.
-        let f = OpenOptions::new().write(true).open(d.join("filters.dat")).unwrap();
+        let f = OpenOptions::new()
+            .write(true)
+            .open(d.join("filters.dat"))
+            .unwrap();
         let len = f.metadata().unwrap().len();
         f.set_len(len - 3).unwrap();
         let mut store = FilterStore::open(&d, 0, anchor()).unwrap();
@@ -712,11 +809,15 @@ mod tests {
         assert_eq!(slot.as_ref().unwrap().tip(), Some(399));
         // A header above the anchor disagrees: cut MISMATCH_BACKOFF filters back.
         let other = FilterHeader::from_byte_array([9; 32]);
-        let err = continue_chain(&mut slot, &d, 400, other).unwrap_err().to_string();
+        let err = continue_chain(&mut slot, &d, 400, other)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("recorto a 255"), "{err}");
         assert_eq!(slot.as_ref().unwrap().tip(), Some(254));
         // Within MISMATCH_BACKOFF of the start, even the anchor is in doubt: start again.
-        let err = continue_chain(&mut slot, &d, 100, other).unwrap_err().to_string();
+        let err = continue_chain(&mut slot, &d, 100, other)
+            .unwrap_err()
+            .to_string();
         assert!(err.contains("lo empiezo de nuevo"), "{err}");
         assert!(slot.is_none() && !d.join("meta.json").exists());
         continue_chain(&mut slot, &d, 100, other).unwrap();

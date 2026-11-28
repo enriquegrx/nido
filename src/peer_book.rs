@@ -26,9 +26,9 @@ use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use anyhow::Result;
-use bdk_wallet::bitcoin::p2p::address::AddrV2;
-use bdk_wallet::bitcoin::p2p::ServiceFlags;
 use bdk_wallet::bitcoin::Network;
+use bdk_wallet::bitcoin::p2p::ServiceFlags;
+use bdk_wallet::bitcoin::p2p::address::AddrV2;
 use bip157::{Requester, TrustedPeer};
 
 /// At most this many peers are kept.
@@ -132,6 +132,8 @@ pub fn onion_peer((key, port): Onion) -> TrustedPeer {
 }
 
 pub struct PeerBook {
+    pub own_node: Option<crate::own_node::OwnNode>,
+    pub preferred: Option<crate::own_node::OwnNode>,
     path: Option<PathBuf>,
     /// From `--peers`: always offered first, never stored or sampled.
     configured: Vec<IpAddr>,
@@ -159,18 +161,72 @@ impl PeerBook {
     pub fn open(path: Option<PathBuf>, configured: Vec<IpAddr>) -> PeerBook {
         let now = unix_now();
         let mut entries = HashMap::new();
-        if let Some(text) = path.as_deref().and_then(|p| std::fs::read_to_string(p).ok()) {
+        if let Some(text) = path
+            .as_deref()
+            .and_then(|p| std::fs::read_to_string(p).ok())
+        {
             for line in text.lines() {
-                if let Some((ip, entry)) = parse_line(line, now) {
-                    if !entry.is_terrible(now) && !configured.contains(&ip) {
-                        entries.insert(ip, entry);
-                    }
+                if let Some((ip, entry)) = parse_line(line, now)
+                    && !entry.is_terrible(now)
+                    && !configured.contains(&ip)
+                {
+                    entries.insert(ip, entry);
                 }
             }
         }
-        let book = PeerBook { path, configured, inner: Mutex::new(Inner { entries, ..Default::default() }) };
+        let book = PeerBook {
+            own_node: None,
+            preferred: None,
+            path,
+            configured,
+            inner: Mutex::new(Inner {
+                entries,
+                ..Default::default()
+            }),
+        };
         book.lock().trim(now);
         book
+    }
+
+    pub fn restricted(node: crate::own_node::OwnNode) -> Self {
+        Self {
+            own_node: Some(node),
+            ..Self::open(None, Vec::new())
+        }
+    }
+
+    /// Both the headers node and all scanner nodes use the same dial policy.
+    pub fn configure(
+        &self,
+        builder: bip157::Builder,
+        proxy: Option<std::net::SocketAddr>,
+        network: Network,
+        offer: &Offer,
+    ) -> bip157::Builder {
+        if let Some(node) = &self.own_node {
+            let builder = match proxy {
+                Some(proxy) => builder.socks5_proxy(bip157::Socks5Proxy::new(proxy)),
+                None => builder,
+            };
+            return builder
+                .required_peers(1)
+                .add_peer(node.peer())
+                .whitelist_only()
+                .retry_whitelist();
+        }
+        let mut builder = crate::tor::through(builder, proxy, network);
+        for ip in &offer.peers {
+            builder = builder.add_peer(TrustedPeer::from_ip(*ip));
+        }
+        for onion in &offer.onions {
+            builder = builder.add_peer(onion_peer(*onion));
+        }
+        // Kyoto tries the most recently added endpoint first. Discovery, Tor and
+        // agreement with other providers retain the automatic-mode policy.
+        if let Some(node) = &self.preferred {
+            builder = builder.add_peer(node.peer());
+        }
+        builder
     }
 
     /// Peers for a node that needs `required` connections: the configured ones,
@@ -196,8 +252,19 @@ impl PeerBook {
         let try_order: Vec<IpAddr> = self.configured.iter().chain(&sample).copied().collect();
         // Kyoto dials one peer while behind on headers, and the rest only once
         // synced, so only the first is sure to be tried within the probe.
-        let probed = try_order.iter().take(1).filter(|ip| sample.contains(ip)).copied().collect();
-        Offer { node, peers: kyoto_order(&try_order), probed, onions: Vec::new(), proxied: false }
+        let probed = try_order
+            .iter()
+            .take(1)
+            .filter(|ip| sample.contains(ip))
+            .copied()
+            .collect();
+        Offer {
+            node,
+            peers: kyoto_order(&try_order),
+            probed,
+            onions: Vec::new(),
+            proxied: false,
+        }
     }
 
     /// Up to `n` more peers known to serve compact filters for `node`, none of the ones
@@ -228,7 +295,15 @@ impl PeerBook {
                     e.failures = 0;
                 }
                 None => {
-                    inner.entries.insert(*ip, Entry { last_seen: now, failures: 0, speed: None, filters: false });
+                    inner.entries.insert(
+                        *ip,
+                        Entry {
+                            last_seen: now,
+                            failures: 0,
+                            speed: None,
+                            filters: false,
+                        },
+                    );
                     tracing::info!(target: crate::logs::SAFE, "peer nuevo en la libreta: {ip} ({} en total)", inner.entries.len());
                 }
             }
@@ -246,7 +321,12 @@ impl PeerBook {
             if self.configured.contains(ip) {
                 continue;
             }
-            let entry = inner.entries.entry(*ip).or_insert(Entry { last_seen: now, failures: 0, speed: None, filters: true });
+            let entry = inner.entries.entry(*ip).or_insert(Entry {
+                last_seen: now,
+                failures: 0,
+                speed: None,
+                filters: true,
+            });
             entry.last_seen = now;
             entry.failures = 0;
             entry.filters = true;
@@ -258,7 +338,11 @@ impl PeerBook {
     /// How many peers in the book serve compact filters.
     pub fn filter_peers(&self) -> usize {
         let now = unix_now();
-        self.lock().entries.values().filter(|e| e.filters && !e.is_terrible(now)).count()
+        self.lock()
+            .entries
+            .values()
+            .filter(|e| e.filters && !e.is_terrible(now))
+            .count()
     }
 
     /// Count a failed offer for each of `peers`.
@@ -286,7 +370,12 @@ impl PeerBook {
         }
         let now = unix_now();
         let mut inner = self.lock();
-        let entry = inner.entries.entry(ip).or_insert(Entry { last_seen: now, failures: 0, speed: None, filters: true });
+        let entry = inner.entries.entry(ip).or_insert(Entry {
+            last_seen: now,
+            failures: 0,
+            speed: None,
+            filters: true,
+        });
         entry.speed = Some(filters_per_second);
         entry.filters = true;
         inner.trim(now);
@@ -323,7 +412,13 @@ impl PeerBook {
 
     /// Up to `n` onion peers that serve filters at random, none of the ones in `offered`.
     pub fn more_onions(&self, offered: &[Onion], n: usize) -> Vec<Onion> {
-        let fresh = self.lock().onions.iter().filter(|o| !offered.contains(o)).copied().collect();
+        let fresh = self
+            .lock()
+            .onions
+            .iter()
+            .filter(|o| !offered.contains(o))
+            .copied()
+            .collect();
         crate::tor::pick(fresh, n)
     }
 
@@ -354,11 +449,46 @@ impl PeerBook {
         all.len()
     }
 
+    pub fn connections(&self) -> Vec<serde_json::Value> {
+        let inner = self.lock();
+        use safelog::DisplayRedacted;
+        let mut rows = std::collections::BTreeMap::new();
+        for (node, peers) in &inner.connected {
+            for address in peers {
+                let ip = ip_of(address.clone());
+                let name = match (ip, address) {
+                    (Some(ip), _) => ip.to_string(),
+                    (None, AddrV2::TorV3(key)) => tor_hscrypto::pk::HsId::from(*key)
+                        .display_unredacted()
+                        .to_string(),
+                    _ => continue,
+                };
+                let entry = ip.and_then(|ip| inner.entries.get(&ip));
+                let roles = rows
+                    .entry(name)
+                    .or_insert_with(|| (false, false, entry.and_then(|e| e.speed)));
+                if inner.fed.contains_key(node) {
+                    roles.1 = true;
+                } else {
+                    roles.0 = true;
+                }
+            }
+        }
+        rows.into_iter().map(|(address, (headers, filters, speed))|
+            serde_json::json!({"address":address,"headers":headers,"filters":filters,"filters_per_second":speed})
+        ).collect()
+    }
+
     /// Up to `n` peers to ask for blocks through Tor: none a node is connected to or was
     /// offered, so the peers that serve the filters never see the block requests too.
     pub fn block_peers(&self, n: usize) -> Vec<IpAddr> {
         let inner = self.lock();
-        let mut taken: Vec<IpAddr> = inner.connected.values().flatten().filter_map(|a| ip_of(a.clone())).collect();
+        let mut taken: Vec<IpAddr> = inner
+            .connected
+            .values()
+            .flatten()
+            .filter_map(|a| ip_of(a.clone()))
+            .collect();
         taken.extend(inner.in_use.values().flatten());
         inner
             .sample(n + taken.len(), &self.configured, unix_now(), false)
@@ -410,10 +540,13 @@ impl Inner {
         let mut candidates: Vec<(IpAddr, u32)> = self
             .entries
             .iter()
-            .filter(|(ip, e)| !e.is_terrible(now) && !configured.contains(ip) && (e.filters || !filters_only))
+            .filter(|(ip, e)| {
+                !e.is_terrible(now) && !configured.contains(ip) && (e.filters || !filters_only)
+            })
             .map(|(ip, e)| (*ip, e.speed.unwrap_or(UNMEASURED_SPEED)))
             .collect();
-        candidates.sort_by_key(|(ip, speed)| (busy(ip), std::cmp::Reverse(*speed), random.hash_one(ip)));
+        candidates
+            .sort_by_key(|(ip, speed)| (busy(ip), std::cmp::Reverse(*speed), random.hash_one(ip)));
         let candidates = candidates.into_iter().map(|(ip, _)| ip);
         let mut groups: Vec<Vec<u8>> = configured.iter().map(net_group).collect();
         let mut out = Vec::new();
@@ -434,7 +567,11 @@ impl Inner {
     fn trim(&mut self, now: u64) {
         self.entries.retain(|_, e| !e.is_terrible(now));
         if self.entries.len() > MAX_ENTRIES {
-            let mut by_age: Vec<(IpAddr, u64)> = self.entries.iter().map(|(ip, e)| (*ip, e.last_seen)).collect();
+            let mut by_age: Vec<(IpAddr, u64)> = self
+                .entries
+                .iter()
+                .map(|(ip, e)| (*ip, e.last_seen))
+                .collect();
             by_age.sort_by_key(|(_, seen)| *seen);
             let excess = self.entries.len() - MAX_ENTRIES;
             for (ip, _) in by_age.into_iter().take(excess) {
@@ -448,14 +585,23 @@ impl Inner {
 /// failed offer for the sampled peers it did not connect to. A node that downloads
 /// `filters` also tells the book whether it has a filter peer.
 pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer, filters: bool) {
-    tokio::time::sleep(PROBE_AFTER).await;
+    if book.own_node.is_none() {
+        tokio::time::sleep(PROBE_AFTER).await;
+    }
     let mut first = true;
     let mut offered = offer.peers.clone();
     let mut offered_onions = offer.onions.clone();
     let mut observed: Option<tokio::time::Instant> = None;
     let mut starved_since: Option<tokio::time::Instant> = None;
     // peer_info fails once the node stops.
-    while let Ok(info) = requester.peer_info().await {
+    while let Ok(mut info) = requester.peer_info().await {
+        if book.own_node.is_some() {
+            // A dial in progress also appears in Kyoto's table. Count the endpoint only
+            // after the peer has announced the services this scan requires.
+            info.retain(|(_, flags)| {
+                flags.has(ServiceFlags::NETWORK | ServiceFlags::COMPACT_FILTERS)
+            });
+        }
         let now = tokio::time::Instant::now();
         let (fed, serving) = filter_peers(&info);
         if filters {
@@ -465,9 +611,13 @@ pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer, filt
         // are gone it dials random addresses, most of which serve none: a node left with
         // no filter peer gets more of the book's, and through a proxy more onion ones
         // (the book has none without one).
-        if starved(&mut starved_since, fed, now) {
+        if book.own_node.is_none() && starved(&mut starved_since, fed, now) {
             let more = book.more_filter_peers(offer.node, &offered, MORE_PEERS);
-            let onions = if offer.proxied { book.more_onions(&offered_onions, MORE_ONIONS) } else { Vec::new() };
+            let onions = if offer.proxied {
+                book.more_onions(&offered_onions, MORE_ONIONS)
+            } else {
+                Vec::new()
+            };
             if !more.is_empty() || !onions.is_empty() {
                 tracing::info!(target: crate::logs::SAFE,
                     "un nodo sin peers de filtros desde hace {} s; le doy {} de la libreta y {} .onion",
@@ -483,11 +633,25 @@ pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer, filt
             offered.extend(more);
             offered_onions.extend(onions);
         }
-        book.set_connected(offer.node, &info.iter().map(|(addr, _)| addr.clone()).collect::<Vec<_>>());
-        let connected: Vec<IpAddr> = info.into_iter().filter_map(|(addr, _)| ip_of(addr)).collect();
+        book.set_connected(
+            offer.node,
+            &info
+                .iter()
+                .map(|(addr, _)| addr.clone())
+                .collect::<Vec<_>>(),
+        );
+        let connected: Vec<IpAddr> = info
+            .into_iter()
+            .filter_map(|(addr, _)| ip_of(addr))
+            .collect();
         if observed.is_none_or(|at| now.duration_since(at) >= OBSERVE_EVERY) {
             if first {
-                let missed: Vec<IpAddr> = offer.probed.iter().filter(|ip| !connected.contains(ip)).copied().collect();
+                let missed: Vec<IpAddr> = offer
+                    .probed
+                    .iter()
+                    .filter(|ip| !connected.contains(ip))
+                    .copied()
+                    .collect();
                 book.missed(&missed);
                 first = false;
             }
@@ -503,7 +667,11 @@ pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer, filt
 /// Whether a node has gone `STARVED_AFTER` with no filter peer since `since`, the first check
 /// without one. Once it has, the wait starts again, so it gets more peers at most once each
 /// `STARVED_AFTER`.
-fn starved(since: &mut Option<tokio::time::Instant>, has_filter_peers: bool, now: tokio::time::Instant) -> bool {
+fn starved(
+    since: &mut Option<tokio::time::Instant>,
+    has_filter_peers: bool,
+    now: tokio::time::Instant,
+) -> bool {
     if has_filter_peers {
         *since = None;
         return false;
@@ -523,9 +691,16 @@ pub fn has_filter_peer(info: &[(AddrV2, ServiceFlags)]) -> bool {
 /// Whether any peer serves filters, onion ones included, and the IPs of those that do: the
 /// book keeps IPs only.
 fn filter_peers(info: &[(AddrV2, ServiceFlags)]) -> (bool, Vec<IpAddr>) {
-    let serving = info.iter().filter(|(_, services)| services.has(ServiceFlags::COMPACT_FILTERS));
+    let serving = info
+        .iter()
+        .filter(|(_, services)| services.has(ServiceFlags::COMPACT_FILTERS));
     let fed = serving.clone().next().is_some();
-    (fed, serving.filter_map(|(addr, _)| ip_of(addr.clone())).collect())
+    (
+        fed,
+        serving
+            .filter_map(|(addr, _)| ip_of(addr.clone()))
+            .collect(),
+    )
 }
 
 fn ip_of(addr: AddrV2) -> Option<IpAddr> {
@@ -550,14 +725,24 @@ fn parse_line(line: &str, now: u64) -> Option<(IpAddr, Entry)> {
     let mut parts = line.split_whitespace();
     let ip = parts.next()?.parse().ok()?;
     let entry = match (parts.next(), parts.next()) {
-        (None, _) => Entry { last_seen: now, failures: 0, speed: None, filters: false },
+        (None, _) => Entry {
+            last_seen: now,
+            failures: 0,
+            speed: None,
+            filters: false,
+        },
         (Some(seen), Some(failures)) => {
             let (speed, filters) = match parts.next() {
                 Some("cbf") => (None, true),
                 Some(speed) => (Some(speed.parse().ok()?), true),
                 None => (None, false),
             };
-            Entry { last_seen: seen.parse().ok()?, failures: failures.parse().ok()?, speed, filters }
+            Entry {
+                last_seen: seen.parse().ok()?,
+                failures: failures.parse().ok()?,
+                speed,
+                filters,
+            }
         }
         (Some(_), None) => return None,
     };
@@ -573,18 +758,83 @@ fn write_atomically(path: &Path, text: &str) -> Result<()> {
 }
 
 fn unix_now() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0)
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[tokio::test]
+    async fn restricted_node_only_retries_the_selected_address_and_port() {
+        use std::net::SocketAddr;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let network = Network::Regtest;
+        let target: SocketAddr = "127.0.0.1:29319".parse().unwrap();
+        let book = PeerBook::restricted(crate::own_node::OwnNode {
+            host: target.ip().to_string(),
+            port: target.port(),
+        });
+        let mut offer = PeerBook::open(None, ips(&["127.0.0.2"])).offer(2);
+        offer.through_proxy(vec![([7; 32], 18444)]);
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let builder = book.configure(
+            bip157::Builder::new(network),
+            Some(proxy.local_addr().unwrap()),
+            network,
+            &offer,
+        );
+        let (node, client) = builder.build();
+        let running = tokio::spawn(node.run());
+
+        tokio::time::timeout(Duration::from_secs(12), async {
+            // The first tunnel opens and drops. On the following attempts the proxy
+            // reports connection refused. It never forwards traffic to a real peer.
+            for reply in [0, 5, 5] {
+                let (mut stream, _) = proxy.accept().await.unwrap();
+                let mut greeting = [0; 3];
+                stream.read_exact(&mut greeting).await.unwrap();
+                assert_eq!(greeting, [5, 1, 0]);
+                stream.write_all(&[5, 0]).await.unwrap();
+                let mut header = [0; 4];
+                stream.read_exact(&mut header).await.unwrap();
+                assert_eq!(
+                    header,
+                    [5, 1, 0, 1],
+                    "expected SOCKS CONNECT to the selected IPv4 node"
+                );
+                let mut ip = [0; 4];
+                stream.read_exact(&mut ip).await.unwrap();
+                let port = stream.read_u16().await.unwrap();
+                assert_eq!(SocketAddr::from((ip, port)), target);
+                stream
+                    .write_all(&[5, reply, 0, 1, 0, 0, 0, 0, 0, 0])
+                    .await
+                    .unwrap();
+            }
+        })
+        .await
+        .expect("the restricted node must reconnect after disconnect and refusal");
+
+        client.requester.shutdown().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), running)
+            .await
+            .unwrap()
+            .unwrap()
+            .unwrap();
+    }
+
     struct Scratch(PathBuf);
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let dir = std::env::temp_dir().join(format!("nido-peers-{}-{name}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("nido-peers-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Scratch(dir)
@@ -606,10 +856,13 @@ mod tests {
     }
 
     fn addrs(v: &[&str]) -> Vec<AddrV2> {
-        ips(v).into_iter().map(|ip| match ip {
-            IpAddr::V4(v4) => AddrV2::Ipv4(v4),
-            IpAddr::V6(v6) => AddrV2::Ipv6(v6),
-        }).collect()
+        ips(v)
+            .into_iter()
+            .map(|ip| match ip {
+                IpAddr::V4(v4) => AddrV2::Ipv4(v4),
+                IpAddr::V6(v6) => AddrV2::Ipv6(v6),
+            })
+            .collect()
     }
 
     fn ips(v: &[&str]) -> Vec<IpAddr> {
@@ -650,7 +903,10 @@ mod tests {
         book.observe(offer.node, &ips(&["1.2.3.4", "2001:db8::1", "5.6.7.8"]));
         let again = dir.book(&[]);
         assert_eq!(again.len(), 3);
-        assert_eq!(all_sampled(&again), sorted(ips(&["1.2.3.4", "2001:db8::1", "5.6.7.8"])));
+        assert_eq!(
+            all_sampled(&again),
+            sorted(ips(&["1.2.3.4", "2001:db8::1", "5.6.7.8"]))
+        );
     }
 
     #[test]
@@ -664,8 +920,15 @@ mod tests {
         book.set_connected(a.node, &addrs(&["9.9.9.9", "1.2.3.4"]));
         let onion = AddrV2::TorV3([7; 32]);
         let mapped = AddrV2::Ipv6("::ffff:9.9.9.9".parse().unwrap());
-        book.set_connected(b.node, &[addrs(&["5.6.7.8"]), vec![onion.clone(), mapped]].concat());
-        assert_eq!(book.connected(), 4, "an onion peer counts, an IPv4-mapped one is the same peer");
+        book.set_connected(
+            b.node,
+            &[addrs(&["5.6.7.8"]), vec![onion.clone(), mapped]].concat(),
+        );
+        assert_eq!(
+            book.connected(),
+            4,
+            "an onion peer counts, an IPv4-mapped one is the same peer"
+        );
         book.observe(a.node, &ips(&["9.9.9.9", "1.2.3.4"]));
         assert_eq!(book.known(), 1);
         book.release(a.node);
@@ -676,11 +939,22 @@ mod tests {
     fn an_onion_peer_that_serves_filters_counts_as_one() {
         let filters = ServiceFlags::NETWORK | ServiceFlags::COMPACT_FILTERS;
         let onion = (AddrV2::TorV3([7; 32]), filters);
-        let plain = (AddrV2::Ipv4("5.6.7.8".parse().unwrap()), ServiceFlags::NETWORK);
+        let plain = (
+            AddrV2::Ipv4("5.6.7.8".parse().unwrap()),
+            ServiceFlags::NETWORK,
+        );
         let served = (AddrV2::Ipv4("1.2.3.4".parse().unwrap()), filters);
-        assert_eq!(filter_peers(&[onion.clone(), plain.clone()]), (true, vec![]), "fed by an onion: not starved");
-        assert_eq!(filter_peers(&[plain.clone()]), (false, vec![]));
-        assert_eq!(filter_peers(&[onion, plain, served]), (true, ips(&["1.2.3.4"])), "the book keeps IPs");
+        assert_eq!(
+            filter_peers(&[onion.clone(), plain.clone()]),
+            (true, vec![]),
+            "fed by an onion: not starved"
+        );
+        assert_eq!(filter_peers(std::slice::from_ref(&plain)), (false, vec![]));
+        assert_eq!(
+            filter_peers(&[onion, plain, served]),
+            (true, ips(&["1.2.3.4"])),
+            "the book keeps IPs"
+        );
     }
 
     #[test]
@@ -694,8 +968,16 @@ mod tests {
         let mut first = book.more_onions(&[], 4);
         first.sort();
         assert_eq!(first, vec![a, b]);
-        assert_eq!(book.more_onions(&[a], 4), vec![b], "none offered twice to a node");
-        assert_eq!(dir.book(&[]).onions(), 0, "kept in memory only: the file holds IPs");
+        assert_eq!(
+            book.more_onions(&[a], 4),
+            vec![b],
+            "none offered twice to a node"
+        );
+        assert_eq!(
+            dir.book(&[]).onions(),
+            0,
+            "kept in memory only: the file holds IPs"
+        );
     }
 
     #[test]
@@ -707,10 +989,17 @@ mod tests {
         let mut offer = book.offer_filter_peers(1);
         offer.through_proxy(vec![([7; 32], 8333)]);
         assert_eq!(offer.onions, vec![([7; 32], 8333)]);
-        assert!(offer.probed.is_empty(), "Kyoto dials the onion first, so the IP missing says nothing");
+        assert!(
+            offer.probed.is_empty(),
+            "Kyoto dials the onion first, so the IP missing says nothing"
+        );
         let mut plain = book.offer_filter_peers(1);
         plain.through_proxy(Vec::new());
-        assert_eq!(plain.probed, ips(&["1.2.3.4"]), "no onion yet: the IP is dialed first as before");
+        assert_eq!(
+            plain.probed,
+            ips(&["1.2.3.4"]),
+            "no onion yet: the IP is dialed first as before"
+        );
     }
 
     #[test]
@@ -797,7 +1086,10 @@ mod tests {
         assert_eq!(offer.peers, ips(&["1.2.3.4", "8.8.8.8", "9.9.9.9"]));
         // Kyoto dials a configured peer first, so the sample cannot fail this offer.
         assert!(offer.probed.is_empty());
-        assert_eq!(std::fs::read_to_string(dir.path()).unwrap().lines().count(), 1);
+        assert_eq!(
+            std::fs::read_to_string(dir.path()).unwrap().lines().count(),
+            1
+        );
     }
 
     #[test]
@@ -807,10 +1099,23 @@ mod tests {
         let offer = book.offer(1);
         book.observe(
             offer.node,
-            &ips(&["1.1.0.1", "1.1.200.2", "2.2.0.1", "7.7.9.9", "2001:db8:1::1", "2001:db8:2::1", "3.3.0.1"]),
+            &ips(&[
+                "1.1.0.1",
+                "1.1.200.2",
+                "2.2.0.1",
+                "7.7.9.9",
+                "2001:db8:1::1",
+                "2001:db8:2::1",
+                "3.3.0.1",
+            ]),
         );
         book.release(offer.node);
-        let sample: Vec<IpAddr> = book.offer(10).peers.into_iter().filter(|ip| *ip != ips(&["7.7.0.1"])[0]).collect();
+        let sample: Vec<IpAddr> = book
+            .offer(10)
+            .peers
+            .into_iter()
+            .filter(|ip| *ip != ips(&["7.7.0.1"])[0])
+            .collect();
         let groups: Vec<Vec<u8>> = sample.iter().map(net_group).collect();
         // 1.1/16 counts once, 7.7/16 is the configured peer's, the IPv6 pair share a /32.
         assert_eq!(sample.len(), 4, "{sample:?}");
@@ -855,7 +1160,11 @@ mod tests {
         // Core's IsTerrible: more than 10 minutes ahead means a bad clock or a bad file.
         let dir = Scratch::new("future");
         let now = unix_now();
-        std::fs::write(dir.path(), format!("1.0.0.1 {} 0\n2.0.0.1 {} 0\n", now + 11 * 60, now + 60)).unwrap();
+        std::fs::write(
+            dir.path(),
+            format!("1.0.0.1 {} 0\n2.0.0.1 {} 0\n", now + 11 * 60, now + 60),
+        )
+        .unwrap();
         assert_eq!(all_sampled(&dir.book(&[])), ips(&["2.0.0.1"]));
     }
 
@@ -902,7 +1211,10 @@ mod tests {
         book.serves_filters(&ips(&["2.0.0.1"]));
         // A measured speed means the peer served filters.
         book.record_speed(v4("3.0.0.1"), 900);
-        assert_eq!(sorted(book.offer_filter_peers(5).peers), ips(&["2.0.0.1", "3.0.0.1"]));
+        assert_eq!(
+            sorted(book.offer_filter_peers(5).peers),
+            ips(&["2.0.0.1", "3.0.0.1"])
+        );
         // The header node may use any peer.
         book.release(1);
         assert_eq!(all_sampled(&book), ips(&["1.0.0.1", "2.0.0.1", "3.0.0.1"]));
@@ -913,7 +1225,10 @@ mod tests {
         let dir = Scratch::new("fastest");
         let book = dir.book(&[]);
         let seed = book.offer(1);
-        book.observe(seed.node, &ips(&["1.0.0.1", "2.0.0.1", "3.0.0.1", "4.0.0.1"]));
+        book.observe(
+            seed.node,
+            &ips(&["1.0.0.1", "2.0.0.1", "3.0.0.1", "4.0.0.1"]),
+        );
         book.release(seed.node);
         book.record_speed(v4("1.0.0.1"), 40);
         book.record_speed(v4("2.0.0.1"), 2600);

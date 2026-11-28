@@ -25,7 +25,11 @@ pub struct Traffic {
 
 impl Traffic {
     fn new(start: Instant) -> Self {
-        Self { start, total: AtomicU64::new(0), seconds: Mutex::new([(u64::MAX, 0); WINDOW as usize]) }
+        Self {
+            start,
+            total: AtomicU64::new(0),
+            seconds: Mutex::new([(u64::MAX, 0); WINDOW as usize]),
+        }
     }
 
     pub fn add(&self, bytes: u64) {
@@ -51,7 +55,11 @@ impl Traffic {
     fn read_at(&self, now: Instant) -> (u64, u64) {
         let second = now.saturating_duration_since(self.start).as_secs();
         let seconds = self.seconds.lock().unwrap_or_else(|e| e.into_inner());
-        let recent: u64 = seconds.iter().filter(|(s, _)| *s != u64::MAX && s + WINDOW > second).map(|(_, b)| b).sum();
+        let recent: u64 = seconds
+            .iter()
+            .filter(|(s, _)| *s != u64::MAX && s + WINDOW > second)
+            .map(|(_, b)| b)
+            .sum();
         (self.total.load(Ordering::Relaxed), recent / WINDOW)
     }
 }
@@ -77,7 +85,11 @@ mod tests {
         let t = Traffic::new(start);
         t.add_at(50_000, start);
         assert_eq!(t.read_at(start + Duration::from_secs(9)), (50_000, 5_000));
-        assert_eq!(t.read_at(start + Duration::from_secs(10)), (50_000, 0), "older than the window");
+        assert_eq!(
+            t.read_at(start + Duration::from_secs(10)),
+            (50_000, 0),
+            "older than the window"
+        );
         // A second that comes round again in the ring starts from zero.
         t.add_at(1_000, start + Duration::from_secs(20));
         assert_eq!(t.read_at(start + Duration::from_secs(20)), (51_000, 100));

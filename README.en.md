@@ -11,6 +11,8 @@
 
 ---
 
+[Audit findings and changes on this branch (Spanish)](docs/revision-mejoras.md)
+
 Without a node of its own, Sparrow asks public servers and shows them your addresses and your
 transactions. Nido avoids that: it runs on your computer, Sparrow connects to it as if it were
 Bitcoin Core, and Nido finds your transactions on the Bitcoin network without telling anyone
@@ -60,6 +62,15 @@ Download the latest version from the
 The installers are not signed yet: Windows and macOS warn you the first time you open Nido. On
 macOS, open it with right-click → Open.
 
+Future GitHub release tags will include Rust inventories and a verifiable SHA-256 manifest. [Verify a distribution (Spanish)](docs/procedencia.md).
+
+### Debian service
+
+A fresh service installation listens on `127.0.0.1:8335` on mainnet. Wallet blocks
+and transaction broadcasts use built-in Tor. Headers and compact filters use direct
+connections. On upgrades with local settings, review `NIDO_LISTEN_PORT` and
+`NIDO_EXTRA_ARGS` in `/etc/default/nido`. Update Sparrow if you change the RPC port.
+
 ## Connect Sparrow
 
 1. Open Nido. The first time, it asks where to download blocks from and whether to protect your
@@ -77,6 +88,14 @@ macOS, open it with right-click → Open.
 
 The ports differ from Bitcoin Core's, so both can run side by side.
 
+## Connect your Bitcoin node
+
+On desktop 2, open **Peers**, choose **Only my node** and enter the host or IP address
+of your node and its P2P port (8333 on mainnet). Choose **Test connection** to check the
+network and compact filter support. Saving restarts Nido. Headers, filters, blocks and
+transactions now use that node. If the node disconnects, Nido waits and retries. Each
+Bitcoin network keeps its own setting. **Prefer my node** tries that destination first for headers and filters and allows public peers. The same panel lets you add, edit and remove saved destinations.
+
 ## Build
 
 Nido is written in Rust (2024 edition). The server, web interface included, is the `neutrino`
@@ -84,8 +103,10 @@ binary:
 
 ```sh
 cargo build --release
-target/release/neutrino --network signet
+target/release/neutrino --app --network signet
 ```
+
+For a CLI service set `NIDO_RPC_PASSWORD`. Behind a trusted reverse proxy add `--rpc-host name:port` for the external HTTP authority used by clients.
 
 It opens the interface in the browser. `target/release/neutrino --help` lists every option.
 

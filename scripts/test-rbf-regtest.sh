@@ -18,11 +18,12 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
-BD="bin/bitcoin-31.1/bin/bitcoind"; BCLI_BIN="bin/bitcoin-31.1/bin/bitcoin-cli"
-NEUTRINO="target/debug/neutrino"; TDIR="$ROOT/test-regtest"; SRV_PORT=18559
+BITCOIN_BIN="${BITCOIN_BIN:-bin/bitcoin-31.1/bin}"
+BD="$BITCOIN_BIN/bitcoind"; BCLI_BIN="$BITCOIN_BIN/bitcoin-cli"
+NEUTRINO="${NEUTRINO_BIN:-target/debug/neutrino}"; TDIR="$ROOT/test-regtest"; SRV_PORT=18559
 RPC_USER=test RPC_PASS=test
 
-BCLI(){ $BCLI_BIN -datadir="$TDIR" "$@"; }
+BCLI(){ "$BCLI_BIN" -datadir="$TDIR" "$@"; }
 SRV(){ curl -s --max-time 10 --user "$RPC_USER:$RPC_PASS" -H Content-Type:application/json --data-binary "$2" "http://127.0.0.1:$SRV_PORT$1"; }
 SRV_PID=""; cleanup(){ [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null; BCLI stop >/dev/null 2>&1; sleep 1; }
 trap cleanup EXIT
@@ -46,7 +47,7 @@ rpcport=18443
 rpcuser=$RPC_USER
 rpcpassword=$RPC_PASS
 CONF
-$BD -datadir="$TDIR" -daemon >/dev/null 2>&1
+"$BD" -datadir="$TDIR" -daemon >/dev/null 2>&1
 for i in $(seq 1 30); do BCLI getblockchaininfo >/dev/null 2>&1 && break; sleep 1; done
 BCLI getblockchaininfo >/dev/null 2>&1 || fail "bitcoind no arrancó"
 BCLI -named createwallet wallet_name=miner descriptors=true >/dev/null 2>&1
@@ -71,7 +72,7 @@ FUND=$(BCLI -rpcwallet=miner sendtoaddress "$SADDR" 0.5)
 BCLI generatetoaddress 6 "$MADDR" >/dev/null
 
 echo "### 4. Nido + importar los descriptores de signer (watch-only)"
-$NEUTRINO --listen-port $SRV_PORT --rpc-user "$RPC_USER" --rpc-password "$RPC_PASS" --network regtest --peers 127.0.0.1 >/dev/null 2>&1 &
+"$NEUTRINO" --listen-port $SRV_PORT --rpc-user "$RPC_USER" --rpc-password "$RPC_PASS" --network regtest --peers 127.0.0.1 >/dev/null 2>&1 &
 SRV_PID=$!
 for i in $(seq 1 20); do SRV / '{"id":1,"method":"getnetworkinfo","params":[]}' | grep -q result && break; sleep 0.5; done
 SRV /wallet/cormorant '{"id":1,"method":"createwallet","params":["cormorant"]}' >/dev/null
@@ -102,8 +103,8 @@ for i in $(seq 1 30); do BCLI -rpcwallet=signer gettransaction "$A" >/dev/null 2
 echo "  A=$A"
 
 echo "### 7. B: subida de comisión de A (psbtbumpfee), emitida por Nido"
-B_HEX=$(BCLI -rpcwallet=signer -named psbtbumpfee txid="$A" fee_rate=10 | python3 -I -c "import sys,json; print(json.load(sys.stdin)['psbt'])" \
-  | xargs -I{} $BCLI_BIN -datadir="$TDIR" -rpcwallet=signer walletprocesspsbt {} | python3 -I -c "import sys,json; r=json.load(sys.stdin); print(r.get('hex') or '')")
+B_PSBT=$(BCLI -rpcwallet=signer -named psbtbumpfee txid="$A" fee_rate=10 | python3 -I -c "import sys,json; print(json.load(sys.stdin)['psbt'])")
+B_HEX=$(BCLI -rpcwallet=signer walletprocesspsbt "$B_PSBT" | python3 -I -c "import sys,json; r=json.load(sys.stdin); print(r.get('hex') or '')")
 [ -n "$B_HEX" ] || fail "signer no creó B"
 B=$(SRV /wallet/cormorant "{\"id\":1,\"method\":\"sendrawtransaction\",\"params\":[\"$B_HEX\"]}" | python3 -I -c "import sys,json; print(json.load(sys.stdin)['result'] or '')")
 [ -n "$B" ] || fail "Nido no emitió B"

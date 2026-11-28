@@ -14,15 +14,15 @@
 
 use std::env;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::Instant;
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use bdk_kyoto::builder::{Builder, BuilderExt};
 use bdk_kyoto::{HashCheckpoint, Info, Receiver, Requester, SyncConfig, Warning};
-use bdk_wallet::bitcoin::Network;
 use bdk_wallet::Wallet;
+use bdk_wallet::bitcoin::Network;
 use tokio::select;
 
 /// Block timestamps may be off by a couple of hours; Core uses the same window
@@ -73,7 +73,11 @@ fn script_floor(desc: &str, network: Network) -> u32 {
     let d = desc.trim_start();
     if d.starts_with("tr(") {
         709_632
-    } else if d.starts_with("wpkh(") || d.starts_with("wsh(") || d.starts_with("sh(wpkh(") || d.starts_with("sh(wsh(") {
+    } else if d.starts_with("wpkh(")
+        || d.starts_with("wsh(")
+        || d.starts_with("sh(wpkh(")
+        || d.starts_with("sh(wsh(")
+    {
         481_824
     } else {
         0
@@ -88,10 +92,16 @@ const TIP_KEEP: u32 = 10;
 /// one checkpoint per header (hundreds of thousands), which bloats the wallet's local
 /// chain and its persisted ChangeSet.
 fn thin_update(mut update: bdk_wallet::Update) -> Result<bdk_wallet::Update> {
-    let Some(cp) = update.chain.take() else { return Ok(update) };
+    let Some(cp) = update.chain.take() else {
+        return Ok(update);
+    };
     let tip = cp.height();
-    let anchors: std::collections::BTreeSet<u32> =
-        update.tx_update.anchors.iter().map(|(a, _)| a.block_id.height).collect();
+    let anchors: std::collections::BTreeSet<u32> = update
+        .tx_update
+        .anchors
+        .iter()
+        .map(|(a, _)| a.block_id.height)
+        .collect();
     let keep = cp
         .iter()
         .filter(|c| c.height() == 0 || c.height() + TIP_KEEP > tip || anchors.contains(&c.height()))
@@ -121,7 +131,7 @@ async fn height_at_or_before(req: &Requester, tip: u32, target: i64) -> Result<u
     }
     let (mut lo, mut hi) = (1u32, tip);
     while lo < hi {
-        let mid = lo + (hi - lo + 1) / 2;
+        let mid = lo + (hi - lo).div_ceil(2);
         if time_at(mid).await? <= target {
             lo = mid;
         } else {
@@ -136,7 +146,9 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt().with_target(false).init();
 
     let args: Vec<String> = env::args().collect();
-    let desc = args.get(1).expect("uso: headers_spike \"<descriptor>\" [range]");
+    let desc = args
+        .get(1)
+        .expect("uso: headers_spike \"<descriptor>\" [range]");
     let range: u32 = args.get(2).and_then(|s| s.parse().ok()).unwrap_or(1000);
 
     let base = desc.split('#').next().unwrap();
@@ -156,7 +168,10 @@ async fn main() -> Result<()> {
     };
     let birthday = env::var("BIRTHDAY").unwrap_or_else(|_| "now".to_string());
 
-    let mut wallet = Wallet::create(recv, change).network(network).lookahead(range).create_wallet_no_persist()?;
+    let mut wallet = Wallet::create(recv, change)
+        .network(network)
+        .lookahead(range)
+        .create_wallet_no_persist()?;
 
     let mut builder = Builder::new(network);
     if let Ok(peers) = env::var("PEERS") {
@@ -175,10 +190,15 @@ async fn main() -> Result<()> {
         .map_err(|e| anyhow!("build_with_wallet: {e:?}"))?;
     let (client, logging, mut update_subscriber) = client.subscribe();
 
-    let c = Arc::new(Counters { min_filter_phase2: AtomicU64::new(u64::MAX), ..Default::default() });
+    let c = Arc::new(Counters {
+        min_filter_phase2: AtomicU64::new(u64::MAX),
+        ..Default::default()
+    });
     {
         let c = c.clone();
-        tokio::spawn(async move { traces(logging.info_subscriber, logging.warning_subscriber, c).await });
+        tokio::spawn(async move {
+            traces(logging.info_subscriber, logging.warning_subscriber, c).await
+        });
     }
     let client = client.start();
     let requester = client.requester();
@@ -187,7 +207,10 @@ async fn main() -> Result<()> {
     let t0 = Instant::now();
     let u1 = update_subscriber.update().await?;
     let t1 = t0.elapsed();
-    let cp1 = u1.chain.clone().ok_or_else(|| anyhow!("update sin cadena"))?;
+    let cp1 = u1
+        .chain
+        .clone()
+        .ok_or_else(|| anyhow!("update sin cadena"))?;
     let tip = cp1.height();
     let cp1_len = cp1.iter().count();
     let txs1 = u1.tx_update.txs.len();
@@ -204,7 +227,9 @@ async fn main() -> Result<()> {
     let start = if birthday == "now" {
         tip.saturating_sub(NOW_DEPTH)
     } else {
-        let ts: i64 = birthday.parse().map_err(|_| anyhow!("BIRTHDAY invalido: {birthday}"))?;
+        let ts: i64 = birthday
+            .parse()
+            .map_err(|_| anyhow!("BIRTHDAY invalido: {birthday}"))?;
         let h = height_at_or_before(&requester, tip, ts - TIMESTAMP_WINDOW_SECS).await?;
         h.max(floor)
     };
@@ -214,7 +239,9 @@ async fn main() -> Result<()> {
         .map_err(|e| anyhow!("get_header: {e:?}"))?
         .map(|ih| ih.header.time)
         .unwrap_or(0);
-    tracing::info!("birthday={birthday} suelo={floor} -> altura de inicio {start} (hora de su cabecera {start_time})");
+    tracing::info!(
+        "birthday={birthday} suelo={floor} -> altura de inicio {start} (hora de su cabecera {start_time})"
+    );
 
     // ---- Phase 2: filters after the derived height ----
     c.in_phase2.store(true, Ordering::Relaxed);
@@ -236,7 +263,11 @@ async fn main() -> Result<()> {
         "FASE 2: {:.1}s | filtros {} (el más bajo: {}) | bloques {}",
         t2.as_secs_f64(),
         c.filters_phase2.load(Ordering::Relaxed),
-        if min_f == u64::MAX { "ninguno".to_string() } else { min_f.to_string() },
+        if min_f == u64::MAX {
+            "ninguno".to_string()
+        } else {
+            min_f.to_string()
+        },
         c.blocks.load(Ordering::Relaxed)
     );
     tracing::info!(
@@ -245,12 +276,12 @@ async fn main() -> Result<()> {
         wallet.balance().total().to_sat(),
         wallet.local_chain().iter_checkpoints().count()
     );
-    if let Some(sf) = env::var("STATE_FILE").ok() {
-        if let Some(cs) = wallet.take_staged() {
-            let json = serde_json::to_string(&cs)?;
-            std::fs::write(&sf, &json)?;
-            tracing::info!("ChangeSet: {} bytes en {sf}", json.len());
-        }
+    if let Ok(sf) = env::var("STATE_FILE")
+        && let Some(cs) = wallet.take_staged()
+    {
+        let json = serde_json::to_string(&cs)?;
+        std::fs::write(&sf, &json)?;
+        tracing::info!("ChangeSet: {} bytes en {sf}", json.len());
     }
     let _ = requester.shutdown();
     Ok(())

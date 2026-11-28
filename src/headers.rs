@@ -12,11 +12,11 @@ use std::path::Path;
 use std::sync::{Arc, RwLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use bdk_wallet::bitcoin::block::Header;
 use bdk_wallet::bitcoin::{BlockHash, Network};
 use bip157::chain::{BlockHeaderChanges, ChainState, IndexedHeader};
-use bip157::{Builder, Client, Event, HashCheckpoint, TrustedPeer};
+use bip157::{Builder, Client, Event, HashCheckpoint};
 
 use crate::header_store::{self, HeaderStore};
 use crate::peer_book::{self, PeerBook};
@@ -44,7 +44,10 @@ pub fn script_floor(desc: &str, network: Network) -> u32 {
     let d = desc.trim_start();
     if d.starts_with("tr(") {
         709_632
-    } else if ["wpkh(", "wsh(", "sh(wpkh(", "sh(wsh("].iter().any(|p| d.starts_with(p)) {
+    } else if ["wpkh(", "wsh(", "sh(wpkh(", "sh(wsh("]
+        .iter()
+        .any(|p| d.starts_with(p))
+    {
         481_824
     } else {
         0
@@ -69,7 +72,12 @@ pub fn floor_checkpoint(desc: &str, network: Network) -> HashCheckpoint {
 /// Header times can go back (testnet4 has runs of them), so a search over them lands on
 /// a different block for each tip, and a later start reads as an earlier birthday that
 /// drops the saved wallet. The median time past never goes back.
-pub async fn start_height<F, Fut>(birthday: Birthday, tip: u32, floor: u32, mut time_at: F) -> Result<u32>
+pub async fn start_height<F, Fut>(
+    birthday: Birthday,
+    tip: u32,
+    floor: u32,
+    mut time_at: F,
+) -> Result<u32>
 where
     F: FnMut(u32) -> Fut,
     Fut: Future<Output = Result<i64>>,
@@ -85,7 +93,7 @@ where
     }
     let (mut lo, mut hi) = (1u32, tip);
     while lo < hi {
-        let mid = lo + (hi - lo + 1) / 2;
+        let mid = lo + (hi - lo).div_ceil(2);
         let mut times = Vec::with_capacity(11);
         for h in mid.saturating_sub(10)..=mid {
             times.push(time_at(h).await? as u32);
@@ -97,7 +105,11 @@ where
         }
     }
     // Every block is older than the birthday: start at the tip, as for a wallet made now.
-    let start = if lo == tip { tip } else { lo.saturating_sub(MEDIAN_LAG) };
+    let start = if lo == tip {
+        tip
+    } else {
+        lo.saturating_sub(MEDIAN_LAG)
+    };
     Ok(start.max(floor).min(tip))
 }
 
@@ -105,10 +117,13 @@ where
 /// many puts the start where the header times would on a chain whose times only go up.
 const MEDIAN_LAG: u32 = 5;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum SyncState {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncState {
     Syncing,
     Synced,
+    Stale,
+    Offline,
     Failed,
 }
 
@@ -155,7 +170,9 @@ const BRANCH_REFUSED: &str = "does not adhere to basic transition requirements";
 fn snapshot_root(tip: u32, network: Network) -> u32 {
     let period = network.params().difficulty_adjustment_interval() as u32;
     let previous_start = (tip / period * period).saturating_sub(period);
-    previous_start.saturating_sub(1).min(tip.saturating_sub(REORG_DEPTH))
+    previous_start
+        .saturating_sub(1)
+        .min(tip.saturating_sub(REORG_DEPTH))
 }
 
 type Store = Arc<RwLock<HeaderStore>>;
@@ -186,7 +203,7 @@ impl HeaderChain {
                 match HeaderStore::open(&path, network) {
                     Ok(s) => {
                         if s.tip() > 0 {
-                            tracing::info!(target: crate::logs::SAFE, 
+                            tracing::info!(target: crate::logs::SAFE,
                                 "cabeceras cargadas de disco hasta {} en {:.1} s",
                                 s.tip(),
                                 t0.elapsed().as_secs_f64()
@@ -205,7 +222,11 @@ impl HeaderChain {
         let store = Arc::new(RwLock::new(store));
         let (tx, state) = watch::channel(SyncState::Syncing);
         tokio::spawn(follow(network, peer_book, socks5, store.clone(), tx));
-        HeaderChain { store, network, state }
+        HeaderChain {
+            store,
+            network,
+            state,
+        }
     }
 
     /// Checkpoint to recover a wallet from: the block just before its start height.
@@ -213,16 +234,25 @@ impl HeaderChain {
     /// type begins (`floor_checkpoint`): slower than its birthday, but never misses history.
     pub async fn checkpoint_for(&self, birthday: Birthday, desc: &str) -> HashCheckpoint {
         let mut state = self.state.clone();
-        let ready = state.wait_for(|s| *s != SyncState::Syncing).await.map(|s| *s);
+        let ready = state
+            .wait_for(|s| *s != SyncState::Syncing)
+            .await
+            .map(|s| *s);
         let fallback = floor_checkpoint(desc, self.network);
-        if !matches!(ready, Ok(SyncState::Synced)) {
-            tracing::warn!("sin cadena de cabeceras; recupero desde la altura {}", fallback.height);
+        if !matches!(ready, Ok(SyncState::Synced)) || !self.is_synced() {
+            tracing::warn!(
+                "sin cadena de cabeceras; recupero desde la altura {}",
+                fallback.height
+            );
             return fallback;
         }
         match self.derive(birthday, desc).await {
             Ok(cp) => cp,
             Err(e) => {
-                tracing::warn!("no se pudo calcular la altura de inicio: {e}; recupero desde la altura {}", fallback.height);
+                tracing::warn!(
+                    "no se pudo calcular la altura de inicio: {e}; recupero desde la altura {}",
+                    fallback.height
+                );
                 fallback
             }
         }
@@ -233,18 +263,38 @@ impl HeaderChain {
     /// periods, so the engine checks the bits of every header above the tip (see
     /// `snapshot_root`). Empty while the headers are still downloading.
     pub async fn snapshot_from(&self, height: u32) -> Vec<IndexedHeader> {
-        if *self.state.borrow() != SyncState::Synced {
+        if !self.is_synced() {
             return Vec::new();
         }
         let store = self.read();
-        let root = if crate::test_hooks::exact_snapshot() { height } else { snapshot_root(store.tip(), self.network) };
+        let root = if crate::test_hooks::exact_snapshot() {
+            height
+        } else {
+            snapshot_root(store.tip(), self.network)
+        };
         store.snapshot(height.min(root))
     }
 
     /// Whether the chain reached the tip: only then does a node started from it hold its
     /// headers (`snapshot_from`).
     pub fn is_synced(&self) -> bool {
-        *self.state.borrow() == SyncState::Synced
+        self.status() == SyncState::Synced
+    }
+
+    fn status(&self) -> SyncState {
+        if self.state.has_changed().is_err() {
+            return SyncState::Failed;
+        }
+        let state = *self.state.borrow();
+        if state == SyncState::Synced && !store_tip_is_fresh(&self.store, self.network) {
+            SyncState::Stale
+        } else {
+            state
+        }
+    }
+
+    pub fn pending_writes(&self) -> bool {
+        self.read().pending_writes()
     }
 
     /// Hash of the block at `height` in the header chain, if synced that far.
@@ -260,13 +310,17 @@ impl HeaderChain {
     }
 
     /// Height and hash of the tip, and whether the headers are still downloading.
-    pub async fn tip(&self) -> (u32, BlockHash, bool) {
+    pub async fn tip(&self) -> (u32, BlockHash, SyncState) {
+        let status = self.status();
         let store = self.read();
         let tip = store.tip();
         // header_at(0) is the genesis header, which is always present.
-        let header = store.header_at(tip).or_else(|| store.header_at(0)).expect("genesis header");
+        let header = store
+            .header_at(tip)
+            .or_else(|| store.header_at(0))
+            .expect("genesis header");
         let hash = header.block_hash();
-        (tip, hash, *self.state.borrow() == SyncState::Syncing)
+        (tip, hash, status)
     }
 
     /// Time and median time past (median of the last 11 block times, as Core
@@ -287,7 +341,11 @@ impl HeaderChain {
     async fn derive(&self, birthday: Birthday, desc: &str) -> Result<HashCheckpoint> {
         let tip = self.read().tip();
         let floor = script_floor(desc, self.network);
-        let header_at = |h: u32| self.read().header_at(h).ok_or_else(|| anyhow!("no hay cabecera en {h}"));
+        let header_at = |h: u32| {
+            self.read()
+                .header_at(h)
+                .ok_or_else(|| anyhow!("no hay cabecera en {h}"))
+        };
         let start = start_height(birthday, tip, floor, |h| {
             let t = header_at(h).map(|hd| hd.time as i64);
             async move { t }
@@ -318,7 +376,11 @@ async fn follow(
             (snapshot_root(s.tip(), network), s.tip())
         };
         let snapshot = read(&store).snapshot_to(root, tip.saturating_sub(REFETCH_DEPTH));
-        let required = if network == Network::Regtest { 1 } else { HEADER_PEERS };
+        let required = if network == Network::Regtest || peer_book.own_node.is_some() {
+            1
+        } else {
+            HEADER_PEERS
+        };
         // Each new node gets a fresh sample from the book.
         let offer = peer_book.offer(required as usize);
         let mut builder = Builder::new(network)
@@ -326,33 +388,30 @@ async fn follow(
             .required_peers(required)
             .maximum_connection_time(peer_book::ROTATE_AFTER)
             .chain_state(ChainState::Snapshot(snapshot));
-        builder = crate::tor::through(builder, socks5, network);
-        for ip in &offer.peers {
-            builder = builder.add_peer(TrustedPeer::from_ip(*ip));
-        }
+        builder = peer_book.configure(builder, socks5, network, &offer);
         let (node, client) = builder.build();
-        let Client { requester, mut info_rx, mut warn_rx, mut event_rx } = client;
+        let Client {
+            requester,
+            mut info_rx,
+            mut warn_rx,
+            mut event_rx,
+        } = client;
         let running = tokio::spawn(node.run());
-        tokio::spawn(peer_book::watch(peer_book.clone(), requester.clone(), offer, false));
+        tokio::spawn(peer_book::watch(
+            peer_book.clone(),
+            requester.clone(),
+            offer,
+            false,
+        ));
         // Drain the logging channels so the node never waits on them.
         tokio::spawn(async move { while info_rx.recv().await.is_some() {} });
         // A branch refused for its difficulty on a test network is the reorg Kyoto cannot
         // follow from its tip: replace the node, which starts `REFETCH_DEPTH` lower.
-        let refused = Arc::new(tokio::sync::Notify::new());
         let min_difficulty = network.params().allow_min_difficulty_blocks;
-        tokio::spawn({
-            let refused = refused.clone();
-            async move {
-                while let Some(w) = warn_rx.recv().await {
-                    tracing::debug!(target: crate::logs::SAFE, "cabeceras: {w}");
-                    if min_difficulty && w.to_string().contains(BRANCH_REFUSED) {
-                        refused.notify_one();
-                    }
-                }
-            }
-        });
-
-        let mut saving = true;
+        let dialing_since = tokio::time::Instant::now();
+        let mut retry_disk = tokio::time::interval(RESTART_DELAY);
+        retry_disk.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut disk_failed = read(&store).pending_writes();
         // Replace this node once it stops: to free memory, or to find other peers.
         let mut replace = false;
         // Set when Kyoto reports synced but the tip looks stale, and moved forward
@@ -365,32 +424,42 @@ async fn follow(
                     Some(event) => event,
                     None => break,
                 },
-                _ = refused.notified() => {
-                    tracing::warn!(target: crate::logs::SAFE,
-                        "un peer trae una rama que el nodo no sigue desde su punta; lo reinicio {REFETCH_DEPTH} cabeceras más abajo"
-                    );
-                    replace = true;
-                    let _ = requester.shutdown();
-                    break;
+                _ = retry_disk.tick(), if disk_failed => {
+                    let mut s = store.write().unwrap_or_else(|e| e.into_inner());
+                    if s.flush().is_ok() { disk_failed = false; }
+                    continue;
+                }
+                Some(w) = warn_rx.recv() => {
+                    tracing::debug!(target: crate::logs::SAFE, "cabeceras: {w}");
+                    if let bip157::Warning::NeedConnections { connected, .. } = w {
+                        let previous = *tx.borrow();
+                        if connected == 0 && (previous == SyncState::Synced || dialing_since.elapsed() >= RESTART_DELAY) {
+                            tx.send_replace(SyncState::Offline);
+                        } else if connected > 0 && previous == SyncState::Offline {
+                            tx.send_replace(SyncState::Syncing);
+                        }
+                    }
+                    if min_difficulty && w.to_string().contains(BRANCH_REFUSED) {
+                        replace = true;
+                        let _ = requester.shutdown();
+                        break;
+                    }
+                    continue;
                 }
                 _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {
                     stale_since = None;
                     let minutes = STALE_GRACE.as_secs() / 60;
-                    if saving && stale_restarts < STALE_RESTARTS {
+                    if stale_restarts < STALE_RESTARTS {
                         stale_restarts += 1;
-                        tracing::warn!(target: crate::logs::SAFE, 
+                        tracing::warn!(target: crate::logs::SAFE,
                             "sin cabeceras nuevas en {minutes} min y la punta sigue atrasada; reinicio el nodo con otros peers ({stale_restarts}/{STALE_RESTARTS})"
                         );
                         replace = true;
                         let _ = requester.shutdown();
                         break;
                     }
-                    tracing::warn!(target: crate::logs::SAFE, "ningún peer trae cabeceras más recientes; acepto la punta {}", read(&store).tip());
-                    if mark_synced(&store, &tx, saving, tip) {
-                        replace = true;
-                        let _ = requester.shutdown();
-                        break;
-                    }
+                    tx.send_replace(SyncState::Stale);
+                    tracing::warn!(target: crate::logs::SAFE, "ningún peer trae cabeceras más recientes; sigo esperando");
                     continue;
                 }
             };
@@ -403,17 +472,23 @@ async fn follow(
                         BlockHeaderChanges::ForkAdded(_) => 1,
                     };
                     crate::traffic::DOWNLOADED.add(new * crate::traffic::HEADER_BYTES);
-                    if saving {
+                    {
                         let mut s = store.write().unwrap_or_else(|e| e.into_inner());
-                        if let Err(e) = save_changes(&mut s, changes) {
-                            tracing::warn!(target: crate::logs::SAFE, "no se pudo guardar una cabecera: {e}; dejo de guardarlas");
-                            saving = false;
+                        if let Err(e) = stage_changes(&mut s, changes) {
+                            tracing::warn!(target: crate::logs::SAFE, "cadena local de cabeceras incompleta: {e}");
+                            replace = true;
+                            let _ = requester.shutdown();
+                            break;
+                        }
+                        if !disk_failed && let Err(e) = s.flush() {
+                            tracing::warn!(target: crate::logs::SAFE, "cabeceras sin guardar: {e}; se reintentará desde la última escritura");
+                            disk_failed = true;
                         }
                     }
-                    if stale_since.is_some() {
+                    if stale_since.is_some() || *tx.borrow() == SyncState::Stale {
                         if store_tip_is_fresh(&store, network) {
                             stale_since = None;
-                            if mark_synced(&store, &tx, saving, tip) {
+                            if mark_synced(&store, &tx, tip) {
                                 replace = true;
                                 let _ = requester.shutdown();
                                 break;
@@ -425,19 +500,21 @@ async fn follow(
                 }
                 Event::FiltersSynced(_) if !synced && stale_since.is_none() => {
                     if store_tip_is_fresh(&store, network) {
-                        if mark_synced(&store, &tx, saving, tip) {
+                        if mark_synced(&store, &tx, tip) {
                             replace = true;
                             let _ = requester.shutdown();
                             break;
                         }
                     } else {
                         let s = read(&store);
-                        let age = now_secs().saturating_sub(s.header_at(s.tip()).map_or(0, |h| h.time as u64));
-                        tracing::warn!(target: crate::logs::SAFE, 
+                        let age = now_secs()
+                            .saturating_sub(s.header_at(s.tip()).map_or(0, |h| h.time as u64));
+                        tracing::warn!(target: crate::logs::SAFE,
                             "la punta {} tiene {} h; espero a que otros peers traigan cabeceras más recientes",
                             s.tip(),
                             age / 3600
                         );
+                        tx.send_replace(SyncState::Stale);
                         stale_since = Some(tokio::time::Instant::now());
                     }
                 }
@@ -446,22 +523,17 @@ async fn follow(
         }
         match running.await {
             Ok(Ok(())) if replace => {
+                tx.send_replace(SyncState::Syncing);
                 crate::mem::release_freed();
                 continue;
             }
-            Ok(Err(e)) => tracing::warn!(target: crate::logs::SAFE, "nodo de cabeceras detenido: {e:?}"),
-            _ => {}
-        }
-        // The stored chain stays valid: once synced, keep following it with a new node.
-        if *tx.borrow() == SyncState::Synced {
-            tracing::info!(target: crate::logs::SAFE, "reinicio el nodo de cabeceras en {} s", RESTART_DELAY.as_secs());
-            tokio::time::sleep(RESTART_DELAY).await;
-            continue;
-        }
-        // Not synced yet (no peer reachable, say): the wallets waiting for the chain go on
-        // without it, from where their address type begins, and a new node keeps trying.
-        if *tx.borrow() != SyncState::Failed {
-            let _ = tx.send(SyncState::Failed);
+            Ok(Err(bip157::error::NodeError::NoReachablePeers)) | Ok(Ok(())) => {
+                tx.send_replace(SyncState::Offline);
+            }
+            result => {
+                tracing::warn!(target: crate::logs::SAFE, "nodo de cabeceras detenido: {result:?}");
+                tx.send_replace(SyncState::Failed);
+            }
         }
         tracing::warn!(target: crate::logs::SAFE, "la cadena de cabeceras no se sincronizó; lo intento de nuevo en {} s", RESTART_DELAY.as_secs());
         tokio::time::sleep(RESTART_DELAY).await;
@@ -479,22 +551,25 @@ fn read(store: &Store) -> std::sync::RwLockReadGuard<'_, HeaderStore> {
 }
 
 fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn store_tip_is_fresh(store: &Store, network: Network) -> bool {
     let s = read(store);
-    s.header_at(s.tip()).is_some_and(|h| tip_is_fresh(h.time, now_secs(), network))
+    s.header_at(s.tip())
+        .is_some_and(|h| tip_is_fresh(h.time, now_secs(), network))
 }
 
 /// Publish that the headers reached the tip. Returns whether the node should be
 /// replaced to free the headers it downloaded since `started_at` (only while saving:
 /// the new node starts from the store's tip).
-fn mark_synced(store: &Store, tx: &watch::Sender<SyncState>, saving: bool, started_at: u32) -> bool {
+fn mark_synced(store: &Store, tx: &watch::Sender<SyncState>, started_at: u32) -> bool {
     let tip = read(store).tip();
     tracing::info!(target: crate::logs::SAFE, "cabeceras sincronizadas hasta {tip}");
     let _ = tx.send(SyncState::Synced);
-    let compact = saving && tip > started_at + COMPACT_AFTER;
+    let compact = tip.saturating_sub(started_at) > COMPACT_AFTER;
     if compact {
         tracing::info!(target: crate::logs::SAFE, "reinicio el nodo de cabeceras desde un checkpoint reciente para liberar memoria");
     }
@@ -503,12 +578,12 @@ fn mark_synced(store: &Store, tx: &watch::Sender<SyncState>, saving: bool, start
 
 /// Mirror one chain change into the store. A reorg's accepted headers start at the
 /// fork point, so storing them in height order replaces the reorganized tail.
-fn save_changes(store: &mut HeaderStore, changes: BlockHeaderChanges) -> Result<()> {
+fn stage_changes(store: &mut HeaderStore, changes: BlockHeaderChanges) -> Result<()> {
     match changes {
-        BlockHeaderChanges::Connected(ih) => store.put(&ih),
+        BlockHeaderChanges::Connected(ih) => store.stage(&ih),
         BlockHeaderChanges::Reorganized { mut accepted, .. } => {
             accepted.sort_by_key(|ih| ih.height);
-            accepted.iter().try_for_each(|ih| store.put(ih))
+            accepted.iter().try_for_each(|ih| store.stage(ih))
         }
         BlockHeaderChanges::ForkAdded(_) => Ok(()),
     }
@@ -524,7 +599,9 @@ mod tests {
     }
 
     async fn start(birthday: Birthday, tip: u32, floor: u32) -> u32 {
-        start_height(birthday, tip, floor, |h| async move { Ok(time(h)) }).await.unwrap()
+        start_height(birthday, tip, floor, |h| async move { Ok(time(h)) })
+            .await
+            .unwrap()
     }
 
     #[tokio::test]
@@ -549,7 +626,11 @@ mod tests {
         let birthday = Birthday::At(sawtooth(500) + 2 * 60 * 60);
         let mut starts = Vec::new();
         for tip in 1_000..1_040 {
-            starts.push(start_height(birthday, tip, 0, |h| async move { Ok(sawtooth(h)) }).await.unwrap());
+            starts.push(
+                start_height(birthday, tip, 0, |h| async move { Ok(sawtooth(h)) })
+                    .await
+                    .unwrap(),
+            );
         }
         starts.dedup();
         assert_eq!(starts.len(), 1, "starts {starts:?}");
@@ -569,8 +650,16 @@ mod tests {
     async fn floor_raises_an_earlier_birthday_but_not_now() {
         assert_eq!(start(Birthday::At(time(100)), 1_000, 700).await, 700);
         assert_eq!(start(Birthday::At(0), 1_000, 700).await, 700);
-        assert_eq!(start(Birthday::At(time(900)), 1_000, 700).await, 888, "later birthday wins");
-        assert_eq!(start(Birthday::Now, 1_000, 999).await, 994, "now is respected");
+        assert_eq!(
+            start(Birthday::At(time(900)), 1_000, 700).await,
+            888,
+            "later birthday wins"
+        );
+        assert_eq!(
+            start(Birthday::Now, 1_000, 999).await,
+            994,
+            "now is respected"
+        );
     }
 
     #[test]
@@ -587,9 +676,19 @@ mod tests {
         let now = 1_800_000_000;
         assert!(tip_is_fresh(now as u32 - 600, now, Network::Bitcoin));
         assert!(tip_is_fresh(now as u32 - 3 * 3600, now, Network::Signet));
-        assert!(!tip_is_fresh(now as u32 - 3 * 3600 - 1, now, Network::Bitcoin));
-        assert!(!tip_is_fresh(now as u32 - 83 * 86_400, now, Network::Bitcoin), "the stale peer of L9");
-        assert!(tip_is_fresh(now as u32 + 7_200, now, Network::Bitcoin), "clock skew ahead is fine");
+        assert!(!tip_is_fresh(
+            now as u32 - 3 * 3600 - 1,
+            now,
+            Network::Bitcoin
+        ));
+        assert!(
+            !tip_is_fresh(now as u32 - 83 * 86_400, now, Network::Bitcoin),
+            "the stale peer of L9"
+        );
+        assert!(
+            tip_is_fresh(now as u32 + 7_200, now, Network::Bitcoin),
+            "clock skew ahead is fine"
+        );
         assert!(tip_is_fresh(1_296_688_602, now, Network::Regtest));
     }
 
@@ -609,8 +708,14 @@ mod tests {
     fn script_floor_by_type_on_mainnet_only() {
         assert_eq!(script_floor("tr(xpub/0/*)", Network::Bitcoin), 709_632);
         assert_eq!(script_floor("wpkh(xpub/0/*)", Network::Bitcoin), 481_824);
-        assert_eq!(script_floor("sh(wpkh(xpub/0/*))", Network::Bitcoin), 481_824);
-        assert_eq!(script_floor("wsh(sortedmulti(2,a,b))", Network::Bitcoin), 481_824);
+        assert_eq!(
+            script_floor("sh(wpkh(xpub/0/*))", Network::Bitcoin),
+            481_824
+        );
+        assert_eq!(
+            script_floor("wsh(sortedmulti(2,a,b))", Network::Bitcoin),
+            481_824
+        );
         assert_eq!(script_floor("pkh(xpub/0/*)", Network::Bitcoin), 0);
         assert_eq!(script_floor("tr(tpub/0/*)", Network::Signet), 0);
     }
@@ -618,20 +723,60 @@ mod tests {
     #[test]
     fn without_headers_a_wallet_starts_at_its_address_type_never_lower() {
         let segwit = floor_checkpoint("wpkh([d34db33f/84h/0h/0h]xpub/0/*)#abc", Network::Bitcoin);
-        assert_eq!(segwit, HashCheckpoint::segwit_activation(), "the block before 481,824");
-        assert_eq!(floor_checkpoint("sh(wpkh(xpub/0/*))", Network::Bitcoin).height, 481_823);
-        assert_eq!(floor_checkpoint("tr(xpub/0/*)", Network::Bitcoin), HashCheckpoint::taproot_activation());
-        assert_eq!(floor_checkpoint("pkh(xpub/0/*)", Network::Bitcoin), HashCheckpoint::from_genesis(Network::Bitcoin));
-        assert_eq!(floor_checkpoint("tr(tpub/0/*)", Network::Signet), HashCheckpoint::from_genesis(Network::Signet));
+        assert_eq!(
+            segwit,
+            HashCheckpoint::segwit_activation(),
+            "the block before 481,824"
+        );
+        assert_eq!(
+            floor_checkpoint("sh(wpkh(xpub/0/*))", Network::Bitcoin).height,
+            481_823
+        );
+        assert_eq!(
+            floor_checkpoint("tr(xpub/0/*)", Network::Bitcoin),
+            HashCheckpoint::taproot_activation()
+        );
+        assert_eq!(
+            floor_checkpoint("pkh(xpub/0/*)", Network::Bitcoin),
+            HashCheckpoint::from_genesis(Network::Bitcoin)
+        );
+        assert_eq!(
+            floor_checkpoint("tr(tpub/0/*)", Network::Signet),
+            HashCheckpoint::from_genesis(Network::Signet)
+        );
+    }
+
+    #[tokio::test]
+    async fn stale_and_disconnected_header_tasks_are_not_synced() {
+        let (tx, state) = watch::channel(SyncState::Synced);
+        let chain = HeaderChain {
+            store: Arc::new(RwLock::new(HeaderStore::in_memory(Network::Bitcoin))),
+            network: Network::Bitcoin,
+            state,
+        };
+        assert_eq!(chain.tip().await.2, SyncState::Stale);
+        assert!(!chain.is_synced());
+        tx.send_replace(SyncState::Offline);
+        assert_eq!(chain.tip().await.2, SyncState::Offline);
+        drop(tx);
+        assert_eq!(chain.tip().await.2, SyncState::Failed);
     }
 
     #[tokio::test]
     async fn a_header_chain_that_failed_starts_a_segwit_wallet_at_segwit() {
         let (tx, state) = watch::channel(SyncState::Failed);
-        let chain = HeaderChain { store: Arc::new(RwLock::new(HeaderStore::in_memory(Network::Bitcoin))), network: Network::Bitcoin, state };
-        let cp = chain.checkpoint_for(Birthday::At(1_600_000_000), "wpkh(xpub/0/*)").await;
+        let chain = HeaderChain {
+            store: Arc::new(RwLock::new(HeaderStore::in_memory(Network::Bitcoin))),
+            network: Network::Bitcoin,
+            state,
+        };
+        let cp = chain
+            .checkpoint_for(Birthday::At(1_600_000_000), "wpkh(xpub/0/*)")
+            .await;
         assert_eq!(cp, HashCheckpoint::segwit_activation());
-        let cp = chain.checkpoint_for(Birthday::At(1_600_000_000), "pkh(xpub/0/*)").await;
+        let cp = chain
+            .checkpoint_for(Birthday::At(1_600_000_000), "pkh(xpub/0/*)")
+            .await;
         assert_eq!(cp.height, 0, "legacy still from genesis");
         drop(tx);
     }

@@ -10,12 +10,12 @@ use std::net::{IpAddr, SocketAddr};
 use std::sync::Arc;
 use std::time::Duration;
 
+use bdk_wallet::bitcoin::Network;
 use bdk_wallet::bitcoin::consensus::{deserialize_partial, serialize};
 use bdk_wallet::bitcoin::p2p::address::{AddrV2, AddrV2Message, Address};
 use bdk_wallet::bitcoin::p2p::message::{NetworkMessage, RawNetworkMessage};
 use bdk_wallet::bitcoin::p2p::message_network::VersionMessage;
 use bdk_wallet::bitcoin::p2p::{Magic, ServiceFlags};
-use bdk_wallet::bitcoin::Network;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 use tokio::task::JoinSet;
@@ -74,7 +74,7 @@ pub async fn discover(book: Arc<PeerBook>, network: Network, proxy: Option<Socke
     let total = candidates.len();
     tracing::info!(target: crate::logs::SAFE, "sondeo de peers con filtros: {total} candidatas de {source}");
     let found = probe_into(&book, candidates, network, proxy, TARGET).await;
-    tracing::info!(target: crate::logs::SAFE, 
+    tracing::info!(target: crate::logs::SAFE,
         "sondeo de peers con filtros: {found} de {total} candidatas verificadas ({} en la libreta)",
         book.filter_peers()
     );
@@ -144,24 +144,45 @@ async fn gossip(peer: Target, network: Network, proxy: Option<SocketAddr>) -> Go
         let mut stream = dial(&peer, proxy).await?;
         let magic = Magic::from(network);
         let send = |m: NetworkMessage| serialize(&RawNetworkMessage::new(magic, m));
-        stream.write_all(&send(NetworkMessage::Version(our_version(peer_addr(&peer))))).await.ok()?;
+        stream
+            .write_all(&send(NetworkMessage::Version(our_version(peer_addr(
+                &peer,
+            )))))
+            .await
+            .ok()?;
         let mut asked = false;
         loop {
-            let Some(message) = read_message(&mut stream, magic, MAX_ADDR_PAYLOAD).await? else { continue };
+            let Some(message) = read_message(&mut stream, magic, MAX_ADDR_PAYLOAD).await? else {
+                continue;
+            };
             match message {
                 // BIP155: sendaddrv2 goes before the verack, or the peer ignores it.
                 NetworkMessage::Version(_) => {
-                    let reply = [send(NetworkMessage::SendAddrV2), send(NetworkMessage::Verack)].concat();
+                    let reply = [
+                        send(NetworkMessage::SendAddrV2),
+                        send(NetworkMessage::Verack),
+                    ]
+                    .concat();
                     stream.write_all(&reply).await.ok()?
                 }
                 NetworkMessage::Verack if !asked => {
                     asked = true;
-                    stream.write_all(&send(NetworkMessage::GetAddr)).await.ok()?
+                    stream
+                        .write_all(&send(NetworkMessage::GetAddr))
+                        .await
+                        .ok()?
                 }
-                NetworkMessage::Ping(nonce) => stream.write_all(&send(NetworkMessage::Pong(nonce))).await.ok()?,
+                NetworkMessage::Ping(nonce) => stream
+                    .write_all(&send(NetworkMessage::Pong(nonce)))
+                    .await
+                    .ok()?,
                 // A single entry is the peer announcing itself, not the answer.
                 NetworkMessage::Addr(list) if list.len() > 1 => {
-                    return Some(list.into_iter().filter_map(|(_, a)| v2_of(a)).collect::<Vec<_>>())
+                    return Some(
+                        list.into_iter()
+                            .filter_map(|(_, a)| v2_of(a))
+                            .collect::<Vec<_>>(),
+                    );
                 }
                 NetworkMessage::AddrV2(list) if list.len() > 1 => return Some(list),
                 _ => {}
@@ -169,9 +190,14 @@ async fn gossip(peer: Target, network: Network, proxy: Option<SocketAddr>) -> Go
         }
     };
     let port = crate::tor_p2p::p2p_port(network);
-    let list = tokio::time::timeout(step_timeout(proxy) * 4, ask).await.ok().flatten().unwrap_or_default();
+    let list = tokio::time::timeout(step_timeout(proxy) * 4, ask)
+        .await
+        .ok()
+        .flatten()
+        .unwrap_or_default();
     let mut out = Gossip::default();
-    let serving = |s: ServiceFlags| s.has(ServiceFlags::COMPACT_FILTERS) && s.has(ServiceFlags::WITNESS);
+    let serving =
+        |s: ServiceFlags| s.has(ServiceFlags::COMPACT_FILTERS) && s.has(ServiceFlags::WITNESS);
     for entry in list.into_iter().filter(|e| serving(e.services)) {
         match entry.addr {
             AddrV2::TorV3(key) => out.onions.push((key, entry.port)),
@@ -191,11 +217,20 @@ fn v2_of(entry: Address) -> Option<AddrV2Message> {
         IpAddr::V4(v4) => AddrV2::Ipv4(v4),
         IpAddr::V6(v6) => AddrV2::Ipv6(v6),
     };
-    Some(AddrV2Message { time: 0, services: entry.services, addr: ip, port: addr.port() })
+    Some(AddrV2Message {
+        time: 0,
+        services: entry.services,
+        addr: ip,
+        port: addr.port(),
+    })
 }
 
 fn step_timeout(proxy: Option<SocketAddr>) -> Duration {
-    if proxy.is_some() { PROXY_STEP_TIMEOUT } else { STEP_TIMEOUT }
+    if proxy.is_some() {
+        PROXY_STEP_TIMEOUT
+    } else {
+        STEP_TIMEOUT
+    }
 }
 
 fn peer_addr(peer: &Target) -> SocketAddr {
@@ -205,20 +240,26 @@ fn peer_addr(peer: &Target) -> SocketAddr {
     }
 }
 
-// Connect to `peer`, directly or through the SOCKS5 `proxy`; a name needs the proxy.
+// Connect directly or let the SOCKS5 proxy resolve the destination.
 async fn dial(peer: &Target, proxy: Option<SocketAddr>) -> Option<TcpStream> {
     let connect = async {
         match (proxy, peer) {
             (None, Target::Ip(addr)) => TcpStream::connect(addr).await.ok(),
-            (None, Target::Name(..)) => None,
+            (None, Target::Name(name, port)) => {
+                TcpStream::connect((name.as_str(), *port)).await.ok()
+            }
             (Some(proxy), peer) => {
                 let mut stream = TcpStream::connect(proxy).await.ok()?;
-                crate::tor_p2p::socks_connect(&mut stream, peer).await.ok()?;
+                crate::tor_p2p::socks_connect(&mut stream, peer)
+                    .await
+                    .ok()?;
                 Some(stream)
             }
         }
     };
-    tokio::time::timeout(step_timeout(proxy), connect).await.ok()?
+    tokio::time::timeout(step_timeout(proxy), connect)
+        .await
+        .ok()?
 }
 
 // Probe `candidates`, PARALLEL at a time, and save the filter peers in `book` until it
@@ -238,7 +279,9 @@ async fn probe_into(
             let Some(addr) = pending.next() else { break };
             running.spawn(async move { (addr, announces_filters(addr, network, proxy).await) });
         }
-        let Some(done) = running.join_next().await else { break };
+        let Some(done) = running.join_next().await else {
+            break;
+        };
         if let Ok((addr, true)) = done {
             book.serves_filters(&[addr.ip()]);
             found += 1;
@@ -248,6 +291,7 @@ async fn probe_into(
 }
 
 /// Does the peer at `addr` announce compact filters in its version message?
+#[cfg(test)]
 pub async fn serves_filters(addr: SocketAddr, network: Network) -> bool {
     announces_filters(addr, network, None).await
 }
@@ -260,12 +304,31 @@ async fn announces_filters(addr: SocketAddr, network: Network, proxy: Option<Soc
 }
 
 // Open a connection, send our version and read the peer's.
-async fn version_of(addr: SocketAddr, network: Network, proxy: Option<SocketAddr>) -> Option<VersionMessage> {
-    let mut stream = dial(&Target::Ip(addr), proxy).await?;
+async fn version_of(
+    addr: SocketAddr,
+    network: Network,
+    proxy: Option<SocketAddr>,
+) -> Option<VersionMessage> {
+    version_at(&Target::Ip(addr), network, proxy).await
+}
+
+pub async fn version_at(
+    target: &Target,
+    network: Network,
+    proxy: Option<SocketAddr>,
+) -> Option<VersionMessage> {
+    let mut stream = dial(target, proxy).await?;
+    let addr = peer_addr(target);
     let magic = Magic::from(network);
     let ours = RawNetworkMessage::new(magic, NetworkMessage::Version(our_version(addr)));
     stream.write_all(&serialize(&ours)).await.ok()?;
-    match tokio::time::timeout(step_timeout(proxy), read_message(&mut stream, magic, MAX_PAYLOAD)).await.ok()?? {
+    match tokio::time::timeout(
+        step_timeout(proxy),
+        read_message(&mut stream, magic, MAX_PAYLOAD),
+    )
+    .await
+    .ok()??
+    {
         Some(NetworkMessage::Version(version)) => Some(version),
         _ => None,
     }
@@ -292,7 +355,11 @@ fn our_version(peer: SocketAddr) -> VersionMessage {
 
 // The next message of a peer, if its payload is at most `max` bytes; `Some(None)` for one the
 // library cannot parse (old peers still send `alert`), which is skipped, not fatal.
-async fn read_message(stream: &mut TcpStream, magic: Magic, max: usize) -> Option<Option<NetworkMessage>> {
+async fn read_message(
+    stream: &mut TcpStream,
+    magic: Magic,
+    max: usize,
+) -> Option<Option<NetworkMessage>> {
     let mut header = [0u8; HEADER_LEN];
     stream.read_exact(&mut header).await.ok()?;
     let len = u32::from_le_bytes(header[16..20].try_into().ok()?) as usize;
@@ -338,7 +405,10 @@ mod tests {
                 };
                 let mut version = our_version(addr);
                 version.services = services;
-                let raw = RawNetworkMessage::new(Magic::from(Network::Bitcoin), NetworkMessage::Version(version));
+                let raw = RawNetworkMessage::new(
+                    Magic::from(Network::Bitcoin),
+                    NetworkMessage::Version(version),
+                );
                 let _ = stream.write_all(&serialize(&raw)).await;
                 // Keep reading until the prober hangs up, as a real peer: closing with its
                 // version still unread makes Windows reset the connection, and the reset
@@ -387,14 +457,21 @@ mod tests {
             let (mut stream, _) = listener.accept().await.unwrap();
             let magic = Magic::from(Network::Bitcoin);
             let send = |m: NetworkMessage| serialize(&RawNetworkMessage::new(magic, m));
-            while let Some(Some(message)) = read_message(&mut stream, magic, MAX_ADDR_PAYLOAD).await {
+            while let Some(Some(message)) = read_message(&mut stream, magic, MAX_ADDR_PAYLOAD).await
+            {
                 let reply = match message {
                     // Old peers still send `alert`, which the library does not parse.
-                    NetworkMessage::Version(_) => {
-                        [send(NetworkMessage::Version(our_version(addr))), unparsable_alert(magic), send(NetworkMessage::Verack)].concat()
-                    }
+                    NetworkMessage::Version(_) => [
+                        send(NetworkMessage::Version(our_version(addr))),
+                        unparsable_alert(magic),
+                        send(NetworkMessage::Verack),
+                    ]
+                    .concat(),
                     NetworkMessage::GetAddr => {
-                        let list = entries.iter().map(|(a, s)| (0, Address::new(a, *s))).collect();
+                        let list = entries
+                            .iter()
+                            .map(|(a, s)| (0, Address::new(a, *s)))
+                            .collect();
                         send(NetworkMessage::Addr(list))
                     }
                     _ => continue,
@@ -407,7 +484,7 @@ mod tests {
 
     // An `alert` message whose payload the library rejects, framed with a valid checksum.
     fn unparsable_alert(magic: Magic) -> Vec<u8> {
-        use bdk_wallet::bitcoin::hashes::{sha256d, Hash};
+        use bdk_wallet::bitcoin::hashes::{Hash, sha256d};
         let payload = [1u8, 2, 3];
         let mut out = magic.to_bytes().to_vec();
         let mut command = [0u8; 12];
@@ -441,8 +518,13 @@ mod tests {
                     let target = SocketAddr::from((ip, u16::from_be_bytes(port)));
                     let mut upstream = TcpStream::connect(target).await.ok()?;
                     count.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                    client.write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0]).await.ok()?;
-                    tokio::io::copy_bidirectional(&mut client, &mut upstream).await.ok()
+                    client
+                        .write_all(&[5, 0, 0, 1, 0, 0, 0, 0, 0, 0])
+                        .await
+                        .ok()?;
+                    tokio::io::copy_bidirectional(&mut client, &mut upstream)
+                        .await
+                        .ok()
                 });
             }
         });
@@ -454,8 +536,19 @@ mod tests {
         let with: SocketAddr = "1.2.3.4:8333".parse().unwrap();
         let without: SocketAddr = "5.6.7.8:8333".parse().unwrap();
         let other_port: SocketAddr = "9.9.9.9:18333".parse().unwrap();
-        let peer = gossiping_peer(vec![(with, filters()), (without, ServiceFlags::NETWORK), (other_port, filters())]).await;
-        assert_eq!(gossip(Target::Ip(peer), Network::Bitcoin, None).await, Gossip { ips: vec![with], onions: vec![] });
+        let peer = gossiping_peer(vec![
+            (with, filters()),
+            (without, ServiceFlags::NETWORK),
+            (other_port, filters()),
+        ])
+        .await;
+        assert_eq!(
+            gossip(Target::Ip(peer), Network::Bitcoin, None).await,
+            Gossip {
+                ips: vec![with],
+                onions: vec![]
+            }
+        );
     }
 
     // A peer that answers `getaddr` in addrv2, as Core does once asked with `sendaddrv2`
@@ -468,11 +561,14 @@ mod tests {
             let magic = Magic::from(Network::Bitcoin);
             let send = |m: NetworkMessage| serialize(&RawNetworkMessage::new(magic, m));
             let mut v2 = false;
-            while let Some(Some(message)) = read_message(&mut stream, magic, MAX_ADDR_PAYLOAD).await {
+            while let Some(Some(message)) = read_message(&mut stream, magic, MAX_ADDR_PAYLOAD).await
+            {
                 let reply = match message {
-                    NetworkMessage::Version(_) => {
-                        [send(NetworkMessage::Version(our_version(addr))), send(NetworkMessage::Verack)].concat()
-                    }
+                    NetworkMessage::Version(_) => [
+                        send(NetworkMessage::Version(our_version(addr))),
+                        send(NetworkMessage::Verack),
+                    ]
+                    .concat(),
                     NetworkMessage::SendAddrV2 => {
                         v2 = true;
                         continue;
@@ -480,7 +576,12 @@ mod tests {
                     NetworkMessage::GetAddr if v2 => {
                         let list = entries
                             .iter()
-                            .map(|(a, port, services)| AddrV2Message { time: 0, services: *services, addr: a.clone(), port: *port })
+                            .map(|(a, port, services)| AddrV2Message {
+                                time: 0,
+                                services: *services,
+                                addr: a.clone(),
+                                port: *port,
+                            })
                             .collect();
                         send(NetworkMessage::AddrV2(list))
                     }
@@ -497,12 +598,22 @@ mod tests {
         let ip = AddrV2::Ipv4("1.2.3.4".parse().unwrap());
         let peer = addrv2_peer(vec![
             (AddrV2::TorV3([7; 32]), 8333, filters()),
-            (AddrV2::TorV3([8; 32]), 8333, ServiceFlags::NETWORK | ServiceFlags::WITNESS),
+            (
+                AddrV2::TorV3([8; 32]),
+                8333,
+                ServiceFlags::NETWORK | ServiceFlags::WITNESS,
+            ),
             (ip, 8333, filters()),
         ])
         .await;
         let found = gossip(Target::Ip(peer), Network::Bitcoin, None).await;
-        assert_eq!(found, Gossip { ips: vec!["1.2.3.4:8333".parse().unwrap()], onions: vec![([7; 32], 8333)] });
+        assert_eq!(
+            found,
+            Gossip {
+                ips: vec!["1.2.3.4:8333".parse().unwrap()],
+                onions: vec![([7; 32], 8333)]
+            }
+        );
     }
 
     #[tokio::test]
@@ -510,7 +621,10 @@ mod tests {
         let (proxy, connects) = fake_proxy().await;
         let peer = fake_peer(Some(filters())).await;
         let book = PeerBook::open(None, Vec::new());
-        assert_eq!(probe_into(&book, vec![peer], Network::Bitcoin, Some(proxy), 1).await, 1);
+        assert_eq!(
+            probe_into(&book, vec![peer], Network::Bitcoin, Some(proxy), 1).await,
+            1
+        );
         assert_eq!(connects.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
 
@@ -527,4 +641,3 @@ mod tests {
         assert_eq!(book.filter_peers(), 1);
     }
 }
-

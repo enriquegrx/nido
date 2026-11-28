@@ -49,7 +49,7 @@ de cada script quedan en `scenarios/results/<marca de tiempo>/`) e imprime una t
 | `resume`           | El nodo compartido se reinicia o falla un bloque a mitad de escaneo: sigue donde iba, sin perder pagos, también con una reorganización entre nodos y sin nodo aparte |
 | `checkpoint`       | Nido muere (SIGKILL) o se apaga (RPC `stop`) a mitad de una recuperación: al arrancar sigue desde el punto de control guardado, con sus bloques pendientes, y la wallet tiene todos sus pagos, también uno fuera del lookahead |
 | `send-no-engine`   | Sin wallets (sin nodo), `sendrawtransaction` da el -9 de Core en lugar de un txid nunca emitido |
-| `mempool`          | Un pago sin confirmar aparece en la wallet (fallo conocido)             |
+| `mempool`          | Un pago sin confirmar al índice 100 aparece por gossip             |
 | `rbf`              | Un autoenvío reemplazado por otro con más comisión (los dos por Nido) sale como en Core: antes de minar, el reemplazado con `trusted` false y los dos con `walletconflicts`; minado el reemplazo, el reemplazado a −1 confirmaciones |
 
 ## Escenarios con Sparrow
@@ -92,8 +92,9 @@ Cada métrica se compara con la mediana y la dispersión (máximo − mínimo) d
 - **mejor**: la regla simétrica (`mediana − margen`), o un fallo conocido que pasa a funcionar;
 - **igual**: el resto.
 
-`known-fail` marca un fallo conocido que sigue fallando (hoy, `mempool`: la tx sin confirmar no
-llega por gossip). No cuenta como regresión. La lista vive en `KNOWN_FAIL` dentro de `run.sh`.
+El escenario `mempool` exige recibir el pago por gossip antes de minar. Un fallo cuenta como regresión.
+La vista de Nido recoge las transacciones anunciadas por sus peers que afectan a los scripts y salidas
+conocidos de la wallet. Un peer puede omitir una transacción o anunciarla antes de que Nido conecte.
 
 Código de salida: `0` si nada empeora; `1` si algún escenario va peor o falla sin ser un fallo
 conocido; `2` si falla la preparación (compilación, argumentos).

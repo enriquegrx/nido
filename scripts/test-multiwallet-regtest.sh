@@ -3,15 +3,16 @@
 # into one Cormorant wallet must BOTH be found and aggregated in listsinceblock.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
-BD="bin/bitcoin-31.1/bin/bitcoind"; BCLI_BIN="bin/bitcoin-31.1/bin/bitcoin-cli"
-NEUTRINO="target/debug/neutrino"; TDIR="$ROOT/test-regtest"; SRV_PORT=18557
+BITCOIN_BIN="${BITCOIN_BIN:-bin/bitcoin-31.1/bin}"
+BD="$BITCOIN_BIN/bitcoind"; BCLI_BIN="$BITCOIN_BIN/bitcoin-cli"
+NEUTRINO="${NEUTRINO_BIN:-target/debug/neutrino}"; TDIR="$ROOT/test-regtest"; SRV_PORT=18557
 RPC_USER=test; RPC_PASS=test
 TPUB_A="tpubDDMzuftV5wjCfAa9hgkVbqMDeFNiaqF2XGEdMkSak6Cis2PtB6Dsuz9LmzcixXgm7bDaeazF1t6SVaLQb2aeNVr9ZzHe1yRt9e4SLojDu4G"
 A_EXT="wpkh(${TPUB_A}/0/*)"; A_INT="wpkh(${TPUB_A}/1/*)"
 EXPECT_TXS=3   # 2 for A + 1 for B
 EXPECT_BTC="0.80000000"  # A: 0.5 ; B: 0.3
 
-BCLI(){ $BCLI_BIN -datadir="$TDIR" "$@"; }
+BCLI(){ "$BCLI_BIN" -datadir="$TDIR" "$@"; }
 SRV(){ curl -s --max-time 10 --user "$RPC_USER:$RPC_PASS" -H Content-Type:application/json --data-binary "$2" "http://127.0.0.1:$SRV_PORT$1"; }
 SRV_PID=""; cleanup(){ [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null; BCLI stop >/dev/null 2>&1; sleep 1; }
 trap cleanup EXIT
@@ -34,7 +35,7 @@ rpcport=18443
 rpcuser=$RPC_USER
 rpcpassword=$RPC_PASS
 CONF
-$BD -datadir="$TDIR" -daemon >/dev/null 2>&1
+"$BD" -datadir="$TDIR" -daemon >/dev/null 2>&1
 for i in $(seq 1 30); do BCLI getblockchaininfo >/dev/null 2>&1 && break; sleep 1; done
 BCLI -named createwallet wallet_name=miner descriptors=true >/dev/null 2>&1
 MADDR=$(BCLI -rpcwallet=miner getnewaddress)
@@ -60,7 +61,7 @@ BCLI -rpcwallet=miner sendtoaddress "$A_ADDR" 0.0 2>/dev/null; # noop si falla
 BCLI generatetoaddress 1 "$MADDR" >/dev/null
 
 echo "### servidor + importar A y B (dos wallets Sparrow agrupadas)"
-$NEUTRINO --listen-port $SRV_PORT --rpc-user "$RPC_USER" --rpc-password "$RPC_PASS" --network regtest --peers 127.0.0.1 > "$TDIR/neutrino.log" 2>&1 &
+"$NEUTRINO" --listen-port $SRV_PORT --rpc-user "$RPC_USER" --rpc-password "$RPC_PASS" --network regtest --peers 127.0.0.1 > "$TDIR/neutrino.log" 2>&1 &
 SRV_PID=$!
 for i in $(seq 1 20); do SRV / '{"id":1,"method":"getnetworkinfo","params":[]}' | grep -q result && break; sleep 0.5; done
 SRV /wallet/cormorant '{"id":1,"method":"createwallet","params":["cormorant"]}' >/dev/null

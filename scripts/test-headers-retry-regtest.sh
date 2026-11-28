@@ -10,14 +10,15 @@
 set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
-BD="bin/bitcoin-31.1/bin/bitcoind"; BCLI_BIN="bin/bitcoin-31.1/bin/bitcoin-cli"
-NEUTRINO="target/debug/neutrino"; TDIR="$ROOT/test-regtest"; SRV_PORT=18561
+BITCOIN_BIN="${BITCOIN_BIN:-bin/bitcoin-31.1/bin}"
+BD="$BITCOIN_BIN/bitcoind"; BCLI_BIN="$BITCOIN_BIN/bitcoin-cli"
+NEUTRINO="${NEUTRINO_BIN:-target/debug/neutrino}"; TDIR="$ROOT/test-regtest"; SRV_PORT=18561
 RPC_USER=test RPC_PASS=test
 TPUB="tpubDDMzuftV5wjCfAa9hgkVbqMDeFNiaqF2XGEdMkSak6Cis2PtB6Dsuz9LmzcixXgm7bDaeazF1t6SVaLQb2aeNVr9ZzHe1yRt9e4SLojDu4G"
 A_EXT="wpkh([a59e0e76/84h/1h/0h]${TPUB}/0/*)"
 A_INT="wpkh([a59e0e76/84h/1h/0h]${TPUB}/1/*)"
 
-BCLI(){ $BCLI_BIN -datadir="$TDIR" "$@"; }
+BCLI(){ "$BCLI_BIN" -datadir="$TDIR" "$@"; }
 SRV(){ curl -s --max-time 10 --user "$RPC_USER:$RPC_PASS" -H Content-Type:application/json --data-binary "$2" "http://127.0.0.1:$SRV_PORT$1"; }
 SRV_PID=""; cleanup(){ [ -n "$SRV_PID" ] && kill "$SRV_PID" 2>/dev/null; BCLI stop >/dev/null 2>&1; sleep 1; }
 trap cleanup EXIT
@@ -52,12 +53,12 @@ rpcport=18443
 rpcuser=$RPC_USER
 rpcpassword=$RPC_PASS
 CONF
-$NEUTRINO --listen-port $SRV_PORT --rpc-user "$RPC_USER" --rpc-password "$RPC_PASS" --network regtest --peers 127.0.0.1 > "$LOG" 2>&1 & SRV_PID=$!
+"$NEUTRINO" --listen-port $SRV_PORT --rpc-user "$RPC_USER" --rpc-password "$RPC_PASS" --network regtest --peers 127.0.0.1 > "$LOG" 2>&1 & SRV_PID=$!
 for i in $(seq 1 60); do grep -q "nodo de cabeceras detenido" "$LOG" && break; sleep 1; done
 grep -q "nodo de cabeceras detenido" "$LOG" || fail "la cadena de cabeceras no falló sin bitcoind"
 
 echo "### 2. bitcoind arranca: 101 bloques de hace 10 h, luego el pago a A"
-$BD -datadir="$TDIR" -daemon >/dev/null 2>&1
+"$BD" -datadir="$TDIR" -daemon >/dev/null 2>&1
 for i in $(seq 1 30); do BCLI getblockchaininfo >/dev/null 2>&1 && break; sleep 1; done
 # The wallets are born in the past too: a wallet ignores blocks older than its keys.
 BCLI setmocktime $(( $(date +%s) - 36000 ))

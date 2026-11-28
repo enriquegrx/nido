@@ -19,7 +19,7 @@ SCEN_DIR="$ROOT/scenarios"
 BASELINE="$SCEN_DIR/baseline.json"
 RESULTS_DIR="$SCEN_DIR/results"
 NEUTRINO_ABS="$ROOT/target/debug/neutrino"
-BITCOIN_REL="bin/bitcoin-31.1/bin"
+BITCOIN_REL="${BITCOIN_BIN:-bin/bitcoin-31.1/bin}"
 BITCOIND_PORT=18443
 PORT_WAIT_S="${PORT_WAIT_S:-600}"
 POLL_S=0.2
@@ -33,8 +33,7 @@ SPARROW_SCENARIOS=(sparrow-types sparrow-live sparrow-spend sparrow-opreturn spa
 SPARROW_BIN="${SPARROW_BIN:-$HOME/.local/opt/sparrowserver-2.5.6/Sparrow/bin/Sparrow}"
 export SPARROW_BIN
 # Known failures: reported as "known-fail", flagged as "better" if they start passing.
-# mempool: an unconfirmed tx is not delivered by gossip yet.
-KNOWN_FAIL=(mempool)
+KNOWN_FAIL=()
 
 UPDATE=0
 RUNS=1
@@ -84,7 +83,7 @@ fi
 # link it from the main checkout when it is missing there.
 if [ ! -x "$BITCOIN_REL/bitcoind" ]; then
   MAIN_ROOT="$(cd "$(git rev-parse --git-common-dir)/.." 2>/dev/null && pwd)"
-  if [ ! -e bin/bitcoin-31.1 ] && [ -n "$MAIN_ROOT" ] && [ -x "$MAIN_ROOT/$BITCOIN_REL/bitcoind" ]; then
+  if [ -z "${BITCOIN_BIN:-}" ] && [ ! -e bin/bitcoin-31.1 ] && [ -n "$MAIN_ROOT" ] && [ -x "$MAIN_ROOT/$BITCOIN_REL/bitcoind" ]; then
     # A real bin/ directory stays covered by the "/bin/" ignore rule.
     mkdir -p bin && ln -s "$MAIN_ROOT/bin/bitcoin-31.1" bin/bitcoin-31.1
     echo "linked bin/bitcoin-31.1 -> $MAIN_ROOT/bin/bitcoin-31.1"
@@ -129,7 +128,7 @@ mkdir -p "$RESULTS_DIR/$TS"
 RAW="$(mktemp)"
 trap 'rm -f "$RAW"' EXIT
 COMMIT="$(git rev-parse --short HEAD 2>/dev/null || echo unknown)"
-KNOWN_CSV="$(IFS=,; echo "${KNOWN_FAIL[*]}")"
+KNOWN_CSV="$(IFS=,; echo "${KNOWN_FAIL[*]-}")"
 
 for run in $(seq 1 "$RUNS"); do
   for name in "${SCENARIOS[@]}"; do

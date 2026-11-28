@@ -10,42 +10,42 @@
    focus, monospace everywhere, colours from a switchable theme (t). */
 :root, [data-theme="tokyo-night"] {
   --bg: #1a1b26; --bg-dark: #13141c; --bg-darker: #0e0e14; --bg-light: #24283b;
-  --fg: #a9b1d6; --fg-dim: #565f89; --fg-bright: #c0caf5;
+  --fg: #a9b1d6; --fg-dim: #9197b2; --fg-bright: #c0caf5;
   --accent: #7aa2f7; --selection: #292e42; --muted: #414868;
   --red: #f7768e; --yellow: #e0af68; --green: #9ece6a; --cyan: #449dab; --magenta: #bb9af7;
   color-scheme: dark;
 }
 [data-theme="catppuccin"] {
   --bg: #1e1e2e; --bg-dark: #181825; --bg-darker: #11111b; --bg-light: #313244;
-  --fg: #cdd6f4; --fg-dim: #7f849c; --fg-bright: #f5e0dc;
+  --fg: #cdd6f4; --fg-dim: #999db0; --fg-bright: #f5e0dc;
   --accent: #89b4fa; --selection: #313244; --muted: #45475a;
   --red: #f38ba8; --yellow: #f9e2af; --green: #a6e3a1; --cyan: #94e2d5; --magenta: #cba6f7;
   color-scheme: dark;
 }
 [data-theme="gruvbox"] {
   --bg: #282828; --bg-dark: #1d2021; --bg-darker: #141617; --bg-light: #32302f;
-  --fg: #d4be98; --fg-dim: #928374; --fg-bright: #ddc7a1;
+  --fg: #d4be98; --fg-dim: #aea398; --fg-bright: #ddc7a1;
   --accent: #7daea3; --selection: #3c3836; --muted: #504945;
   --red: #ea6962; --yellow: #d8a657; --green: #a9b665; --cyan: #89b482; --magenta: #d3869b;
   color-scheme: dark;
 }
 [data-theme="everforest"] {
   --bg: #2d353b; --bg-dark: #232a2e; --bg-darker: #1e2326; --bg-light: #343f44;
-  --fg: #d3c6aa; --fg-dim: #859289; --fg-bright: #e4dcc8;
+  --fg: #d3c6aa; --fg-dim: #b1b9b3; --fg-bright: #e4dcc8;
   --accent: #a7c080; --selection: #3d484d; --muted: #475258;
   --red: #e67e80; --yellow: #dbbc7f; --green: #a7c080; --cyan: #83c092; --magenta: #d699b6;
   color-scheme: dark;
 }
 [data-theme="matte-black"] {
   --bg: #121212; --bg-dark: #0b0b0b; --bg-darker: #050505; --bg-light: #1c1c1c;
-  --fg: #bebebe; --fg-dim: #6c6c6c; --fg-bright: #eaeaea;
+  --fg: #bebebe; --fg-dim: #8f8f8f; --fg-bright: #eaeaea;
   --accent: #f7931a; --selection: #262626; --muted: #333333;
   --red: #d35f5f; --yellow: #e5a50a; --green: #8aa66b; --cyan: #6f9fa6; --magenta: #b18cb5;
   color-scheme: dark;
 }
 [data-theme="flexoki-light"] {
   --bg: #fffcf0; --bg-dark: #f2f0e5; --bg-darker: #e6e4d9; --bg-light: #f2f0e5;
-  --fg: #100f0f; --fg-dim: #6f6e69; --fg-bright: #100f0f;
+  --fg: #100f0f; --fg-dim: #64635e; --fg-bright: #100f0f;
   --accent: #205ea6; --selection: #e6e4d9; --muted: #cecdc3;
   --red: #af3029; --yellow: #ad8301; --green: #66800b; --cyan: #24837b; --magenta: #5e409d;
   color-scheme: light;
@@ -65,6 +65,8 @@ body {
   overflow: hidden;
 }
 button, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input::placeholder { color: var(--fg-dim); opacity: 1; }
 b, strong { color: var(--fg-bright); font-weight: 600; }
 
 /* --- top bar --- */
@@ -83,9 +85,8 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 }
 .ws button:hover { color: var(--fg-bright); }
 .ws button.on { color: var(--bg); background: var(--accent); font-weight: 700; }
-.ws button .n { opacity: .75; margin-right: 4px; }
-.ws button.on .n { opacity: 1; }
-.ver { opacity: .6; font-size: .9em; white-space: nowrap; }
+.ws button .n { margin-right: 4px; }
+.ver { color: var(--fg-dim); font-size: .9em; white-space: nowrap; }
 .clock { position: absolute; left: 50%; transform: translateX(-50%); color: var(--fg-bright); }
 .tray { margin-left: auto; display: flex; gap: 14px; color: var(--fg-dim); }
 .tray span b { color: var(--fg); font-weight: 400; }
@@ -120,6 +121,18 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 .partbar i { display: block; height: 8px; background: var(--accent); }
 .choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .choices .key { font-size: 12px; padding: 2px 8px; }
+#node-form fieldset { margin: 0; border: 0; padding: 0; min-width: 0; }
+#node-form label { display: block; margin: 6px 0; }
+#node-form select, #node-host, #node-port, .range-form input {
+  max-width: 100%; padding: 2px 6px; background: var(--bg-dark); color: var(--fg-bright);
+  border: 1px solid var(--fg-dim); font: inherit;
+}
+#node-host { width: 25ch; } #node-port { width: 9ch; }
+.range-form fieldset { margin: 8px 0; border: 1px solid var(--muted); }
+.range-form label { display: inline-block; margin: 3px 8px 3px 0; }
+.range-form input { width: 9ch; }
+#node-form button:disabled, #node-test[aria-disabled="true"] { opacity: .55; cursor: default; }
+#node-result:empty { margin: 0; }
 .level { margin-top: 12px; }
 .level p { margin: 4px 0 0; color: var(--fg-dim); }
 #ws3 { grid-template-columns: minmax(0, 1fr); }
@@ -178,11 +191,11 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 .name-row h1.unnamed { color: var(--fg-dim); font-style: italic; font-weight: 400; }
 .name-row input {
   font-size: 18px; background: var(--bg-dark); border: 1px solid var(--accent);
-  padding: 2px 6px; outline: none; color: var(--fg-bright); width: min(32ch, 100%);
+  padding: 2px 6px; color: var(--fg-bright); width: min(32ch, 100%);
 }
 #ask-input, #lock-input, #protect .pass {
   background: var(--bg-dark); border: 1px solid var(--accent); padding: 2px 6px;
-  outline: none; color: var(--fg-bright); width: 100%;
+  color: var(--fg-bright); width: 100%;
 }
 .key {
   display: inline-block; padding: 0 5px; border: 1px solid var(--muted); color: var(--fg-dim);
@@ -237,6 +250,8 @@ a.out:hover { text-decoration: underline; }
 .credit a, .made a { color: var(--accent); font-weight: 700; text-decoration: none; }
 .credit a:hover, .made a:hover { text-decoration: underline; }
 .float .win { width: min(520px, calc(100% - 32px)); overflow: visible; border-color: var(--accent); }
+#help .win { max-height: calc(100dvh - 32px); }
+#help .win > div:last-child { overflow: auto; }
 /* the tour: a card at the bottom, the desktop it explains in sight */
 .tour { position: fixed; left: 0; right: 0; bottom: 24px; z-index: 16; display: none; justify-content: center; }
 .tour.on { display: flex; }
@@ -245,7 +260,8 @@ a.out:hover { text-decoration: underline; }
 
 @media (max-width: 760px) {
   body { overflow: auto; }
-  .clock, .ws button .t { display: none; }
+  .clock { display: none; }
+  .ws button .t { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .tray .opt { display: none; }
   .desk { position: static; padding: 40px 16px 16px; }
   .desk.on { display: grid; grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: none !important; }
@@ -258,13 +274,14 @@ a.out:hover { text-decoration: underline; }
 <nav class="bar">
   <img id="bar-logo" src="/logo-vacio.png" alt="Nido">
   <div class="ws" id="ws">
-    <button data-ws="1"><span class="n">1</span><span class="t">wallets</span></button>
-    <button data-ws="2"><span class="n">2</span><span class="t">nido</span></button>
-    <button data-ws="3"><span class="n">3</span><span class="t">conectar</span></button>
+    <button data-ws="1" aria-controls="ws1"><span class="n">1</span><span class="t">wallets</span></button>
+    <button data-ws="2" aria-controls="ws2"><span class="n">2</span><span class="t">nido</span></button>
+    <button data-ws="3" aria-controls="ws3"><span class="n">3</span><span class="t">conectar</span></button>
   </div>
   <span class="ver" id="bar-version"></span>
   <div class="clock" id="clock"></div>
   <div class="tray">
+    <button class="trayb" id="help-open" aria-label="Abrir la ayuda" title="Abrir la ayuda" aria-haspopup="dialog">?</button>
     <button class="opt trayb" id="tray-lang" title="idioma · language"></button>
     <button class="opt trayb" id="tray-net" disabled></button>
     <span>▲ <b id="tray-tip">—</b></span>
@@ -282,7 +299,45 @@ a.out:hover { text-decoration: underline; }
 
 <main class="desk" id="ws2">
   <section class="win" data-win="chain"><div class="title"><span class="k">¹</span>cadena</div><div id="chain"></div></section>
-  <section class="win" data-win="peers"><div class="title"><span class="k">²</span>peers</div><div id="peers"></div></section>
+  <section class="win" data-win="peers"><div class="title"><span class="k">²</span>peers</div>
+    <div>
+      <section id="node-settings" hidden>
+        <div class="section" id="node-title">## nodo Bitcoin</div>
+        <p id="node-active"></p>
+        <form id="node-form" hidden>
+          <fieldset id="node-controls" aria-labelledby="node-title">
+            <label>Modo de conexión
+              <select id="node-mode">
+                <option value="auto">Automático</option>
+                <option value="preferred">Preferir mi nodo</option>
+                <option value="own">Solo mi nodo</option>
+              </select>
+            </label>
+            <div id="node-fields" hidden>
+              <label>IP o nombre del nodo <input id="node-host" type="text" placeholder="192.168.1.10" autocomplete="off" spellcheck="false" pattern=".*\S.*" required></label>
+              <label>Puerto P2P <input id="node-port" type="number" min="1" max="65535" step="1" required></label>
+              <label>Nodos guardados <select id="node-book"></select></label>
+              <div class="choices">
+                <button class="key" type="button" id="node-add">Añadir a la lista</button>
+                <button class="key" type="button" id="node-edit">Actualizar en la lista</button>
+                <button class="key" type="button" id="node-remove">Quitar de la lista</button>
+              </div>
+              <p id="node-prefer-help" class="label" hidden>Nido probará primero este nodo para cabeceras y filtros. Puede usar otros peers y conservará tu configuración de Tor.</p>
+              <p id="node-exclusive-help" class="label">Nido pedirá bloques y enviará transacciones a este nodo. Si se desconecta, esperará a que vuelva.</p>
+              <button class="key" type="button" id="node-test">Probar conexión</button>
+            </div>
+            <p class="label" id="node-auto-help">Nido descubrirá y seleccionará los nodos de la red.</p>
+            <div class="choices"><button class="key" id="node-save" type="submit">Guardar y reiniciar</button></div>
+          </fieldset>
+          <p id="node-result" role="status" aria-live="polite"></p>
+          <p class="label">La copia personal del selector incluye la red, el modo guardado y los nombres o IP y puertos de tus nodos.</p>
+          <button type="button" class="key" id="node-export">Exportar mi configuración de nodos</button>
+        </form>
+        <div class="hr"></div>
+      </section>
+      <div id="peers"></div>
+    </div>
+  </section>
   <section class="win" data-win="system"><div class="title"><span class="k">³</span>nido</div><div id="system"></div></section>
 </main>
 
@@ -306,35 +361,45 @@ a.out:hover { text-decoration: underline; }
   </section>
 </main>
 
-<div class="float" id="help">
-  <section class="win focus"><div class="title">atajos</div>
-    <div class="kv">
-      <span>1 · 2 · 3</span><span>cambiar de escritorio</span>
-      <span>j · k · ↑ · ↓</span><span>elegir wallet</span>
-      <span>h · l · ← · →</span><span>elegir cuenta de la wallet</span>
-      <span>e</span><span>cambiar el nombre de la wallet</span>
-      <span>c</span><span>copiar su primera dirección</span>
-      <span>o</span><span>ocultar o mostrar nombres, saldos, direcciones y huellas (para compartir la pantalla)</span>
-      <span>x</span><span>borrar la wallet de Nido</span>
-      <span>r</span><span>escanear toda la historia de la wallet</span>
-      <span>t</span><span>cambiar de tema</span>
-      <span id="zoom-keys" hidden>ctrl + · − · 0</span><span id="zoom-help" hidden>más grande, más pequeño, normal</span>
-      <span>? · esc</span><span>mostrar u ocultar esta ayuda</span>
+<div class="float" id="help" role="dialog" aria-modal="true" aria-labelledby="help-title">
+  <section class="win focus"><div class="title" id="help-title">Ayuda</div>
+    <div>
+      <div class="section">Diagnóstico de integridad</div>
+      <p>El JSON incluye la versión de Nido y del formato, la red, la altura y el estado de las cabeceras, las escrituras pendientes, el estado y la altura del almacén de filtros, los modos de conexión y Tor y el número de escaneos en cada estado.</p>
+      <div class="choices">
+        <button class="key" id="diagnostic-export">Descargar diagnóstico JSON</button>
+        <button class="key" id="diagnostic-copy">Copiar diagnóstico</button>
+      </div>
+      <div class="section">atajos</div>
+      <div class="kv">
+        <span>1 · 2 · 3</span><span>cambiar de escritorio</span>
+        <span>j · k · ↑ · ↓</span><span>elegir wallet</span>
+        <span>h · l · ← · →</span><span>elegir cuenta de la wallet</span>
+        <span>e</span><span>cambiar el nombre de la wallet</span>
+        <span>c</span><span>copiar su primera dirección</span>
+        <span>o</span><span>ocultar o mostrar nombres, saldos, direcciones y huellas (para compartir la pantalla)</span>
+        <span>x</span><span>borrar la wallet de Nido</span>
+        <span>r</span><span>escanear toda la historia de la wallet</span>
+        <span>t</span><span>cambiar de tema</span>
+        <span id="zoom-keys" hidden>ctrl + · − · 0</span><span id="zoom-help" hidden>más grande, más pequeño, normal</span>
+        <span>? · esc</span><span>mostrar u ocultar esta ayuda</span>
+      </div>
+      <div class="choices"><button class="key" id="help-close">cerrar</button></div>
     </div>
   </section>
 </div>
-<div class="float" id="lock">
-  <section class="win focus"><div class="title">nido bloqueado</div>
+<div class="float" id="lock" role="dialog" aria-modal="true" aria-labelledby="lock-title">
+  <section class="win focus"><div class="title" id="lock-title">nido bloqueado</div>
     <div>
-      <p>Las wallets de Nido están cifradas. Escribe su contraseña para abrirlas.</p>
+      <p id="lock-message">Las wallets de Nido están cifradas. Escribe su contraseña para abrirlas.</p>
       <p><input id="lock-input" type="password" autocomplete="current-password" aria-label="contraseña de las wallets"></p>
       <div class="choices"><button class="key" id="lock-open">abrir</button> <button class="key" id="lock-forget">la he olvidado</button> <button class="key" id="lock-stop">apagar nido</button></div>
     </div>
   </section>
   <div class="credit"></div>
 </div>
-<div class="float" id="tails">
-  <section class="win focus"><div class="title">tails</div>
+<div class="float" id="tails" role="dialog" aria-modal="true" aria-labelledby="tails-title">
+  <section class="win focus"><div class="title" id="tails-title">tails</div>
     <div>
       <p id="tails-available">Tails borra todo al reiniciar: también lo que Nido ha descargado, tus wallets y la contraseña que Sparrow usa para conectarse. Si guardas los datos de Nido en la carpeta persistente de Tails, los conservarás. Nido se reiniciará.</p>
       <p id="tails-missing" hidden>Tails borrará al reiniciar lo que Nido ha descargado, tus wallets y la contraseña que Sparrow usa para conectarse. Para conservarlos, activa el almacenamiento persistente de Tails con la carpeta persistente, desbloquéalo al arrancar y vuelve a abrir Nido.</p>
@@ -343,8 +408,8 @@ a.out:hover { text-decoration: underline; }
   </section>
   <div class="credit"></div>
 </div>
-<div class="float" id="welcome">
-  <section class="win focus"><div class="title">bienvenida</div>
+<div class="float" id="welcome" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
+  <section class="win focus"><div class="title" id="welcome-title">bienvenida</div>
     <button class="title lang" id="welcome-lang" title="idioma · language"></button>
     <div>
       <p>Bienvenido a Nido, tu compañero de Sparrow Wallet.</p>
@@ -355,8 +420,8 @@ a.out:hover { text-decoration: underline; }
   </section>
   <div class="credit"></div>
 </div>
-<div class="float" id="privacy">
-  <section class="win focus"><div class="title">privacidad</div>
+<div class="float" id="privacy" role="dialog" aria-modal="true" aria-labelledby="privacy-title">
+  <section class="win focus"><div class="title" id="privacy-title">privacidad</div>
     <div id="privacy-own">
       <p>¿Por dónde bajará Nido los bloques de tus wallets? Las cabeceras y los filtros son iguales para todos y llegan por la red normal. Las transacciones que envíes saldrán siempre por Tor, que va dentro de Nido.</p>
       <div class="level"><button class="key" id="privacy-all">bloques por Tor (recomendado)</button>
@@ -372,8 +437,8 @@ a.out:hover { text-decoration: underline; }
   </section>
   <div class="credit"></div>
 </div>
-<div class="float" id="protect">
-  <section class="win focus"><div class="title">protege tus wallets</div>
+<div class="float" id="protect" role="dialog" aria-modal="true" aria-labelledby="protect-title">
+  <section class="win focus"><div class="title" id="protect-title">protege tus wallets</div>
     <div>
       <p>Con una contraseña, quien use este ordenador con Nido cerrado no podrá ver tus wallets: Nido te la pedirá cada vez que lo abras. Si la olvidas, solo podrás borrar lo que Nido sabe de ellas y volver a escanearlas; tus claves y tus fondos siguen en Sparrow.</p>
       <p class="notice" id="protect-plain" hidden></p>
@@ -384,16 +449,16 @@ a.out:hover { text-decoration: underline; }
   </section>
   <div class="credit"></div>
 </div>
-<div class="float" id="ask">
-  <section class="win focus"><div class="title">confirmar</div>
+<div class="float" id="ask" role="dialog" aria-modal="true" aria-labelledby="ask-title" aria-describedby="ask-text">
+  <section class="win focus"><div class="title" id="ask-title">confirmar</div>
     <div>
       <p id="ask-text"></p>
-      <p><input id="ask-input" type="password" autocomplete="new-password" hidden></p>
+      <p><input id="ask-input" aria-labelledby="ask-text" type="password" autocomplete="new-password" hidden></p>
       <div class="choices"><button class="key" id="ask-yes"></button> <button class="key" id="ask-no">cancelar</button></div>
     </div>
   </section>
 </div>
-<div class="float" id="pick">
+<div class="float" id="pick" role="dialog" aria-modal="true" aria-labelledby="pick-title">
   <section class="win focus"><div class="title" id="pick-title"></div>
     <div>
       <div class="choices" id="pick-options"></div>
@@ -409,7 +474,7 @@ a.out:hover { text-decoration: underline; }
     </div>
   </section>
 </div>
-<div class="toasts" id="toasts"></div>
+<div class="toasts" id="toasts" role="status"></div>
 
 <script>
 "use strict";
@@ -527,8 +592,33 @@ const EN = {
   "la contraseña otra vez": "the password again",
   "cifrar": "encrypt",
   "ahora no": "not now",
+  "Altura inicial": "Starting height",
+  "Recepción": "Receive",
+  "Cambio": "Change",
+  "Rango de recepción": "Receive range",
+  "Rango de cambio": "Change range",
+  "{range} · vigilancia actual {watched}": "{range} · currently watching {watched}",
+  "Ampliar rangos": "Expand ranges",
+  "Indica los índices que quieres revisar desde la altura inicial. Ambos extremos están incluidos.": "Enter the indices to scan from the starting height. Both endpoints are included.",
+  "Desde": "From",
+  "Hasta": "Through",
+  "Revisar": "Review",
+  "Amplía al menos uno de los dos rangos.": "Expand at least one of the two ranges.",
+  "Nido volverá a escanear {name} desde el bloque {height} con estos rangos de índices: recepción {receive} y cambio {change}.": "Nido will rescan {name} from block {height} with these index ranges: receive {receive} and change {change}.",
+  "Ampliar y reescanear": "Expand and rescan",
+  "Rangos ampliados. Reescaneo solicitado.": "Ranges expanded. Rescan requested.",
+  "Ayuda": "Help",
+  "Abrir la ayuda": "Open help",
+  "Diagnóstico de integridad": "Integrity diagnostics",
+  "El JSON incluye la versión de Nido y del formato, la red, la altura y el estado de las cabeceras, las escrituras pendientes, el estado y la altura del almacén de filtros, los modos de conexión y Tor y el número de escaneos en cada estado.": "The JSON includes the Nido and format versions, network, header height and state, pending header writes, filter store status and height, connection and Tor modes, and the number of scans in each state.",
+  "Descargar diagnóstico JSON": "Download diagnostic JSON",
+  "Copiar diagnóstico": "Copy diagnostics",
+  "La copia personal del selector incluye la red, el modo guardado y los nombres o IP y puertos de tus nodos.": "Your personal settings file includes the network, saved connection mode, and the hostnames or IP addresses and ports of your nodes.",
+  "Exportar mi configuración de nodos": "Export my node settings",
+  "JSON guardado en {path}": "JSON saved to {path}",
   "confirmar": "confirm",
   "cancelar": "cancel",
+  "cerrar": "close",
   "Bloques y transacciones solo por Tor": "Blocks and transactions only through Tor",
   "cambiar de red": "switch network",
   // the code's texts
@@ -539,7 +629,14 @@ const EN = {
   "No se pudo copiar": "Could not copy",
   "hace un momento": "a moment ago",
   "hace {d}": "{d} ago",
+  "Sin conexión con los nodos de cabeceras": "Header peers disconnected",
+  "La última cabecera es antigua": "The latest header is stale",
+  "Error al sincronizar cabeceras": "Header synchronization failed",
+  "Cabeceras pendientes de guardar en disco": "Header changes are waiting to be written to disk",
   "al día": "up to date",
+  "Error de escaneo": "Scan error",
+  "La actualización de la cadena no se pudo aplicar. Nido volverá a intentarlo.": "The chain update could not be applied. Nido will retry.",
+  "No se pudo guardar el escaneo en disco. Nido volverá a intentarlo.": "The scan could not be saved to disk. Nido will retry.",
   "Al día": "Up to date",
   "hasta el bloque {n}": "up to block {n}",
   "sincronizada {ago}": "synced {ago}",
@@ -693,6 +790,8 @@ const EN = {
   "usar el Tor de {name}": "use {name}'s Tor",
   "reiniciando": "restarting",
   "## contraseña de las wallets": "## password of the wallets",
+  "El cifrado está pendiente. Algunos archivos pueden seguir en claro. Escribe la contraseña de las wallets para reintentar.": "Encryption is incomplete. Some files may still be unencrypted. Enter the wallet password to retry.",
+  "reintentar el cifrado": "retry encryption",
   "Las wallets están cifradas: Nido pide la contraseña cada vez que lo abres. Si la olvidas, solo podrás borrar lo que Nido sabe de ellas y volver a escanearlas.": "The wallets are encrypted: Nido asks for the password every time you open it. If you forget it, you can only delete what Nido knows about them and scan them again.",
   "cambiarla": "change it",
   "quitarla": "remove it",
@@ -754,6 +853,36 @@ const EN = {
   "No se puede hablar con Nido. ¿Sigue encendido?": "Cannot reach Nido. Is it still on?",
   "Nueva contraseña de Nido. Vale al momento: ponla también en Sparrow.": "New Nido password. It applies at once: set it in Sparrow too.",
   "Contraseña cambiada: ponla también en Sparrow": "Password changed: set it in Sparrow too",
+  "## nodo Bitcoin": "## Bitcoin node",
+  "Modo de conexión": "Connection mode",
+  "Automático": "Automatic",
+  "Solo mi nodo": "Only my node",
+  "Preferir mi nodo": "Prefer my node",
+  "Nodos guardados": "Saved nodes",
+  "Elegir nodo guardado": "Choose a saved node",
+  "Añadir a la lista": "Add to list",
+  "Actualizar en la lista": "Update in list",
+  "Quitar de la lista": "Remove from list",
+  "Lista guardada": "List saved",
+  "Nodo preferido · {node}": "Preferred node · {node}",
+  "Nido probará primero este nodo para cabeceras y filtros. Puede usar otros peers y conservará tu configuración de Tor.": "Nido tries this node first for headers and filters. It may use other peers and keeps your Tor settings.",
+  "IP o nombre del nodo": "Node IP or hostname",
+  "Puerto P2P": "P2P port",
+  "Nido pedirá bloques y enviará transacciones a este nodo. Si se desconecta, esperará a que vuelva.": "Nido will request blocks and send transactions to this node. If it disconnects, Nido will wait for it to return.",
+  "Probar conexión": "Test connection",
+  "Guardar y reiniciar": "Save and restart",
+  "Nido descubrirá y seleccionará los nodos de la red.": "Nido will discover and select network nodes.",
+  "Selección automática de nodos": "Automatic node selection",
+  "Conectado a mi nodo · {node}": "Connected to my node · {node}",
+  "Esperando a mi nodo": "Waiting for my node",
+  "Esperando a mi nodo · {node}": "Waiting for my node · {node}",
+  "Esperando filtros de mi nodo · {node}": "Waiting for filters from my node · {node}",
+  "Esperando datos de {node} desde hace {d}.": "Waiting for data from {node} for {d}.",
+  "Comprobando la conexión P2P…": "Checking the P2P connection…",
+  "Conexión correcta. El nodo ofrece filtros compactos. Altura anunciada: {height}.": "Connection successful. The node serves compact filters. Reported height: {height}.",
+  "El nodo responde, pero no ofrece los servicios necesarios para sincronizar Nido.": "The node responds but does not offer the services Nido needs to sync.",
+  "Guardando…": "Saving…",
+  "Nodo guardado": "Node settings saved",
 };
 
 // `es` in the page's language, with each {name} filled from `vars`.
@@ -926,13 +1055,17 @@ function downloading(w, scan) {
   const n = num(w.blocks_pending);
   return {
     ...scan, short: t("bajando {n}", { n }), what: t("Paso 2/2: Bajando bloques candidatos a tener txs tuyas · quedan {n}", { n }), blocks: true,
-    when: view.app?.tor?.enabled ? t("Los filtros ya están revisados. El saldo se actualizará al llegar todos los bloques, que por Tor tardan más.")
+    when: !view.app?.node && view.app?.tor?.enabled ? t("Los filtros ya están revisados. El saldo se actualizará al llegar todos los bloques, que por Tor tardan más.")
       : t("Los filtros ya están revisados. El saldo se actualizará al llegar todos los bloques."),
   };
 }
 
 function describe(w) {
   switch (w.state) {
+    case "error":
+      return { short: t("Error de escaneo"), what: t("Error de escaneo"), cls: "bad", pct: 0,
+        when: w.reason === "persistence" ? t("No se pudo guardar el escaneo en disco. Nido volverá a intentarlo.")
+          : t("La actualización de la cadena no se pudo aplicar. Nido volverá a intentarlo.") };
     case "synced":
       return {
         short: t("al día"), what: t("Al día"), cls: "ok", pct: 100, kind: "done",
@@ -984,7 +1117,12 @@ function setWorkspace(n) {
   view.ws = n;
   store.set("nido.ws", String(n));
   document.querySelectorAll(".desk").forEach((d) => d.classList.toggle("on", d.id === `ws${n}`));
-  document.querySelectorAll("#ws button").forEach((b) => b.classList.toggle("on", b.dataset.ws === String(n)));
+  document.querySelectorAll("#ws button").forEach((b) => {
+    const active = b.dataset.ws === String(n);
+    b.classList.toggle("on", active);
+    if (active) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
   paintFocus();
 }
 
@@ -1085,7 +1223,7 @@ function renderDetail() {
   line.append(el("span", d.cls || "", d.what));
   scan.append(el("div", "section", t("## escaneo")), line, meter(d.pct, d.kind), el("div", "label", d.when));
   // Where it starts tells the wallet's age: not in the private view.
-  if (w.start != null && !view.private) scan.append(el("div", "label", t("escanea desde {since}", { since: scanStart(w) })));
+  if (w.start != null && !view.private && !w.ranges) scan.append(el("div", "label", t("escanea desde {since}", { since: scanStart(w) })));
   // The blocks the filters matched: while the filters go on, they are applied as they come
   // and only the queue is shown, since more can still match; then how many are in.
   if (w.blocks_pending > 0 && w.state !== "synced") {
@@ -1126,6 +1264,22 @@ function renderDetail() {
   info.append(el("span", "", t("tipo")), el("span", "", w.type), el("span", "", t("1ª dirección")), addr,
     el("span", "", t("huella")), el("span", "", w.fingerprint ? secret(w.fingerprint) : "—"));
 
+  if (w.ranges && !view.private) {
+    info.append(el("span", "", t("Altura inicial")), el("span", "", num(w.start)));
+    for (const [side, title] of [["receive", "Rango de recepción"], ["change", "Rango de cambio"]]) {
+      const range = w.ranges[side];
+      const watched = w.watched_ranges?.[side];
+      const text = watched && watched.end > range.end
+        ? t("{range} · vigilancia actual {watched}", { range: formatRange(range), watched: formatRange(watched) })
+        : formatRange(range);
+      info.append(el("span", "", t(title)), el("span", "", text));
+    }
+    const expand = el("button", "key", t("Ampliar rangos"));
+    expand.disabled = Object.values(w.ranges).every((r) => r.start === 0 && r.end === w.range_max);
+    expand.onclick = () => expandWalletRanges(w);
+    info.append(el("span"), expand);
+  }
+
   const parts = [nameRow, big, sats, el("div", "hr"), scan, el("div", "hr"), el("div", "section", "## wallet"), info];
   // Sparrow imported it with "now": a wallet that already had funds shows none until scanned.
   if (w.since_now && canScanAll(w)) {
@@ -1158,11 +1312,13 @@ function renderDetail() {
   }
   if (w.idle_secs >= 60) {
     const d = duration(w.idle_secs);
-    const text = !view.peers?.searching
-      ? t("No llegan datos de la red desde hace {d}. Nido cambiará de nodo él solo si sigue así.", { d })
-      : view.peers.proxy
-        ? t("Buscando nodos que den filtros desde hace {d}. Nido lo sigue intentando, también con nodos .onion.", { d })
-        : t("Buscando nodos que den filtros desde hace {d}. Nido lo sigue intentando con otros nodos.", { d });
+    const text = view.app?.node
+      ? t("Esperando datos de {node} desde hace {d}.", { node: nodeAddress(view.app.node), d })
+      : !view.peers?.searching
+        ? t("No llegan datos de la red desde hace {d}. Nido cambiará de nodo él solo si sigue así.", { d })
+        : view.peers.proxy
+          ? t("Buscando nodos que den filtros desde hace {d}. Nido lo sigue intentando, también con nodos .onion.", { d })
+          : t("Buscando nodos que den filtros desde hace {d}. Nido lo sigue intentando con otros nodos.", { d });
     parts.push(el("div", "notice", text));
   }
   box.replaceChildren(...parts);
@@ -1206,26 +1362,47 @@ function startEdit(w) {
   input.onblur = () => finish(true);
 }
 
+function headerIssue(chain) {
+  if (chain.header_writes_pending) return t("Cabeceras pendientes de guardar en disco");
+  switch (chain.header_status) {
+    case "offline": return t("Sin conexión con los nodos de cabeceras");
+    case "stale": return t("La última cabecera es antigua");
+    case "failed": return t("Error al sincronizar cabeceras");
+    default: return "";
+  }
+}
+
 function overall() {
   const { chain, wallets } = view;
   if (!chain) return { cls: "bad", label: t("sin conexión"), text: t("No se puede hablar con Nido.") };
-  const tor = view.app?.tor;
+  const own = view.app?.node;
+  if (own && waitingForOwnNode()) {
+    return { cls: "warn", label: t("Esperando a mi nodo"), text: ownNodeStatus(own) };
+  }
+  const tor = own ? null : view.app?.tor;
   if (tor?.state === "failed") return { cls: "bad", label: t("sin Tor"), text: t("Tor no ha podido arrancar: sin él, Nido no pide los bloques de tus wallets ni envía transacciones.") };
   if (tor?.tx?.state === "failed") return { cls: "bad", label: t("sin Tor"), text: t("Tor no ha podido arrancar: sin él, Nido no envía transacciones. Los bloques siguen llegando por la red normal.") };
   if (tor?.state === "starting") {
     return { cls: "warn", label: t("arrancando Tor"), text: t("Tor está arrancando ({pct} %): los bloques de tus wallets y las transacciones saldrán solo por él.", { pct: Math.round((tor.progress || 0) * 100) }) };
   }
   const busy = wallets.filter((w) => w.state !== "synced");
-  if (chain.headers === 0 || (chain.initialblockdownload && !wallets.length)) {
+  const issue = headerIssue(chain);
+  if (issue) return { cls: "warn", label: t("cabeceras"), text: issue };
+  if (chain.header_status === "syncing" || (chain.initialblockdownload && !wallets.length)) {
     return { cls: "warn", label: t("cabeceras"), text: t("Descargando las cabeceras de la cadena. Después Nido podrá buscar las transacciones de tus wallets.") };
   }
   // Still looking for a filter peer is slow, not broken: say so, or it looks hung.
+  const failure = busy.find((w) => w.state === "error");
+  if (failure) return { cls: "bad", label: t("Error de escaneo"), text: describe(failure).when };
   if (busy.length && view.peers?.searching) {
     return { cls: "warn", label: t("buscando nodos"), text: view.peers.proxy
       ? t("Nido sigue buscando nodos que den filtros compactos por Tor. En Tails o Whonix puede tardar varios minutos; no se ha colgado.")
       : t("Nido sigue buscando nodos que den filtros compactos. Puede tardar unos minutos; no se ha colgado.") };
   }
-  if (wallets.some((w) => w.idle_secs >= 60)) return { cls: "bad", label: t("esperando red"), text: t("La red tarda en responder; Nido lo sigue intentando con otros nodos.") };
+  const idle = wallets.find((w) => w.idle_secs >= 60);
+  if (idle) return { cls: "bad", label: t("esperando red"), text: own
+    ? t("Esperando datos de {node} desde hace {d}.", { node: nodeAddress(own), d: duration(idle.idle_secs) })
+    : t("La red tarda en responder; Nido lo sigue intentando con otros nodos.") };
   if (busy.length) {
     return { cls: "warn", label: t("sincronizando"),
       text: t("Buscando las transacciones de {what}. Sparrow las mostrará al terminar; puedes cerrar esta página.", { what: busy.length === 1 ? t("una wallet") : t("{n} wallets", { n: busy.length }) }) };
@@ -1251,7 +1428,7 @@ function renderSummary() {
   );
   const hints = el("div", "hints", t("? atajos · t tema · j/k elegir"));
   const parts = [head, el("p", "", o.text), kv];
-  if (view.app?.tor?.tx?.tor === false) parts.push(el("p", "warn", t("⚠ Las transacciones salen sin Tor")));
+  if (!view.app?.node && view.app?.tor?.tx?.tor === false) parts.push(el("p", "warn", t("⚠ Las transacciones salen sin Tor")));
   $("summary").replaceChildren(...parts, hints);
 }
 
@@ -1268,12 +1445,14 @@ function renderNode() {
   const c = view.chain;
   const chain = el("div", "kv");
   if (c) {
+    const waiting = view.app?.node && waitingForOwnNode();
     chain.append(
       el("span", "", t("red")), el("span", "", NETWORKS[c.chain] || c.chain),
       el("span", "", t("bloque")), el("span", "", num(c.blocks)),
       el("span", "", t("último")), el("span", "", c.time ? t("hace {d}", { d: duration(Date.now() / 1000 - c.time) }) : "—"),
       el("span", "", "hash"), el("code", "", c.bestblockhash || "—"),
-      el("span", "", t("estado")), el("span", c.initialblockdownload ? "warn" : "ok", c.initialblockdownload ? t("sincronizando") : t("al día")),
+      el("span", "", t("estado")), el("span", waiting || headerIssue(c) || c.initialblockdownload ? "warn" : "ok",
+        waiting ? t("Esperando a mi nodo") : headerIssue(c) || (c.initialblockdownload ? t("sincronizando") : t("al día"))),
     );
   }
   $("chain").replaceChildren(chain);
@@ -1290,10 +1469,171 @@ function renderNode() {
     peers.append(el("div", "big", num(p.connected)), el("div", "sats", t("peers conectados ahora")), el("div", "hr"), kv,
       el("div", "label", t("conocidos con filtros BIP 157")), meter(p.known ? (100 * p.filter_peers) / p.known : 0));
   }
+  for (const conn of p?.connections || []) {
+    const roles = [conn.headers && t("cabeceras"), conn.filters && t("filtros")].filter(Boolean);
+    const transport = p.proxy ? "SOCKS5" : "TCP";
+    const row = el("div", "kv");
+    row.append(el("code", "", conn.address), el("span", "", [roles.join(" / "), transport,
+      conn.filters_per_second != null && (num(conn.filters_per_second) + " " + t("filtros/s"))].filter(Boolean).join(" · ")));
+    peers.append(row);
+  }
   $("peers").replaceChildren(peers);
+  renderOwnNode();
 
   renderNido();
 }
+
+function nodeAddress({host, port}) {
+  return (host.includes(":") && !host.startsWith("[") ? "[" + host + "]" : host) + ":" + port;
+}
+
+function waitingForOwnNode() {
+  return !view.peers?.connected || view.peers.searching;
+}
+
+function ownNodeStatus(own) {
+  const status = !view.peers?.connected ? "Esperando a mi nodo · {node}" :
+    view.peers.searching ? "Esperando filtros de mi nodo · {node}" : "Conectado a mi nodo · {node}";
+  return t(status, { node: nodeAddress(own) });
+}
+
+// Refresh the displayed connection independently from the fields the user is editing.
+let shownNodeConfig, nodeTestId = 0, testingNode = false, savingNode = false;
+
+function chosenNode() {
+  return $("node-mode").value !== "auto"
+    ? { host: $("node-host").value.trim(), port: $("node-port").valueAsNumber }
+    : null;
+}
+
+function updateNodeControls() {
+  const node = chosenNode();
+  const active = view.app?.node ?? view.app?.preferred_node;
+  const changed = node ? node.host !== active?.host || node.port !== active?.port : !!active;
+  const preferred = $("node-mode").value === "preferred";
+  $("node-mode").setAttribute("aria-describedby", !node ? "node-auto-help" : preferred ? "node-prefer-help" : "node-exclusive-help");
+  $("node-prefer-help").hidden = !preferred;
+  $("node-exclusive-help").hidden = preferred;
+  const selected = $("node-book").value;
+  $("node-edit").disabled = $("node-remove").disabled = !selected;
+  $("node-fields").hidden = !node;
+  $("node-auto-help").hidden = !!node;
+  $("node-host").disabled = $("node-port").disabled = !node;
+  $("node-controls").disabled = savingNode || !view.app?.node_editable || !view.chain || view.stopped;
+  $("node-test").setAttribute("aria-disabled", String(testingNode));
+  $("node-save").disabled = (!changed && preferred === !!view.app?.preferred_node) || testingNode;
+}
+
+function nodeFeedback(text, cls = "label") {
+  $("node-result").className = cls;
+  $("node-result").textContent = text;
+}
+
+function nodeEdited() {
+  nodeTestId++;
+  testingNode = false;
+  nodeFeedback("");
+  updateNodeControls();
+}
+
+function renderOwnNode() {
+  const app = view.app;
+  $("node-settings").hidden = !app?.node && !app?.node_editable;
+  if ($("node-settings").hidden) return;
+  $("node-active").textContent = !view.chain ? t("No se puede hablar con Nido.") :
+    app.node ? ownNodeStatus(app.node) : app.preferred_node ? t("Nodo preferido · {node}", {node: nodeAddress(app.preferred_node)}) : t("Selección automática de nodos");
+  $("node-active").className = !view.chain || (app.node && waitingForOwnNode()) ? "warn" : app.node ? "ok" : "label";
+  $("node-form").hidden = !app.node_editable;
+  const select = $("node-book");
+  const saved = app.saved_nodes || [];
+  const bookKey = JSON.stringify([saved, lang]);
+  if (select.dataset.key !== bookKey) {
+    const previous = select.value;
+    select.replaceChildren(new Option(t("Elegir nodo guardado"), ""));
+    for (const n of saved) select.add(new Option(nodeAddress(n), JSON.stringify(n)));
+    select.value = previous;
+    if (select.selectedIndex < 0) select.selectedIndex = 0;
+    select.dataset.key = bookKey;
+  }
+  const active = app.node ?? app.preferred_node;
+  const key = JSON.stringify([app.network, app.node, app.preferred_node, app.p2p_port]);
+  if (shownNodeConfig !== key) {
+    shownNodeConfig = key;
+    $("node-mode").value = app.node ? "own" : app.preferred_node ? "preferred" : "auto";
+    $("node-host").value = active?.host ?? "";
+    $("node-port").value = active?.port ?? app.p2p_port;
+    nodeEdited();
+  } else {
+    updateNodeControls();
+  }
+}
+
+$("node-book").onchange = () => {
+  if ($("node-book").value) {
+    const saved = JSON.parse($("node-book").value);
+    $("node-host").value = saved.host;
+    $("node-port").value = saved.port;
+  }
+  nodeEdited();
+};
+async function editNodeBook(action) {
+  const selected = $("node-book").value;
+  if (action !== "remove" && !$("node-form").reportValidity()) return;
+  const old = selected ? JSON.parse(selected) : null;
+  try {
+    await rpc("editnodebook", [action === "remove" ? old : chosenNode(), action, old]);
+    await refresh();
+    nodeFeedback(t("Lista guardada"), "ok");
+  } catch (e) { nodeFeedback(e.message, "bad"); }
+}
+$("node-add").onclick = () => editNodeBook("add");
+$("node-edit").onclick = () => editNodeBook("replace");
+$("node-remove").onclick = () => editNodeBook("remove");
+$("node-mode").onchange = nodeEdited;
+$("node-host").oninput = $("node-port").oninput = nodeEdited;
+$("node-test").onclick = async () => {
+  if (testingNode || !$("node-form").reportValidity()) return;
+  const id = ++nodeTestId;
+  testingNode = true;
+  updateNodeControls();
+  nodeFeedback(t("Comprobando la conexión P2P…"));
+  try {
+    const result = await rpc("testownnode", [chosenNode()]);
+    if (id !== nodeTestId) return;
+    if (result.compatible) {
+      nodeFeedback(t("Conexión correcta. El nodo ofrece filtros compactos. Altura anunciada: {height}.", { height: num(result.height) }) + " · " + num(result.latency_ms) + " ms", "ok");
+    } else {
+      nodeFeedback(t("El nodo responde, pero no ofrece los servicios necesarios para sincronizar Nido."), "warn");
+    }
+  } catch (e) {
+    if (id === nodeTestId) nodeFeedback(e.message, "bad");
+  } finally {
+    if (id === nodeTestId) {
+      testingNode = false;
+      updateNodeControls();
+    }
+  }
+};
+$("node-form").onsubmit = async (event) => {
+  event.preventDefault();
+  if ($("node-controls").disabled || $("node-save").disabled) return;
+  savingNode = true;
+  updateNodeControls();
+  nodeFeedback(t("Guardando…"));
+  try {
+    const result = await rpc("setownnode", [chosenNode(), $("node-mode").value]);
+    if (result.restarting) showRestarting();
+    else {
+      nodeFeedback(t("Nodo guardado"), "ok");
+      await refresh();
+    }
+  } catch (e) {
+    nodeFeedback(e.message, "bad");
+  } finally {
+    savingNode = false;
+    updateNodeControls();
+  }
+};
 
 // Heights the filter store can start at on mainnet, with what it takes to the tip.
 const STORE_FROM = {
@@ -1387,7 +1727,7 @@ function renderNido() {
   }
 
   renderLanguage(box);
-  if (app?.tor) renderTor(box, app);
+  if (app?.tor && !app.node) renderTor(box, app);
   if (app?.encryptable) renderEncryption(box, app);
   renderLogs(box);
 
@@ -1405,7 +1745,19 @@ function renderNido() {
   const made = el("p", "label made", `${t("Nido está hecho por")} `);
   made.append(makerLink(), ".");
   box.append(el("div", "hr"), made);
-  $("system").replaceChildren(box);
+  // Polling rebuilds this panel. Keep the current button or link, including a dialog's
+  // opener while its confirmation is on top.
+  const panel = $("system");
+  const front = frontDialog();
+  const previous = front ? dialogOpeners.get(front) : document.activeElement;
+  const replacement = previous && panel.contains(previous)
+    ? [...box.querySelectorAll("button, a[href]")].find((c) => c.tagName === previous.tagName && c.textContent === previous.textContent)
+    : null;
+  panel.replaceChildren(box);
+  if (replacement) {
+    if (front) dialogOpeners.set(front, replacement);
+    else replacement.focus({ preventScroll: true });
+  }
 }
 
 // Tor runs inside Nido: its state, and the switch the app keeps for every network.
@@ -1474,7 +1826,7 @@ function showRestarting() {
 
 async function pickTorLevel() {
   const tor = view.app?.tor;
-  if (!view.app?.switchable || !tor || tor.level === "proxy") return;
+  if (!view.app?.switchable || view.app.node || !tor || tor.level === "proxy") return;
   const options = torLevels(tor).map(([level, label]) => [level, (level === tor.saved_level ? "▸ " : "") + t(label)]);
   const level = await pick(t("Nivel de Tor"), options);
   if (level) switchTorLevel(level);
@@ -1482,7 +1834,7 @@ async function pickTorLevel() {
 
 async function switchTorLevel(level) {
   const tor = view.app?.tor;
-  if (!tor || level === tor.saved_level) return;
+  if (!tor || view.app.node || level === tor.saved_level) return;
   const question = {
     clearnet: t("⚠ Nido se reiniciará sin Tor: los nodos verán la IP de este ordenador, qué bloques pide y las transacciones que envías. Podrán relacionarlas con tus wallets y con tu ubicación aproximada, igual que quien vigile la red. Hazlo solo si Tor no funciona en tu conexión."),
     tx: t("Nido se reiniciará. Las transacciones que envíes saldrán solo por Tor, que va dentro de Nido: ningún nodo podrá relacionarlas con la IP de este ordenador. Las cabeceras, los filtros y los bloques llegarán por la red normal: los nodos verán qué bloques pide."),
@@ -1547,20 +1899,61 @@ async function downloadLogs() {
       return;
     }
     const { text } = await rpc("getlogs");
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
-    a.download = name;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    downloadText(text, name, "text/plain");
   } catch (e) {
     toast(e.message, true);
   }
 }
 
+function downloadText(text, name, type) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+async function exportJson(kind, clipboard = false) {
+  try {
+    if (view.app?.supervised && !clipboard) {
+      const saved = await rpc("exportjson", [kind, true]);
+      toast(t("JSON guardado en {path}", { path: saved.path }));
+      return;
+    }
+    const data = await rpc("exportjson", [kind]);
+    const text = JSON.stringify(data, null, 2);
+    if (clipboard) await copy(text);
+    else downloadText(text, kind === "integrity" ? "nido-integridad.json" : "nido-nodos-personal.json", "application/json");
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+$("diagnostic-export").onclick = () => exportJson("integrity");
+$("diagnostic-copy").onclick = () => exportJson("integrity", true);
+$("node-export").onclick = () => exportJson("node-settings");
+
+const ENCRYPTION_PENDING = "El cifrado está pendiente. Algunos archivos pueden seguir en claro. Escribe la contraseña de las wallets para reintentar.";
+
 function renderEncryption(box, app) {
   box.append(el("div", "hr"), el("div", "section", t("## contraseña de las wallets")));
   const row = el("div", "choices");
-  if (app.encrypted) {
+  if (app.encryptionpending) {
+    box.append(el("p", "notice", t(ENCRYPTION_PENDING)));
+    const retry = el("button", "key", t("reintentar el cifrado"));
+    retry.onclick = async () => {
+      const password = await ask(t("Contraseña actual de las wallets."), t("seguir"), true);
+      if (password === null) return;
+      try {
+        await rpc("unlockwallets", [password]);
+        toast(t("Wallets cifradas"));
+      } catch (e) {
+        toast(e.message === "The password is not right" ? t("Esa no es la contraseña") : e.message, true);
+      }
+      refresh();
+    };
+    row.append(retry);
+  } else if (app.encrypted) {
     box.append(el("p", "label", t("Las wallets están cifradas: Nido pide la contraseña cada vez que lo abres. Si la olvidas, solo podrás borrar lo que Nido sabe de ellas y volver a escanearlas.")));
     const change = el("button", "key", t("cambiarla"));
     change.onclick = changeWalletsPassword;
@@ -1618,6 +2011,48 @@ async function removeWalletsPassword() {
 
 const PLAIN_WALLETS = "Nido ya tenía wallets guardadas sin cifrar. Se cifrarán ahora, pero pueden quedar restos en claro en el espacio libre del disco y en copias de seguridad antiguas (Time Machine, copias de Windows). Para cubrirlo, activa el cifrado del disco: FileVault en Mac, BitLocker en Windows.";
 
+// The frontmost overlay owns the keyboard even when a confirmation opens over the lock.
+const dialogOpeners = new WeakMap();
+function frontDialog() {
+  const open = document.querySelectorAll(".float.on");
+  return open[open.length - 1];
+}
+function dialogControls(box) {
+  return [...box.querySelectorAll("button:enabled, input:enabled, a[href]")]
+    .filter((control) => control.getClientRects().length);
+}
+function setDialog(box, open) {
+  if (box.classList.contains("on") === open) return false;
+  const wasFront = frontDialog() === box;
+  if (open) dialogOpeners.set(box, document.activeElement);
+  box.classList.toggle("on", open);
+  const front = frontDialog();
+  for (const panel of document.querySelectorAll(".bar, .desk, .float, .tour")) {
+    const blocked = !!front && panel !== front;
+    panel.toggleAttribute("inert", blocked);
+    // Older WebKit uses the keyboard trap and aria-hidden in place of native inert.
+    if (blocked) panel.setAttribute("aria-hidden", "true");
+    else panel.removeAttribute("aria-hidden");
+  }
+  if (!open && wasFront) {
+    const opener = dialogOpeners.get(box);
+    if (opener && opener !== document.body && opener.getClientRects().length && !opener.closest("[inert]")) opener.focus();
+    else (front ? dialogControls(front)[0] : document.querySelector("#ws .on"))?.focus();
+  }
+  return true;
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Tab") return;
+  const box = frontDialog();
+  if (!box) return;
+  const controls = dialogControls(box);
+  const first = controls[0], last = controls[controls.length - 1];
+  if (!box.contains(document.activeElement) || document.activeElement === (e.shiftKey ? first : last)) {
+    e.preventDefault();
+    (e.shiftKey ? last : first)?.focus();
+  }
+});
+
 // The app's window offers a password while the wallets have none, until «ahora no».
 function showProtect(app) {
   const on = !!app.offerpassword;
@@ -1629,14 +2064,14 @@ function showProtect(app) {
   // the privacy choice just restarted Nido.
   const welcome = on && !view.welcomed && store.get("nido.privacy") !== "1";
   // Then, once, where the blocks go: until a Tor level was chosen.
-  const privacy = on && app.tor?.chosen === false && !view.privacyChosen;
+  const privacy = on && !app.node && app.tor?.chosen === false && !view.privacyChosen;
   const shown = tails ? "tails" : welcome ? "welcome" : privacy ? "privacy" : on ? "protect" : null;
   const was = view.protectShown;
   view.protectShown = shown;
-  $("tails").classList.toggle("on", shown === "tails");
-  $("welcome").classList.toggle("on", shown === "welcome");
-  $("privacy").classList.toggle("on", shown === "privacy");
-  $("protect").classList.toggle("on", shown === "protect");
+  if (shown !== was) {
+    if (was) setDialog($(was), false);
+    if (shown) setDialog($(shown), true);
+  }
   const system = app.tor?.system;
   $("privacy-own").hidden = !!system;
   $("privacy-system").hidden = !system;
@@ -1775,8 +2210,7 @@ $("protect-again").addEventListener("keydown", (e) => { if (e.key === "Enter") {
 // Encrypted wallets: only the password opens Nido.
 function showLock(on) {
   view.locked = on;
-  $("lock").classList.toggle("on", on);
-  if (on && !view.asking) $("lock-input").focus();
+  if (setDialog($("lock"), !!on) && on && !view.asking) $("lock-input").focus();
 }
 
 async function unlock() {
@@ -1839,6 +2273,52 @@ function scanStart(w) {
   return w.start === w.full_from ? since(w.start) : t("el bloque {n}", { n: num(w.start) });
 }
 
+function formatRange(range) {
+  return `${num(range.start)}–${num(range.end)}`;
+}
+
+async function expandWalletRanges(w) {
+  const form = el("form", "range-form");
+  form.onsubmit = (e) => e.preventDefault();
+  const fields = ["receive", "change"].map((side) => {
+    const { start, end } = w.ranges[side];
+    const group = el("fieldset");
+    group.append(el("legend", "", t(side === "receive" ? "Recepción" : "Cambio")));
+    const field = (labelText, value, min, max) => {
+      const label = el("label", "", t(labelText) + " ");
+      const input = el("input");
+      Object.assign(input, { type: "number", min, max, step: 1, value, defaultValue: value, required: true, readOnly: min === max });
+      label.append(input);
+      group.append(label);
+      return input;
+    };
+    const inputs = [field("Desde", start, 0, start), field("Hasta", end, end, w.range_max)];
+    form.append(group);
+    return inputs;
+  });
+  const editable = form.querySelector("input:not([readonly])");
+  const check = () => {
+    const changed = fields.some((pair) => pair.some((f) => f.valueAsNumber !== Number(f.defaultValue)));
+    editable.setCustomValidity(changed ? "" : t("Amplía al menos uno de los dos rangos."));
+  };
+  form.oninput = check;
+  check();
+  if (!await ask(t("Indica los índices que quieres revisar desde la altura inicial. Ambos extremos están incluidos."), t("Revisar"), false, form)) return;
+  const [receive, change] = fields.map((pair) => pair.map((f) => f.valueAsNumber));
+  const interval = ([start, end]) => formatRange({ start, end });
+  const summary = t("Nido volverá a escanear {name} desde el bloque {height} con estos rangos de índices: recepción {receive} y cambio {change}.", {
+    name: walletName(w, t("esta wallet")), height: num(w.start), receive: interval(receive), change: interval(change),
+  });
+  if (!await ask(summary, t("Ampliar y reescanear"))) return;
+  try {
+    await rpc("expandwalletranges", [w.wallet, receive, change]);
+    toast(t("Rangos ampliados. Reescaneo solicitado."));
+  } catch (e) {
+    toast(e.message, true);
+  }
+  refresh();
+}
+
 async function scanAll(w) {
   const name = w.name ? `«${walletName(w)}»` : t("esta wallet");
   // Already from there: scanned again from scratch, after a plainer warning.
@@ -1858,10 +2338,7 @@ async function scanAll(w) {
 }
 
 async function forgetWallets() {
-  if (!(await ask(t("Se borrará todo lo que Nido sabe de tus wallets y su contraseña. Tus claves y tus fondos no se tocan: están en Sparrow. Después cierra Sparrow y vuelve a abrirlo: importará tus wallets otra vez y Nido las escaneará de nuevo."), t("borrar y empezar de cero")))) {
-    $("lock-input").focus();
-    return;
-  }
+  if (!(await ask(t("Se borrará todo lo que Nido sabe de tus wallets y su contraseña. Tus claves y tus fondos no se tocan: están en Sparrow. Después cierra Sparrow y vuelve a abrirlo: importará tus wallets otra vez y Nido las escaneará de nuevo."), t("borrar y empezar de cero")))) return;
   try {
     await rpc("forgetwallets");
   } catch (e) {
@@ -1880,25 +2357,28 @@ $("lock-stop").onclick = async () => { await stopNido(); if (view.stopped) showL
 $("lock-input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); unlock(); } });
 
 // Asks inside the page: the app's window (macOS WKWebView) answers confirm() and prompt()
-// with "no" without showing anything. Enter accepts, Esc or a click outside cancels. With
+// with "no" without showing anything. Esc or a click outside cancels. With
 // `input`, it asks for a text too and answers it (null when cancelled).
-function ask(text, yes, input = false) {
+function ask(text, yes, input = false, form = null) {
   return new Promise((resolve) => {
     const box = $("ask");
     const field = $("ask-input");
     $("ask-text").textContent = text;
     $("ask-yes").textContent = yes;
+    if (form) $("ask-text").after(form);
     field.hidden = !input;
     field.value = "";
     const onKey = (e) => {
-      if (e.key === "Escape" || e.key === "Enter") {
+      if (e.key === "Escape" || (e.key === "Enter" && e.target === field && !e.isComposing)) {
         e.preventDefault();
         e.stopPropagation();
-        done(e.key === "Enter");
+        done(e.key === "Enter" && document.activeElement !== $("ask-no"));
       }
     };
     const done = (answer) => {
-      box.classList.remove("on");
+      if (answer && form && !form.reportValidity()) return;
+      form?.remove();
+      setDialog(box, false);
       view.asking = false;
       document.removeEventListener("keydown", onKey, true);
       resolve(input ? (answer ? field.value : null) : answer);
@@ -1909,8 +2389,8 @@ function ask(text, yes, input = false) {
     box.onclick = (e) => { if (e.target === box) done(false); };
     document.addEventListener("keydown", onKey, true);
     view.asking = true;
-    box.classList.add("on");
-    (input ? field : $("ask-yes")).focus();
+    setDialog(box, true);
+    (form?.querySelector("input:not([readonly])") || (input ? field : $("ask-no"))).focus();
   });
 }
 
@@ -1941,7 +2421,7 @@ function pick(title, options) {
     const box = $("pick");
     $("pick-title").textContent = title;
     const done = (value) => {
-      box.classList.remove("on");
+      setDialog(box, false);
       view.asking = false;
       document.removeEventListener("keydown", onKey, true);
       resolve(value);
@@ -1961,7 +2441,7 @@ function pick(title, options) {
     box.onclick = (e) => { if (e.target === box) done(null); };
     document.addEventListener("keydown", onKey, true);
     view.asking = true;
-    box.classList.add("on");
+    setDialog(box, true);
     $("pick-options").querySelector("button")?.focus();
   });
 }
@@ -2014,7 +2494,7 @@ function renderBar() {
   $("tray-status").textContent = o.label;
   const tor = app.tor;
   const level = tor?.level;
-  $("tray-tor").hidden = !tor || (level === "proxy") || (level === "clearnet" && !app.switchable && !tor.tx);
+  $("tray-tor").hidden = !!app.node || !tor || (level === "proxy") || (level === "clearnet" && !app.switchable && !tor.tx);
   $("tray-tor").textContent = { all: "tor", tx: "tx·tor", clearnet: "clearnet", system: "tor" }[level] || "clearnet";
   $("tray-tor").classList.toggle("clear", level === "clearnet");
   $("tray-tor").disabled = !app.switchable;
@@ -2070,6 +2550,7 @@ async function refresh() {
       $("zoom-keys").textContent = /Mac/.test(navigator.platform) ? "⌘ + · − · 0" : "ctrl + · − · 0";
       $("zoom-keys").hidden = $("zoom-help").hidden = false;
     }
+    $("lock-message").textContent = t(app.encryptionpending ? ENCRYPTION_PENDING : "Las wallets de Nido están cifradas. Escribe su contraseña para abrirlas.");
     showLock(app.locked);
     if (app.locked) {
       view.app = app;
@@ -2104,9 +2585,17 @@ async function refresh() {
 // --- input ---
 document.querySelectorAll("#ws button").forEach((b) => { b.onclick = () => setWorkspace(Number(b.dataset.ws)); });
 document.querySelectorAll(".desk .win").forEach((w) => {
-  w.addEventListener("mousedown", () => { view.focus[view.ws] = w.dataset.win; paintFocus(); });
+  const focusWindow = () => { view.focus[view.ws] = w.dataset.win; paintFocus(); };
+  w.addEventListener("mousedown", focusWindow);
+  w.addEventListener("focusin", focusWindow);
 });
-$("help").onclick = (e) => { if (e.target === $("help")) $("help").classList.remove("on"); };
+function openHelp() {
+  setDialog($("help"), true);
+  $("help-close").focus();
+}
+$("help-open").onclick = openHelp;
+$("help-close").onclick = () => setDialog($("help"), false);
+$("help").onclick = (e) => { if (e.target === $("help")) $("help-close").click(); };
 $("tray-lang").onclick = $("welcome-lang").onclick = () => setLanguage(lang === "en" ? "es" : "en");
 $("tray-net").onclick = pickNetwork;
 $("tray-tor").onclick = pickTorLevel;
@@ -2167,9 +2656,17 @@ function moveAccount(step) {
 
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || view.editing || view.asking || view.locked || view.protecting || view.tour !== null) return;
+  if ($("help").classList.contains("on")) {
+    if (e.key === "Escape" || e.key === "?") $("help-close").click();
+    return;
+  }
+  if (e.target.closest?.("#node-form")) return;
   const w = selectedWallet();
   switch (e.key) {
-    case "1": case "2": case "3": setWorkspace(Number(e.key)); break;
+    case "1": case "2": case "3":
+      setWorkspace(Number(e.key));
+      document.querySelector("#ws .on").focus();
+      break;
     case "j": case "ArrowDown": if (view.ws === 1) moveSelection(1); break;
     case "k": case "ArrowUp": if (view.ws === 1) moveSelection(-1); break;
     case "h": case "ArrowLeft": if (view.ws === 1) moveAccount(-1); break;
@@ -2185,8 +2682,7 @@ document.addEventListener("keydown", (e) => {
       renderNode();
       break;
     }
-    case "?": $("help").classList.toggle("on"); break;
-    case "Escape": $("help").classList.remove("on"); break;
+    case "?": openHelp(); break;
     default: return;
   }
 });

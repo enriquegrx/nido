@@ -8,8 +8,9 @@
 // Nido.exe, the Windows app, runs without a console window.
 #![cfg_attr(all(windows, feature = "app"), windows_subsystem = "windows")]
 
-mod desktop;
 mod cbf_probe;
+mod data_lock;
+mod desktop;
 mod engine;
 mod filter_store;
 mod header_store;
@@ -17,6 +18,7 @@ mod headers;
 mod logs;
 mod mem;
 mod methods;
+mod own_node;
 mod peer_book;
 mod prefetch;
 mod rpc;
@@ -37,18 +39,26 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use axum::{
-    routing::{get, post},
     Router,
+    routing::{get, post},
 };
 use clap::Parser;
 
 use state::AppState;
 
 #[derive(Parser, Debug)]
-#[command(name = "nido", version, about = "Nido: the Bitcoin Core RPC for Sparrow over compact block filters (BIP157/158)")]
+#[command(
+    name = "nido",
+    version,
+    about = "Nido: the Bitcoin Core RPC for Sparrow over compact block filters (BIP157/158)"
+)]
 struct Args {
     #[arg(long, default_value = "127.0.0.1")]
     listen_host: String,
+    /// Additional HTTP authority accepted behind a trusted reverse proxy, including the
+    /// externally visible port when present. May be repeated.
+    #[arg(long)]
+    rpc_host: Vec<axum::http::uri::Authority>,
     /// Default: Nido's own port for the network, never one of Bitcoin Core's, so both can
     /// run on one machine: 8335 mainnet, 48335 testnet4, 38335 signet, 18335 testnet,
     /// 18445 regtest.
@@ -56,9 +66,8 @@ struct Args {
     listen_port: Option<u16>,
     #[arg(long, default_value = "nido")]
     rpc_user: String,
-    /// Also read from NIDO_RPC_PASSWORD, which keeps it out of the process list. Default:
-    /// nido; with --app, the one kept by the app (random on a fresh install), which its
-    /// interface can change.
+    /// Required for CLI use. NIDO_RPC_PASSWORD keeps it off the command line.
+    /// The desktop app stores its own password.
     #[arg(long, env = "NIDO_RPC_PASSWORD", hide_env_values = true)]
     rpc_password: Option<String>,
     /// Do not open the interface in the browser. It only opens when Nido is started from
@@ -79,7 +88,7 @@ struct Args {
     ui_token: Option<String>,
     /// Bitcoin network reported to the client (mainnet | testnet4 | signet | testnet |
     /// regtest). Default: regtest; with --app, the one chosen in the interface.
-    #[arg(long)]
+    #[arg(long, value_parser = ["mainnet", "bitcoin", "testnet4", "signet", "testnet", "testnet3", "regtest"])]
     network: Option<String>,
     /// Comma-separated trusted filter-serving peer IPs, tried first by every Kyoto node
     /// (in this order) before the peers remembered in the data dir.
@@ -152,7 +161,8 @@ impl Args {
     }
 
     fn port(&self) -> u16 {
-        self.listen_port.unwrap_or_else(|| desktop::default_port(self.network()))
+        self.listen_port
+            .unwrap_or_else(|| desktop::default_port(self.network()))
     }
 }
 
@@ -176,7 +186,8 @@ fn with_app_defaults(mut args: Args, env: impl Fn(&str) -> Option<String>) -> Ar
         return args;
     }
     // On Tails, the Persistent Folder once the user moved Nido there: the rest goes at reboot.
-    let base = desktop::persistent_base(std::path::Path::new("/"), &env).or_else(|| desktop::base_dir(&env));
+    let base = desktop::persistent_base(std::path::Path::new("/"), &env)
+        .or_else(|| desktop::base_dir(&env));
     if args.network.is_none() {
         let saved = base.as_deref().and_then(desktop::saved_network);
         args.network = Some(saved.unwrap_or_else(|| desktop::DEFAULT_NETWORK.to_string()));
@@ -186,7 +197,6 @@ fn with_app_defaults(mut args: Args, env: impl Fn(&str) -> Option<String>) -> Ar
         args.data_dir = base.as_ref().map(|b| b.join(args.network()));
     }
     if args.rpc_password.is_none() {
-        args.rpc_password = base.as_deref().and_then(|b| desktop::saved_password(b).or_else(|| desktop::first_password(b)));
         args.password_dir = base.clone();
     }
     // A proxy given on the command line wins over the app's saved choice. The system's Tor
@@ -198,6 +208,12 @@ fn with_app_defaults(mut args: Args, env: impl Fn(&str) -> Option<String>) -> Ar
     args.tx_clearnet |= !args.tor && base.as_deref().is_some_and(|b| !desktop::saved_tx_tor(b));
     args.base = base;
     args
+}
+
+fn init_app_password(args: &mut Args) {
+    if let Some(base) = &args.password_dir {
+        args.rpc_password = desktop::saved_password(base).or_else(|| desktop::first_password(base));
+    }
 }
 
 /// Started by hand (a terminal, the app): show the interface. Never under a service
@@ -220,8 +236,9 @@ async fn main() {
     } else {
         std::env::args_os().collect()
     };
-    let args = with_app_defaults(Args::parse_from(&argv), |k| std::env::var(k).ok());
-    logs::init(args.data_dir.as_deref(), args.app);
+    let cli = Args::parse_from(&argv);
+    let force_tor = cli.tor;
+    let mut args = with_app_defaults(cli, |k| std::env::var(k).ok());
 
     let configured: Vec<IpAddr> = args
         .peers
@@ -234,20 +251,71 @@ async fn main() {
     };
     // Bind first: loading the stored headers takes a few seconds, and clients that
     // connect meanwhile wait in the accept backlog instead of being refused.
-    let addr = format!("{}:{}", args.listen_host, args.port());
+    let addr = (args.listen_host.as_str(), args.port());
     let url = desktop::url(&args.listen_host, args.port());
     let listener = match tokio::net::TcpListener::bind(&addr).await {
         Ok(listener) => listener,
         // Opened again while running: show the running one instead of failing.
         Err(e) if args.app && e.kind() == std::io::ErrorKind::AddrInUse => {
-            tracing::info!(target: crate::logs::SAFE, "Nido ya está en marcha en {addr}: abro su pestaña");
+            eprintln!("Nido ya está en marcha en {url}");
             if !args.no_browser {
                 desktop::open(&url);
             }
             return;
         }
-        Err(e) => panic!("cannot bind {addr}: {e}"),
+        Err(e) => panic!("cannot bind {url}: {e}"),
     };
+
+    // The desktop vault and password are shared across its networks. Determine whether
+    // this is a fresh install before creating its first network directory.
+    let hold = |dir: &std::path::Path| {
+        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
+        let restarting = std::env::var_os("NIDO_RESTART_PARENT").is_some();
+        let result = loop {
+            match data_lock::acquire(dir) {
+                Err(e)
+                    if restarting
+                        && e.kind() == std::io::ErrorKind::WouldBlock
+                        && std::time::Instant::now() < until =>
+                {
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+                result => break result,
+            }
+        };
+        result.unwrap_or_else(|e| {
+            eprintln!("Nido no puede reservar {}: {e}", dir.display());
+            std::process::exit(1);
+        })
+    };
+    let _vault_lock = args.base.as_deref().map(hold);
+    init_app_password(&mut args);
+    let bound = listener.local_addr().expect("bound TCP listener");
+    let legacy = args.app
+        && args
+            .password_dir
+            .as_deref()
+            .is_some_and(desktop::legacy_password);
+    if args.rpc_password.as_deref().is_none_or(str::is_empty)
+        && !(args.rpc_password.is_none() && legacy && bound.ip().is_loopback())
+        || (!bound.ip().is_loopback() && args.password() == "nido")
+    {
+        eprintln!("Configura NIDO_RPC_PASSWORD o --rpc-password para iniciar el RPC.");
+        std::process::exit(1);
+    }
+    let _data_lock = args
+        .data_dir
+        .as_deref()
+        .filter(|dir| {
+            !args.base.as_deref().is_some_and(|base| {
+                std::fs::canonicalize(dir)
+                    .ok()
+                    .zip(std::fs::canonicalize(base).ok())
+                    .is_some_and(|(a, b)| a == b)
+            })
+        })
+        .map(hold);
+    logs::init(args.data_dir.as_deref(), args.app);
 
     // The app with its own window waits for this line to know where to point its window.
     if args.app {
@@ -258,51 +326,112 @@ async fn main() {
     // wallet asks for and the transactions it sends go through it from the first one on.
     // Outside Tor mode, the same Tor carries only the transactions sent, unless the user
     // chose clearnet for them.
-    let own_tor = match args.tor || args.tx_tor() {
+    let node_settings = if args.app {
+        args.data_dir
+            .as_deref()
+            .map(own_node::load)
+            .transpose()
+            .expect("No se pudo leer la selección del nodo Bitcoin")
+            .unwrap_or_default()
+    } else {
+        own_node::Settings::default()
+    };
+    let strict = node_settings.exclusive.is_some();
+    let needs_onion = node_settings
+        .exclusive
+        .as_ref()
+        .is_some_and(own_node::OwnNode::is_onion);
+    let run_tor = if strict {
+        (force_tor || needs_onion) && args.socks5.is_none()
+    } else {
+        args.tor || args.tx_tor()
+    };
+    let own_tor = match run_tor {
         true => {
             let home = args.base.clone().or_else(|| args.data_dir.clone());
             let dir = desktop::tor_dir(&home.unwrap_or_else(std::env::temp_dir));
-            let tor = tor::Tor::start(&dir).await.unwrap_or_else(|e| panic!("cannot serve Tor's proxy: {e}"));
+            let tor = tor::Tor::start(&dir)
+                .await
+                .unwrap_or_else(|e| panic!("cannot serve Tor's proxy: {e}"));
             Some(Arc::new(tor))
         }
         false => None,
     };
-    if args.tor {
+    if strict {
+        tracing::info!(target: crate::logs::SAFE, "modo nodo propio: todos los datos Bitcoin pasan por el nodo elegido");
+    } else if args.tor {
         tracing::info!(target: crate::logs::SAFE, "modo Tor: los bloques de las wallets y las transacciones salen solo por Tor");
     } else if args.tx_tor() {
         tracing::info!(target: crate::logs::SAFE, "las transacciones salen solo por Tor; los bloques, por la red normal");
     } else if args.tx_clearnet && args.socks5.is_none() && args.network() != "regtest" {
         tracing::warn!(target: crate::logs::SAFE, "transacciones sin Tor: los nodos que las reciben ven la IP de este ordenador");
     }
-    let (tor, tx_tor) = if args.tor { (own_tor, None) } else { (None, own_tor) };
-    let mut state = AppState::new(
+    // An explicitly requested Tor in strict mode carries Kyoto to the single selected peer.
+    // The separate block/transaction clients used in automatic mode choose their own peers.
+    let (strict_transport, tor, tx_tor) = match (strict, args.tor) {
+        (true, _) => (own_tor, None, None),
+        (false, true) => (None, own_tor, None),
+        (false, false) => (None, None, own_tor),
+    };
+    let socks5 = args
+        .socks5
+        .or_else(|| strict_transport.as_ref().map(|t| t.proxy));
+    let mut book = match node_settings.exclusive.clone() {
+        Some(node) => peer_book::PeerBook::restricted(node),
+        None => peer_book::PeerBook::open(
+            args.data_dir
+                .as_deref()
+                .map(|dir| peer_book::path_for(dir, state::network_kind(args.network()))),
+            configured,
+        ),
+    };
+    book.preferred = node_settings.preferred.clone();
+    let mut state = AppState::with_peer_book(
         args.network(),
         &args.rpc_user,
         args.password(),
-        configured,
+        book,
         birthday,
         args.data_dir.clone(),
-        args.socks5,
+        socks5,
     );
     // Headers and filters, the same for every light client, come in the clear; the blocks
     // that matched and the transactions sent, which tell what the wallet holds, only by Tor.
-    let tor_p2p = tor.as_ref().map(|t| Arc::new(tor_p2p::TorP2p::new(t.proxy, state.network_kind, state.peer_book.clone())));
+    let tor_p2p = tor.as_ref().map(|t| {
+        Arc::new(tor_p2p::TorP2p::new(
+            t.proxy,
+            state.network_kind,
+            state.peer_book.clone(),
+        ))
+    });
     if let Some(tor_p2p) = &tor_p2p {
         state.scanner.set_tor(tor_p2p.clone());
     }
     if let Some(t) = &tx_tor {
-        state.scanner.set_tx_tor(Arc::new(tor_p2p::TorP2p::new(t.proxy, state.network_kind, state.peer_book.clone())));
+        state.scanner.set_tx_tor(Arc::new(tor_p2p::TorP2p::new(
+            t.proxy,
+            state.network_kind,
+            state.peer_book.clone(),
+        )));
     }
     state.tor = tor;
     state.tx_tor = tx_tor;
     state.ui_token = args.ui_token.clone();
     state.password_dir = args.password_dir.clone();
+    if args.app {
+        *state.node_settings.get_mut().unwrap() = node_settings;
+        state.node_settings_dir = args.data_dir.clone();
+    }
     let supervised = std::env::var_os("NIDO_SUPERVISED").is_some();
     if let (true, Some(base)) = (args.switchable, args.base.clone()) {
         state.desktop = Some(state::Desktop { base, supervised });
         state.system_tor = desktop::system_tor(std::path::Path::new("/"));
         if let (Some(home), Some(base)) = (std::env::var_os("HOME"), &args.base) {
-            state.tails = desktop::tails_storage(std::path::Path::new("/"), std::path::Path::new(&home), base);
+            state.tails = desktop::tails_storage(
+                std::path::Path::new("/"),
+                std::path::Path::new(&home),
+                base,
+            );
         }
     }
     // The app keeps one password for the wallets of every network; Nido alone, for its data dir.
@@ -315,7 +444,7 @@ async fn main() {
             dirs.push(data_dir.clone());
         }
         let vault = vault::Vault::open(args.base.clone().unwrap_or(data_dir), dirs);
-        if vault.encrypted() {
+        if vault.has_password() {
             logs::keep_safe();
         }
         // Back from a network switch: the Nido before left the key, so no password again.
@@ -346,16 +475,22 @@ async fn main() {
             true => Some(args.filter_store_from),
             false => filter_store::Control::saved_from(&data_dir),
         };
-        if let Some(from) = from {
-            if let Err(e) = control.enable(from).await {
-                tracing::warn!(target: crate::logs::SAFE, "no se pudo encender el almacén de filtros: {e}");
-            }
+        if let Some(from) = from
+            && let Err(e) = control.enable(from).await
+        {
+            tracing::warn!(target: crate::logs::SAFE, "no se pudo encender el almacén de filtros: {e}");
         }
         state.filter_store = Some(control);
     }
     // Meanwhile, look for peers that serve compact filters, so the wallet engine never
     // runs out of them. Behind a proxy, the probes go through it.
-    tokio::spawn(cbf_probe::discover(state.peer_book.clone(), state.network_kind, state.socks5));
+    if !strict {
+        tokio::spawn(cbf_probe::discover(
+            state.peer_book.clone(),
+            state.network_kind,
+            state.socks5,
+        ));
+    }
     let state = Arc::new(state);
     // Wallets imported before the last stop start scanning again, as Core loads its wallets:
     // encrypted ones, once their password is given.
@@ -367,15 +502,37 @@ async fn main() {
         }
     });
 
+    let bind_name = args.listen_host.clone();
+    let allowed = args.rpc_host.clone();
     let app = Router::new()
         .route("/", post(rpc::handle_root).get(ui::index))
         .route("/logo.png", get(ui::logo))
         .route("/logo-vacio.png", get(ui::empty_logo))
         .route("/favicon.png", get(ui::favicon))
         .route("/wallet/{wallet}", post(rpc::handle_wallet))
+        .layer(axum::middleware::from_fn(
+            move |req: axum::extract::Request, next: axum::middleware::Next| {
+                let authority = req
+                    .headers()
+                    .get(axum::http::header::HOST)
+                    .and_then(|v| v.to_str().ok())
+                    .and_then(|s| s.parse().ok())
+                    .or_else(|| req.uri().authority().cloned());
+                let valid = authority
+                    .is_some_and(|host| rpc::accepts_host(&host, bound, &bind_name, &allowed));
+                async move {
+                    use axum::response::IntoResponse;
+                    if valid {
+                        next.run(req).await
+                    } else {
+                        axum::http::StatusCode::MISDIRECTED_REQUEST.into_response()
+                    }
+                }
+            },
+        ))
         .with_state(state.clone());
 
-    tracing::info!(target: crate::logs::SAFE, "neutrino RPC emulator listening on http://{addr} (network={})", args.network());
+    tracing::info!(target: crate::logs::SAFE, "neutrino RPC emulator listening on {url} (network={})", args.network());
     if opens_browser(&args, std::io::stdout().is_terminal()) {
         desktop::open(&url);
     }
@@ -397,18 +554,26 @@ async fn main() {
     tracing::info!(target: crate::logs::SAFE, "Nido se reinicia en la red elegida");
     // The Nido that replaces this one opens the wallets with the key it leaves, encrypted with
     // a secret the two of them alone hold: the window's, or a new one passed down.
-    let secret = state.ui_token.clone().filter(|t| !t.is_empty()).unwrap_or_else(new_secret);
-    if let Some(vault) = &state.vault {
-        if let Err(e) = vault.hand_over(&secret) {
-            tracing::warn!(target: crate::logs::SAFE, "no se pudo pasar la clave de las wallets al nuevo Nido: {e}");
-        }
+    let secret = state
+        .ui_token
+        .clone()
+        .filter(|t| !t.is_empty())
+        .unwrap_or_else(new_secret);
+    if let Some(vault) = &state.vault
+        && let Err(e) = vault.hand_over(&secret)
+    {
+        tracing::warn!(target: crate::logs::SAFE, "no se pudo pasar la clave de las wallets al nuevo Nido: {e}");
     }
     // Into Tails' Persistent Folder: the next start finds it there and keeps using it.
     let move_to = state.move_to.lock().unwrap().take();
     if let (Some(persistent), Some(base)) = (move_to, &args.base) {
         match desktop::move_into(base, &persistent) {
-            Ok(dir) => tracing::info!(target: crate::logs::SAFE, "datos de Nido copiados a la carpeta persistente: {}", dir.display()),
-            Err(e) => tracing::warn!(target: crate::logs::SAFE, "no se pudieron copiar los datos a la carpeta persistente: {e}"),
+            Ok(dir) => {
+                tracing::info!(target: crate::logs::SAFE, "datos de Nido copiados a la carpeta persistente: {}", dir.display())
+            }
+            Err(e) => {
+                tracing::warn!(target: crate::logs::SAFE, "no se pudieron copiar los datos a la carpeta persistente: {e}")
+            }
         }
     }
     if supervised {
@@ -417,8 +582,15 @@ async fn main() {
     }
     // On its own (Nido.app, Nido.exe): start again the same way, on the chosen network.
     // The interface moves its tab to the new address itself.
+    // A child may run immediately. Keep the locks until exit and let only this handover
+    // wait briefly for its predecessor, without allowing concurrent writers.
     let exe = std::env::current_exe().expect("nido's own path");
-    if let Err(e) = std::process::Command::new(exe).args(restart_args(&argv)).env("NIDO_UI_TOKEN", &secret).spawn() {
+    if let Err(e) = std::process::Command::new(exe)
+        .args(restart_args(&argv))
+        .env("NIDO_UI_TOKEN", &secret)
+        .env("NIDO_RESTART_PARENT", std::process::id().to_string())
+        .spawn()
+    {
         tracing::warn!(target: crate::logs::SAFE, "no se pudo volver a arrancar Nido: {e}");
     }
     std::process::exit(0);
@@ -428,13 +600,26 @@ async fn main() {
 mod tests {
     use super::*;
 
+    fn app_with_password(args: Args, env: impl Fn(&str) -> Option<String>) -> Args {
+        let mut args = with_app_defaults(args, env);
+        init_app_password(&mut args);
+        args
+    }
+
     #[test]
     fn app_mode_keeps_the_data_in_the_users_folder_and_opens_the_browser() {
         let args = Args::try_parse_from(["nido", "--app", "--network", "mainnet"]).unwrap();
         let args = with_app_defaults(args, |k| (k == "HOME").then(|| "/home/ana".to_string()));
         assert!(args.app);
-        assert_eq!(args.data_dir, desktop::data_dir("mainnet", |k| (k == "HOME").then(|| "/home/ana".to_string())));
-        assert!(opens_browser(&args, false), "the app opens it even without a terminal");
+        assert_eq!(
+            args.data_dir,
+            desktop::data_dir("mainnet", |k| (k == "HOME")
+                .then(|| "/home/ana".to_string()))
+        );
+        assert!(
+            opens_browser(&args, false),
+            "the app opens it even without a terminal"
+        );
 
         let explicit = Args::try_parse_from(["nido", "--app", "--data-dir", "/srv/nido"]).unwrap();
         let explicit = with_app_defaults(explicit, |_| Some("/home/ana".to_string()));
@@ -453,18 +638,33 @@ mod tests {
         let base = desktop::base_dir(env).unwrap();
 
         let first = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
-        assert_eq!((first.network(), first.port(), first.switchable), ("mainnet", 8335, true));
+        assert_eq!(
+            (first.network(), first.port(), first.switchable),
+            ("mainnet", 8335, true)
+        );
 
         desktop::save_network(&base, "signet").unwrap();
         let args = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
-        assert_eq!((args.network(), args.port(), args.switchable), ("signet", 38335, true));
+        assert_eq!(
+            (args.network(), args.port(), args.switchable),
+            ("signet", 38335, true)
+        );
         assert_eq!(args.data_dir, Some(base.join("signet")));
 
         // Fixed on the command line: the interface may not switch it.
-        let fixed = with_app_defaults(Args::try_parse_from(["nido", "--app", "--network", "mainnet"]).unwrap(), env);
+        let fixed = with_app_defaults(
+            Args::try_parse_from(["nido", "--app", "--network", "mainnet"]).unwrap(),
+            env,
+        );
         assert_eq!((fixed.network(), fixed.switchable), ("mainnet", false));
-        let port = with_app_defaults(Args::try_parse_from(["nido", "--app", "--listen-port", "9000"]).unwrap(), env);
-        assert_eq!((port.network(), port.port(), port.switchable), ("signet", 9000, false));
+        let port = with_app_defaults(
+            Args::try_parse_from(["nido", "--app", "--listen-port", "9000"]).unwrap(),
+            env,
+        );
+        assert_eq!(
+            (port.network(), port.port(), port.switchable),
+            ("signet", 9000, false)
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -477,25 +677,49 @@ mod tests {
             _ => None,
         };
         let base = desktop::base_dir(env).unwrap();
-        let first = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
+        let first = app_with_password(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
         assert_eq!(first.password_dir.clone(), Some(base.clone()));
-        assert_ne!(first.password(), "nido", "a first start gets its own password");
-        assert!(first.password().len() >= 20 && first.password().chars().all(|c| c.is_ascii_alphanumeric()));
-        assert_eq!(desktop::saved_password(&base).as_deref(), Some(first.password()), "and keeps it");
-        let again = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
-        assert_eq!(again.password(), first.password(), "the same on the next start");
+        assert_ne!(
+            first.password(),
+            "nido",
+            "a first start gets its own password"
+        );
+        assert!(
+            first.password().len() >= 20
+                && first.password().chars().all(|c| c.is_ascii_alphanumeric())
+        );
+        assert_eq!(
+            desktop::saved_password(&base).as_deref(),
+            Some(first.password()),
+            "and keeps it"
+        );
+        let again = app_with_password(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
+        assert_eq!(
+            again.password(),
+            first.password(),
+            "the same on the next start"
+        );
         std::fs::remove_dir_all(&root).unwrap();
-        let other = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
+        let other = app_with_password(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
         assert_ne!(other.password(), first.password(), "each install its own");
 
         desktop::save_password(&base, "otra").unwrap();
-        let saved = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
+        let saved = app_with_password(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
         assert_eq!(saved.password(), "otra");
 
-        let given = with_app_defaults(Args::try_parse_from(["nido", "--app", "--rpc-password", "dada"]).unwrap(), env);
-        assert_eq!((given.password(), given.password_dir.clone()), ("dada", None));
-        let plain = with_app_defaults(Args::try_parse_from(["nido"]).unwrap(), env);
-        assert_eq!((plain.password(), plain.password_dir.clone()), ("nido", None));
+        let given = app_with_password(
+            Args::try_parse_from(["nido", "--app", "--rpc-password", "dada"]).unwrap(),
+            env,
+        );
+        assert_eq!(
+            (given.password(), given.password_dir.clone()),
+            ("dada", None)
+        );
+        let plain = app_with_password(Args::try_parse_from(["nido"]).unwrap(), env);
+        assert_eq!(
+            (plain.password(), plain.password_dir.clone()),
+            ("nido", None)
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -510,9 +734,13 @@ mod tests {
         let base = desktop::base_dir(env).unwrap();
         for old in ["signet", "regtest"] {
             std::fs::create_dir_all(base.join(old)).unwrap();
-            let args = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
+            let args = app_with_password(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
             assert_eq!(args.password(), "nido", "{old}");
-            assert_eq!(desktop::saved_password(&base), None, "nothing written for it");
+            assert_eq!(
+                desktop::saved_password(&base),
+                None,
+                "nothing written for it"
+            );
             std::fs::remove_dir_all(base.join(old)).unwrap();
         }
         std::fs::remove_dir_all(&root).unwrap();
@@ -528,9 +756,15 @@ mod tests {
         };
         let base = desktop::base_dir(env).unwrap();
         let tor = |argv: &[&str]| with_app_defaults(Args::try_parse_from(argv).unwrap(), env).tor;
-        assert!(tor(&["nido", "--app"]), "on until the user chooses blocks in the clear");
+        assert!(
+            tor(&["nido", "--app"]),
+            "on until the user chooses blocks in the clear"
+        );
         desktop::save_tor(&base, true).unwrap();
-        assert!(tor(&["nido", "--app"]), "the app starts with Tor once chosen");
+        assert!(
+            tor(&["nido", "--app"]),
+            "the app starts with Tor once chosen"
+        );
         assert!(!tor(&["nido"]), "the app's choice is the app's");
         assert!(tor(&["nido", "--tor"]), "by hand, with the flag");
         desktop::save_tor(&base, false).unwrap();
@@ -538,7 +772,10 @@ mod tests {
         // A choice it cannot read keeps Tor on: better no connection than one without Tor.
         std::fs::write(base.join("tor"), [0xff, 0xfe]).unwrap();
         assert!(tor(&["nido", "--app"]));
-        assert!(Args::try_parse_from(["nido", "--tor", "--socks5", "127.0.0.1:9050"]).is_err(), "one proxy or the other");
+        assert!(
+            Args::try_parse_from(["nido", "--tor", "--socks5", "127.0.0.1:9050"]).is_err(),
+            "one proxy or the other"
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -557,11 +794,24 @@ mod tests {
         desktop::save_system_proxy(&base, Some(tails)).unwrap();
         let app = args(&["nido", "--app"]);
         assert_eq!(app.socks5, Some(tails));
-        assert!(!app.tor, "Nido's own Tor stays off: the system's carries everything");
-        assert!(!app.tx_tor(), "the system's Tor carries the transactions too");
-        assert_eq!(args(&["nido"]).socks5, None, "the app's choice is the app's");
+        assert!(
+            !app.tor,
+            "Nido's own Tor stays off: the system's carries everything"
+        );
+        assert!(
+            !app.tx_tor(),
+            "the system's Tor carries the transactions too"
+        );
+        assert_eq!(
+            args(&["nido"]).socks5,
+            None,
+            "the app's choice is the app's"
+        );
         let other: SocketAddr = "127.0.0.1:19050".parse().unwrap();
-        assert_eq!(args(&["nido", "--app", "--socks5", "127.0.0.1:19050"]).socks5, Some(other));
+        assert_eq!(
+            args(&["nido", "--app", "--socks5", "127.0.0.1:19050"]).socks5,
+            Some(other)
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -574,35 +824,70 @@ mod tests {
             _ => None,
         };
         let base = desktop::base_dir(env).unwrap();
-        let tx_tor = |argv: &[&str]| with_app_defaults(Args::try_parse_from(argv).unwrap(), env).tx_tor();
-        assert!(tx_tor(&["nido", "--network", "signet"]), "in clearnet, transactions still go out through Tor");
-        assert!(!tx_tor(&["nido", "--network", "signet", "--tx-clearnet"]), "unless asked for clearnet");
-        assert!(!tx_tor(&["nido", "--network", "signet", "--tor"]), "Tor mode sends them through its own Tor");
-        assert!(!tx_tor(&["nido", "--network", "signet", "--socks5", "127.0.0.1:9050"]), "the user's proxy carries them");
-        assert!(!tx_tor(&["nido"]), "regtest nodes are local: no Tor exit reaches them");
-        assert!(!tx_tor(&["nido", "--app", "--network", "signet"]), "nothing chosen: the app's Tor mode carries them");
+        let tx_tor =
+            |argv: &[&str]| with_app_defaults(Args::try_parse_from(argv).unwrap(), env).tx_tor();
+        assert!(
+            tx_tor(&["nido", "--network", "signet"]),
+            "in clearnet, transactions still go out through Tor"
+        );
+        assert!(
+            !tx_tor(&["nido", "--network", "signet", "--tx-clearnet"]),
+            "unless asked for clearnet"
+        );
+        assert!(
+            !tx_tor(&["nido", "--network", "signet", "--tor"]),
+            "Tor mode sends them through its own Tor"
+        );
+        assert!(
+            !tx_tor(&["nido", "--network", "signet", "--socks5", "127.0.0.1:9050"]),
+            "the user's proxy carries them"
+        );
+        assert!(
+            !tx_tor(&["nido"]),
+            "regtest nodes are local: no Tor exit reaches them"
+        );
+        assert!(
+            !tx_tor(&["nido", "--app", "--network", "signet"]),
+            "nothing chosen: the app's Tor mode carries them"
+        );
         desktop::save_tor(&base, false).unwrap();
-        assert!(tx_tor(&["nido", "--app", "--network", "signet"]), "blocks in the clear: transactions through Tor until chosen otherwise");
+        assert!(
+            tx_tor(&["nido", "--app", "--network", "signet"]),
+            "blocks in the clear: transactions through Tor until chosen otherwise"
+        );
         desktop::save_tx_tor(&base, false).unwrap();
-        assert!(!tx_tor(&["nido", "--app", "--network", "signet"]), "the app's choice of clearnet");
-        assert!(tx_tor(&["nido", "--network", "signet"]), "the app's choice is the app's");
+        assert!(
+            !tx_tor(&["nido", "--app", "--network", "signet"]),
+            "the app's choice of clearnet"
+        );
+        assert!(
+            tx_tor(&["nido", "--network", "signet"]),
+            "the app's choice is the app's"
+        );
         desktop::save_tx_tor(&base, true).unwrap();
         assert!(tx_tor(&["nido", "--app", "--network", "signet"]));
         // A choice it cannot read keeps Tor: better no send than one without Tor.
         std::fs::write(base.join("tx-tor"), [0xff, 0xfe]).unwrap();
         assert!(tx_tor(&["nido", "--app", "--network", "signet"]));
-        assert!(Args::try_parse_from(["nido", "--tor", "--tx-clearnet"]).is_err(), "Tor mode sends only through Tor");
+        assert!(
+            Args::try_parse_from(["nido", "--tor", "--tx-clearnet"]).is_err(),
+            "Tor mode sends only through Tor"
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn a_plain_start_listens_on_nidos_port_for_its_network() {
-        let port = |argv: &[&str]| with_app_defaults(Args::try_parse_from(argv).unwrap(), |_| None).port();
+        let port =
+            |argv: &[&str]| with_app_defaults(Args::try_parse_from(argv).unwrap(), |_| None).port();
         assert_eq!(port(&["nido"]), 18445, "regtest");
         assert_eq!(port(&["nido", "--network", "mainnet"]), 8335);
         assert_eq!(port(&["nido", "--network", "signet"]), 38335);
         assert_eq!(port(&["nido", "--network", "testnet4"]), 48335);
-        assert_eq!(port(&["nido", "--network", "signet", "--listen-port", "8332"]), 8332);
+        assert_eq!(
+            port(&["nido", "--network", "signet", "--listen-port", "8332"]),
+            8332
+        );
         let plain = with_app_defaults(Args::try_parse_from(["nido"]).unwrap(), |_| None);
         assert_eq!((plain.network(), plain.switchable), ("regtest", false));
     }
@@ -613,7 +898,8 @@ mod tests {
         for _ in 0..3 {
             let next = restart_args(&argv);
             assert_eq!(next, ["--app", "--no-browser"]);
-            let parsed = Args::try_parse_from(std::iter::once("nido".into()).chain(next.clone())).unwrap();
+            let parsed =
+                Args::try_parse_from(std::iter::once("nido".into()).chain(next.clone())).unwrap();
             assert!(parsed.app && parsed.no_browser);
             argv = std::iter::once("nido".into()).chain(next).collect();
         }
@@ -621,8 +907,13 @@ mod tests {
 
     #[test]
     fn without_app_mode_only_a_terminal_opens_the_browser() {
-        let args = with_app_defaults(Args::try_parse_from(["nido"]).unwrap(), |_| Some("/h".to_string()));
-        assert_eq!(args.data_dir, None, "a plain start keeps nothing unless asked");
+        let args = with_app_defaults(Args::try_parse_from(["nido"]).unwrap(), |_| {
+            Some("/h".to_string())
+        });
+        assert_eq!(
+            args.data_dir, None,
+            "a plain start keeps nothing unless asked"
+        );
         assert!(opens_browser(&args, true));
         assert!(!opens_browser(&args, false));
         let quiet = Args::try_parse_from(["nido", "--app", "--no-browser"]).unwrap();
