@@ -17,7 +17,7 @@ use std::time::Duration;
 
 use bdk_kyoto::bip157::tokio::sync::oneshot;
 use bdk_kyoto::builder::Builder;
-use bdk_kyoto::{HashCheckpoint, Info, Requester, TrustedPeer};
+use bdk_kyoto::{HashCheckpoint, Info, Requester};
 use bdk_wallet::bitcoin::bip158::BlockFilter;
 use bdk_wallet::bitcoin::{BlockHash, Network, ScriptBuf, Transaction};
 use bip157::chain::{BlockHeaderChanges, ChainState};
@@ -247,7 +247,7 @@ impl NodeConfig {
         // them. Once every one was tried, it tries them again rather than random addresses,
         // most of which do not serve filters.
         let mut offer = self.peer_book.offer_filter_peers(1 + BOOK_PEERS);
-        if self.socks5.is_some() {
+        if self.socks5.is_some() && self.peer_book.own_node.is_none() {
             offer.through_proxy(self.peer_book.more_onions(&[], peer_book::MORE_ONIONS));
         }
         let mut builder = Builder::new(self.network)
@@ -256,15 +256,9 @@ impl NodeConfig {
         // Route the P2P sync (and the C3 gossip connection) through a SOCKS5 proxy
         // when configured — e.g. Tor at 127.0.0.1:9050, or Nido's own in Tor mode — so the
         // user's IP is not exposed to the filter-serving peers.
-        builder = crate::tor::through(builder, self.socks5, self.network);
+        builder = self.peer_book.configure(builder, self.socks5, self.network, &offer);
         if let Some(proxy) = self.socks5 {
             tracing::info!(target: crate::logs::SAFE, "sync vía SOCKS5 en {proxy}");
-        }
-        for ip in &offer.peers {
-            builder = builder.add_peer(TrustedPeer::from_ip(*ip));
-        }
-        for onion in &offer.onions {
-            builder = builder.add_peer(peer_book::onion_peer(*onion));
         }
         let headers = match (&self.headers, snapshot) {
             (Some(chain), true) => chain.snapshot_from(start.height).await,

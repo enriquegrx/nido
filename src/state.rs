@@ -3,7 +3,9 @@
 //! (phase C2.2) that actually syncs over P2P and backs the read RPCs.
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+#[cfg(test)]
+use std::net::IpAddr;
+use std::net::SocketAddr;
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
@@ -15,7 +17,9 @@ use tokio::sync::RwLock;
 
 use crate::engine::Engine;
 use crate::headers::HeaderChain;
-use crate::peer_book::{self, PeerBook};
+#[cfg(test)]
+use crate::peer_book;
+use crate::peer_book::PeerBook;
 use crate::scanner::Scanner;
 
 /// Regtest genesis block hash (height 0), as returned by `getblockhash 0`.
@@ -30,6 +34,7 @@ pub struct AppState {
     /// The app's folder that keeps the password when its interface may change it: the app
     /// with no password given on the command line or in NIDO_RPC_PASSWORD.
     pub password_dir: Option<PathBuf>,
+    pub node_settings_dir: Option<PathBuf>,
     /// Peers to give each Kyoto node: the `--peers` ones first, then a sample of
     /// those that served filters before.
     pub peer_book: Arc<PeerBook>,
@@ -102,6 +107,7 @@ pub fn network_kind(network: &str) -> Network {
 }
 
 impl AppState {
+    #[cfg(test)]
     pub fn new(
         network: &str,
         user: &str,
@@ -111,17 +117,23 @@ impl AppState {
         data_dir: Option<PathBuf>,
         socks5: Option<SocketAddr>,
     ) -> Self {
+        let book = PeerBook::open(data_dir.as_deref().map(|dir| peer_book::path_for(dir, network_kind(network))), peers);
+        Self::with_peer_book(network, user, pass, book, birthday, data_dir, socks5)
+    }
+
+    pub fn with_peer_book(
+        network: &str, user: &str, pass: &str, book: PeerBook,
+        birthday: Option<(u32, String)>, data_dir: Option<PathBuf>, socks5: Option<SocketAddr>,
+    ) -> Self {
         let network_kind = network_kind(network);
-        let peer_book = Arc::new(PeerBook::open(
-            data_dir.as_deref().map(|dir| peer_book::path_for(dir, network_kind)),
-            peers,
-        ));
+        let peer_book = Arc::new(book);
         Self {
             network: network.to_string(),
             network_kind,
             rpc_user: user.to_string(),
             rpc_password: std::sync::RwLock::new(pass.to_string()),
             password_dir: None,
+            node_settings_dir: None,
             scanner: Scanner::new(network_kind, peer_book.clone(), socks5),
             filter_store: None,
             shutdown: tokio::sync::Notify::new(),

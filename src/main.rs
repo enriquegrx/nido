@@ -17,6 +17,7 @@ mod headers;
 mod logs;
 mod mem;
 mod methods;
+mod own_node;
 mod peer_book;
 mod prefetch;
 mod rpc;
@@ -220,7 +221,9 @@ async fn main() {
     } else {
         std::env::args_os().collect()
     };
-    let args = with_app_defaults(Args::parse_from(&argv), |k| std::env::var(k).ok());
+    let cli = Args::parse_from(&argv);
+    let force_tor = cli.tor;
+    let args = with_app_defaults(cli, |k| std::env::var(k).ok());
     logs::init(args.data_dir.as_deref(), args.app);
 
     let configured: Vec<IpAddr> = args
@@ -258,7 +261,15 @@ async fn main() {
     // wallet asks for and the transactions it sends go through it from the first one on.
     // Outside Tor mode, the same Tor carries only the transactions sent, unless the user
     // chose clearnet for them.
-    let own_tor = match args.tor || args.tx_tor() {
+    let own_node = if args.app {
+        args.data_dir.as_deref().map(own_node::load).transpose()
+            .expect("No se pudo leer la selección del nodo Bitcoin").flatten()
+    } else {
+        None
+    };
+    let strict = own_node.is_some();
+    let run_tor = if strict { force_tor && args.socks5.is_none() } else { args.tor || args.tx_tor() };
+    let own_tor = match run_tor {
         true => {
             let home = args.base.clone().or_else(|| args.data_dir.clone());
             let dir = desktop::tor_dir(&home.unwrap_or_else(std::env::temp_dir));
@@ -267,22 +278,38 @@ async fn main() {
         }
         false => None,
     };
-    if args.tor {
+    if strict {
+        tracing::info!(target: crate::logs::SAFE, "modo nodo propio: todos los datos Bitcoin pasan por el nodo elegido");
+    } else if args.tor {
         tracing::info!(target: crate::logs::SAFE, "modo Tor: los bloques de las wallets y las transacciones salen solo por Tor");
     } else if args.tx_tor() {
         tracing::info!(target: crate::logs::SAFE, "las transacciones salen solo por Tor; los bloques, por la red normal");
     } else if args.tx_clearnet && args.socks5.is_none() && args.network() != "regtest" {
         tracing::warn!(target: crate::logs::SAFE, "transacciones sin Tor: los nodos que las reciben ven la IP de este ordenador");
     }
-    let (tor, tx_tor) = if args.tor { (own_tor, None) } else { (None, own_tor) };
-    let mut state = AppState::new(
+    // An explicitly requested Tor in strict mode carries Kyoto to the single selected peer.
+    // The separate block/transaction clients used in automatic mode choose their own peers.
+    let (strict_transport, tor, tx_tor) = match (strict, args.tor) {
+        (true, _) => (own_tor, None, None),
+        (false, true) => (None, own_tor, None),
+        (false, false) => (None, None, own_tor),
+    };
+    let socks5 = args.socks5.or_else(|| strict_transport.as_ref().map(|t| t.proxy));
+    let book = match own_node {
+        Some(node) => peer_book::PeerBook::restricted(node),
+        None => peer_book::PeerBook::open(
+            args.data_dir.as_deref().map(|dir| peer_book::path_for(dir, state::network_kind(args.network()))),
+            configured,
+        ),
+    };
+    let mut state = AppState::with_peer_book(
         args.network(),
         &args.rpc_user,
         args.password(),
-        configured,
+        book,
         birthday,
         args.data_dir.clone(),
-        args.socks5,
+        socks5,
     );
     // Headers and filters, the same for every light client, come in the clear; the blocks
     // that matched and the transactions sent, which tell what the wallet holds, only by Tor.
@@ -297,6 +324,9 @@ async fn main() {
     state.tx_tor = tx_tor;
     state.ui_token = args.ui_token.clone();
     state.password_dir = args.password_dir.clone();
+    if args.app {
+        state.node_settings_dir = args.data_dir.clone();
+    }
     let supervised = std::env::var_os("NIDO_SUPERVISED").is_some();
     if let (true, Some(base)) = (args.switchable, args.base.clone()) {
         state.desktop = Some(state::Desktop { base, supervised });
@@ -355,7 +385,9 @@ async fn main() {
     }
     // Meanwhile, look for peers that serve compact filters, so the wallet engine never
     // runs out of them. Behind a proxy, the probes go through it.
-    tokio::spawn(cbf_probe::discover(state.peer_book.clone(), state.network_kind, state.socks5));
+    if !strict {
+        tokio::spawn(cbf_probe::discover(state.peer_book.clone(), state.network_kind, state.socks5));
+    }
     let state = Arc::new(state);
     // Wallets imported before the last stop start scanning again, as Core loads its wallets:
     // encrypted ones, once their password is given.

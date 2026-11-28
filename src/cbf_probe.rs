@@ -205,12 +205,12 @@ fn peer_addr(peer: &Target) -> SocketAddr {
     }
 }
 
-// Connect to `peer`, directly or through the SOCKS5 `proxy`; a name needs the proxy.
+// Connect directly or let the SOCKS5 proxy resolve the destination.
 async fn dial(peer: &Target, proxy: Option<SocketAddr>) -> Option<TcpStream> {
     let connect = async {
         match (proxy, peer) {
             (None, Target::Ip(addr)) => TcpStream::connect(addr).await.ok(),
-            (None, Target::Name(..)) => None,
+            (None, Target::Name(name, port)) => TcpStream::connect((name.as_str(), *port)).await.ok(),
             (Some(proxy), peer) => {
                 let mut stream = TcpStream::connect(proxy).await.ok()?;
                 crate::tor_p2p::socks_connect(&mut stream, peer).await.ok()?;
@@ -261,7 +261,12 @@ async fn announces_filters(addr: SocketAddr, network: Network, proxy: Option<Soc
 
 // Open a connection, send our version and read the peer's.
 async fn version_of(addr: SocketAddr, network: Network, proxy: Option<SocketAddr>) -> Option<VersionMessage> {
-    let mut stream = dial(&Target::Ip(addr), proxy).await?;
+    version_at(&Target::Ip(addr), network, proxy).await
+}
+
+pub async fn version_at(target: &Target, network: Network, proxy: Option<SocketAddr>) -> Option<VersionMessage> {
+    let mut stream = dial(target, proxy).await?;
+    let addr = peer_addr(target);
     let magic = Magic::from(network);
     let ours = RawNetworkMessage::new(magic, NetworkMessage::Version(our_version(addr)));
     stream.write_all(&serialize(&ours)).await.ok()?;

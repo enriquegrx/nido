@@ -77,6 +77,14 @@ abras. En macOS, abre Nido con clic derecho → Abrir.
 
 Los puertos son distintos de los de Bitcoin Core para que los dos puedan convivir.
 
+## Conectar tu nodo Bitcoin
+
+En el escritorio 2 de la app, abre **Peers**, selecciona **Solo mi nodo** e introduce
+el nombre o la IP de tu nodo y su puerto P2P (8333 en mainnet). Pulsa **Probar conexión**
+para comprobar la red y los filtros compactos. Al guardar, Nido se reinicia. Usará ese nodo
+para cabeceras, filtros, bloques y transacciones. Si el nodo se desconecta, Nido esperará y
+volverá a intentarlo. La selección se guarda por red.
+
 ## Compilar
 
 Nido está escrito en Rust (edición 2024). El servidor, con la interfaz web incluida, es el binario

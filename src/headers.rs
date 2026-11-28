@@ -16,7 +16,7 @@ use anyhow::{anyhow, Result};
 use bdk_wallet::bitcoin::block::Header;
 use bdk_wallet::bitcoin::{BlockHash, Network};
 use bip157::chain::{BlockHeaderChanges, ChainState, IndexedHeader};
-use bip157::{Builder, Client, Event, HashCheckpoint, TrustedPeer};
+use bip157::{Builder, Client, Event, HashCheckpoint};
 
 use crate::header_store::{self, HeaderStore};
 use crate::peer_book::{self, PeerBook};
@@ -318,7 +318,7 @@ async fn follow(
             (snapshot_root(s.tip(), network), s.tip())
         };
         let snapshot = read(&store).snapshot_to(root, tip.saturating_sub(REFETCH_DEPTH));
-        let required = if network == Network::Regtest { 1 } else { HEADER_PEERS };
+        let required = if network == Network::Regtest || peer_book.own_node.is_some() { 1 } else { HEADER_PEERS };
         // Each new node gets a fresh sample from the book.
         let offer = peer_book.offer(required as usize);
         let mut builder = Builder::new(network)
@@ -326,10 +326,7 @@ async fn follow(
             .required_peers(required)
             .maximum_connection_time(peer_book::ROTATE_AFTER)
             .chain_state(ChainState::Snapshot(snapshot));
-        builder = crate::tor::through(builder, socks5, network);
-        for ip in &offer.peers {
-            builder = builder.add_peer(TrustedPeer::from_ip(*ip));
-        }
+        builder = peer_book.configure(builder, socks5, network, &offer);
         let (node, client) = builder.build();
         let Client { requester, mut info_rx, mut warn_rx, mut event_rx } = client;
         let running = tokio::spawn(node.run());

@@ -587,6 +587,9 @@ const ALLOWED_WHILE_LOCKED: [&str; 5] = ["getappinfo", "unlockwallets", "forgetw
 /// Tor as the interface shows it: whether this run uses it, whether the app starts with it,
 /// and how far it is.
 fn tor_info(state: &AppState) -> Value {
+    if state.peer_book.own_node.is_some() {
+        return json!({"enabled": false, "chosen": true, "level": "own_node", "proxy": state.socks5.is_some()});
+    }
     let saved = state.desktop.as_ref().is_some_and(|d| crate::desktop::saved_tor(&d.base));
     // Outside the app, the command line chose: there is nothing to offer.
     let chosen = state.desktop.as_ref().is_none_or(|d| crate::desktop::tor_level_chosen(&d.base));
@@ -679,28 +682,31 @@ pub async fn dispatch(
     }
     match method {
         // --- node / handshake ---
-        "getnetworkinfo" => Ok(json!({
-            "version": 310100,
-            // Sparrow prints it under "Server Banner" when testing the connection, wrapped to
-            // its box: one paragraph, with no line breaks of ours.
-            "subversion": concat!(
-                "/Nido:", env!("CARGO_PKG_VERSION"), "/\n",
-                "Consulta tu saldo y tus transacciones sin dar tus direcciones a ningún servidor: ",
-                "Nido baja de la red de Bitcoin los filtros compactos de bloques (BIP 157/158) y ",
-                "solo los bloques que pueden ser tuyos. Tus claves nunca salen de Sparrow. ",
-                "Nido es un proyecto de Semilla Bitcoin: semillabitcoin.com"
-            ),
-            "protocolversion": 70016,
-            "localrelay": true,
-            "networkactive": true,
-            "connections": 1,
-            "connections_in": 0,
-            "connections_out": 1,
-            "networks": [],
-            "relayfee": 0.00001000,
-            "incrementalfee": 0.00001000,
-            "warnings": [],
-        })),
+        "getnetworkinfo" => {
+            let connected = if state.peer_book.own_node.is_some() { state.peer_book.connected() } else { 1 };
+            Ok(json!({
+                "version": 310100,
+                // Sparrow prints it under "Server Banner" when testing the connection, wrapped to
+                // its box: one paragraph, with no line breaks of ours.
+                "subversion": concat!(
+                    "/Nido:", env!("CARGO_PKG_VERSION"), "/\n",
+                    "Consulta tu saldo y tus transacciones sin dar tus direcciones a ningún servidor: ",
+                    "Nido baja de la red de Bitcoin los filtros compactos de bloques (BIP 157/158) y ",
+                    "solo los bloques que pueden ser tuyos. Tus claves nunca salen de Sparrow. ",
+                    "Nido es un proyecto de Semilla Bitcoin: semillabitcoin.com"
+                ),
+                "protocolversion": 70016,
+                "localrelay": true,
+                "networkactive": true,
+                "connections": connected,
+                "connections_in": 0,
+                "connections_out": connected,
+                "networks": [],
+                "relayfee": 0.00001000,
+                "incrementalfee": 0.00001000,
+                "warnings": [],
+            }))
+        }
         "getblockchaininfo" => {
             let engs = engines(state).await;
             if let (true, Some(headers)) = (engs.is_empty(), &state.headers) {
@@ -996,6 +1002,32 @@ pub async fn dispatch(
             *live = password.to_string();
             Ok(json!(true))
         }
+        "setownnode" | "testownnode" => {
+            let dir = state.node_settings_dir.as_deref()
+                .ok_or_else(|| RpcError::new(-8, "La selección del nodo requiere la aplicación de escritorio"))?;
+            let value = params.get(0).ok_or_else(|| RpcError::new(-8, "Falta el nodo o null para el modo automático"))?;
+            let node: Option<crate::own_node::OwnNode> = serde_json::from_value(value.clone())
+                .map_err(|e| RpcError::new(-8, &e.to_string()))?;
+            if let Some(node) = &node {
+                node.validate().map_err(|e| RpcError::new(-8, &e.to_string()))?;
+            }
+            if method == "testownnode" {
+                let node = node.ok_or_else(|| RpcError::new(-8, "Introduce el nodo que quieres probar"))?;
+                let version = crate::cbf_probe::version_at(&node.target(), state.network_kind, state.socks5)
+                    .await.ok_or_else(|| RpcError::new(-1, "El nodo no respondió al saludo P2P de esta red"))?;
+                use bdk_wallet::bitcoin::p2p::ServiceFlags;
+                let required = ServiceFlags::NETWORK | ServiceFlags::WITNESS | ServiceFlags::COMPACT_FILTERS;
+                return Ok(json!({"compatible": version.version >= 70016 && version.services.has(required),
+                    "height": version.start_height}));
+            }
+            let restarting = node != state.peer_book.own_node;
+            if restarting {
+                crate::own_node::save(dir, node.as_ref()).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+                state.restart.store(true, std::sync::atomic::Ordering::SeqCst);
+                state.shutdown.notify_one();
+            }
+            Ok(json!({"restarting": restarting}))
+        }
         "getappinfo" => {
             let ports: serde_json::Map<String, Value> = crate::desktop::NETWORKS
                 .iter()
@@ -1007,6 +1039,9 @@ pub async fn dispatch(
                 // Shown in the top bar, so a screenshot tells which version a tester runs.
                 "version": env!("CARGO_PKG_VERSION"),
                 "switchable": state.desktop.is_some(),
+                "node_editable": state.node_settings_dir.is_some(),
+                "node": state.peer_book.own_node,
+                "p2p_port": crate::own_node::default_port(state.network_kind),
                 "password_changeable": state.password_dir.is_some(),
                 "supervised": state.desktop.as_ref().is_some_and(|d| d.supervised),
                 "network": state.network,

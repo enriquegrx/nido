@@ -132,6 +132,7 @@ pub fn onion_peer((key, port): Onion) -> TrustedPeer {
 }
 
 pub struct PeerBook {
+    pub own_node: Option<crate::own_node::OwnNode>,
     path: Option<PathBuf>,
     /// From `--peers`: always offered first, never stored or sampled.
     configured: Vec<IpAddr>,
@@ -168,9 +169,33 @@ impl PeerBook {
                 }
             }
         }
-        let book = PeerBook { path, configured, inner: Mutex::new(Inner { entries, ..Default::default() }) };
+        let book = PeerBook { own_node: None, path, configured, inner: Mutex::new(Inner { entries, ..Default::default() }) };
         book.lock().trim(now);
         book
+    }
+
+    pub fn restricted(node: crate::own_node::OwnNode) -> Self {
+        Self { own_node: Some(node), ..Self::open(None, Vec::new()) }
+    }
+
+    /// Both the headers node and all scanner nodes use the same dial policy.
+    pub fn configure(&self, builder: bip157::Builder, proxy: Option<std::net::SocketAddr>,
+        network: Network, offer: &Offer) -> bip157::Builder {
+        if let Some(node) = &self.own_node {
+            let builder = match proxy {
+                Some(proxy) => builder.socks5_proxy(bip157::Socks5Proxy::new(proxy)),
+                None => builder,
+            };
+            return builder.required_peers(1).add_peer(node.peer()).whitelist_only().retry_whitelist();
+        }
+        let mut builder = crate::tor::through(builder, proxy, network);
+        for ip in &offer.peers {
+            builder = builder.add_peer(TrustedPeer::from_ip(*ip));
+        }
+        for onion in &offer.onions {
+            builder = builder.add_peer(onion_peer(*onion));
+        }
+        builder
     }
 
     /// Peers for a node that needs `required` connections: the configured ones,
@@ -448,14 +473,21 @@ impl Inner {
 /// failed offer for the sampled peers it did not connect to. A node that downloads
 /// `filters` also tells the book whether it has a filter peer.
 pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer, filters: bool) {
-    tokio::time::sleep(PROBE_AFTER).await;
+    if book.own_node.is_none() {
+        tokio::time::sleep(PROBE_AFTER).await;
+    }
     let mut first = true;
     let mut offered = offer.peers.clone();
     let mut offered_onions = offer.onions.clone();
     let mut observed: Option<tokio::time::Instant> = None;
     let mut starved_since: Option<tokio::time::Instant> = None;
     // peer_info fails once the node stops.
-    while let Ok(info) = requester.peer_info().await {
+    while let Ok(mut info) = requester.peer_info().await {
+        if book.own_node.is_some() {
+            // A dial in progress also appears in Kyoto's table. Count the endpoint only
+            // after the peer has announced the services this scan requires.
+            info.retain(|(_, flags)| flags.has(ServiceFlags::NETWORK | ServiceFlags::COMPACT_FILTERS));
+        }
         let now = tokio::time::Instant::now();
         let (fed, serving) = filter_peers(&info);
         if filters {
@@ -465,7 +497,7 @@ pub async fn watch(book: Arc<PeerBook>, requester: Requester, offer: Offer, filt
         // are gone it dials random addresses, most of which serve none: a node left with
         // no filter peer gets more of the book's, and through a proxy more onion ones
         // (the book has none without one).
-        if starved(&mut starved_since, fed, now) {
+        if book.own_node.is_none() && starved(&mut starved_since, fed, now) {
             let more = book.more_filter_peers(offer.node, &offered, MORE_PEERS);
             let onions = if offer.proxied { book.more_onions(&offered_onions, MORE_ONIONS) } else { Vec::new() };
             if !more.is_empty() || !onions.is_empty() {
@@ -579,6 +611,48 @@ fn unix_now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn restricted_node_only_retries_the_selected_address_and_port() {
+        use std::net::SocketAddr;
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let network = Network::Regtest;
+        let target: SocketAddr = "127.0.0.1:29319".parse().unwrap();
+        let book = PeerBook::restricted(crate::own_node::OwnNode {
+            host: target.ip().to_string(), port: target.port(),
+        });
+        let mut offer = PeerBook::open(None, ips(&["127.0.0.2"])).offer(2);
+        offer.through_proxy(vec![([7; 32], 18444)]);
+        let proxy = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let builder = book.configure(bip157::Builder::new(network), Some(proxy.local_addr().unwrap()), network, &offer);
+        let (node, client) = builder.build();
+        let running = tokio::spawn(node.run());
+
+        tokio::time::timeout(Duration::from_secs(12), async {
+            // The first tunnel opens and drops. On the following attempts the proxy
+            // reports connection refused. It never forwards traffic to a real peer.
+            for reply in [0, 5, 5] {
+                let (mut stream, _) = proxy.accept().await.unwrap();
+                let mut greeting = [0; 3];
+                stream.read_exact(&mut greeting).await.unwrap();
+                assert_eq!(greeting, [5, 1, 0]);
+                stream.write_all(&[5, 0]).await.unwrap();
+                let mut header = [0; 4];
+                stream.read_exact(&mut header).await.unwrap();
+                assert_eq!(header, [5, 1, 0, 1], "expected SOCKS CONNECT to the selected IPv4 node");
+                let mut ip = [0; 4];
+                stream.read_exact(&mut ip).await.unwrap();
+                let port = stream.read_u16().await.unwrap();
+                assert_eq!(SocketAddr::from((ip, port)), target);
+                stream.write_all(&[5, reply, 0, 1, 0, 0, 0, 0, 0, 0]).await.unwrap();
+            }
+        }).await.expect("the restricted node must reconnect after disconnect and refusal");
+
+        client.requester.shutdown().unwrap();
+        tokio::time::timeout(Duration::from_secs(2), running).await.unwrap().unwrap().unwrap();
+    }
 
     struct Scratch(PathBuf);
 

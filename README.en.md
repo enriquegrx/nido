@@ -77,6 +77,14 @@ macOS, open it with right-click → Open.
 
 The ports differ from Bitcoin Core's, so both can run side by side.
 
+## Connect your Bitcoin node
+
+On desktop 2, open **Peers**, choose **Only my node** and enter the host or IP address
+of your node and its P2P port (8333 on mainnet). Choose **Test connection** to check the
+network and compact filter support. Saving restarts Nido. Headers, filters, blocks and
+transactions now use that node. If the node disconnects, Nido waits and retries. Each
+Bitcoin network keeps its own setting.
+
 ## Build
 
 Nido is written in Rust (2024 edition). The server, web interface included, is the `neutrino`
