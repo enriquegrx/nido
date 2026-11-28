@@ -1018,6 +1018,8 @@ pub async fn dispatch(
             Ok(info)
         }
         // Nido's own: where the scan of each wallet stands, for a graphical client.
+        "gettransactionactivity" => crate::activity::list(state).await,
+        "gettransactionactivitydetail" => crate::activity::detail(state, params).await,
         "getscanstatus" => {
             let mut out = Vec::new();
             let stored = state.all_descriptors();
@@ -1262,6 +1264,7 @@ pub async fn dispatch(
                 ));
             };
             let old = guard.remove(pos);
+            state.activity.clear();
             old.shutdown().await;
             state.scanner.leave(old.clone());
             // Its descriptors first: if a file cannot be deleted, it still does not come back.
@@ -1789,6 +1792,7 @@ pub async fn dispatch(
             vault
                 .forget()
                 .map_err(|e| RpcError::new(-1, e.to_string()))?;
+            state.activity.clear();
             state.names.reload();
             state.unlocked.notify_one();
             Ok(json!(true))
@@ -2178,15 +2182,20 @@ pub async fn dispatch(
         }
 
         // --- broadcast ---
-        "sendrawtransaction" => broadcast(state, param_str(params, 0)).await,
+        "sendrawtransaction" => {
+            crate::activity::broadcast(
+                state,
+                param_str(params, 0),
+                crate::activity::Origin::CoreRpc,
+            )
+            .await
+        }
 
         other => Err(RpcError::new(-32601, format!("Method not found: {other}"))),
     }
 }
 
-pub(crate) async fn broadcast(state: &AppState, hex: &str) -> Result<Value, RpcError> {
-    let tx: Transaction = consensus::encode::deserialize_hex(hex)
-        .map_err(|e| RpcError::new(-22, format!("TX decode failed: {e}")))?;
+pub(crate) async fn broadcast_signed(state: &AppState, tx: Transaction) -> Result<Value, RpcError> {
     // A transaction that goes through Tor never goes without it: say why it did not go.
     if let Some(tor) = state.tor.as_ref().or(state.tx_tor.as_ref()) {
         match tor.status() {
@@ -3864,6 +3873,8 @@ mod tests {
             "getblockchaininfo",
             "listwallets",
             "getnetworkinfo",
+            "gettransactionactivity",
+            "gettransactionactivitydetail",
             "setwalletspassword",
         ] {
             let err = dispatch(&s, None, method, &json!([])).await.unwrap_err();

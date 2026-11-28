@@ -8,6 +8,8 @@
 // Nido.exe, the Windows app, runs without a console window.
 #![cfg_attr(all(windows, feature = "app"), windows_subsystem = "windows")]
 
+mod activity;
+mod activity_detail;
 mod cbf_probe;
 mod data_lock;
 mod desktop;

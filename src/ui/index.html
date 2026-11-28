@@ -137,6 +137,22 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 .level { margin-top: 12px; }
 .level p { margin: 4px 0 0; color: var(--fg-dim); }
 #ws3 { grid-template-columns: minmax(0, 1fr); }
+#ws4 { grid-template-columns: minmax(0, 1fr) minmax(0, 1.6fr); }
+#activity-list { display: grid; gap: 5px; }
+.activity-row {
+  display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 2px 12px;
+  text-align: left; overflow-wrap: anywhere; color: var(--fg); background: var(--bg-dark);
+  padding: 8px; border: 1px solid var(--muted); cursor: pointer;
+}
+.activity-row:hover, .activity-row[aria-current] { border-color: var(--accent); }
+.activity-fields { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 4px 12px; margin: 0; }
+.activity-fields dt, .activity-row code { color: var(--fg-dim); }
+.activity-fields dd { margin: 0; overflow-wrap: anywhere; }
+.activity-io { padding-inline-start: 2em; }
+.activity-io li { margin: 8px 0; overflow-wrap: anywhere; }
+.activity-io li > * { display: block; }
+#ws4 h2 { margin: 0; font-size: inherit; font-weight: inherit; }
+#ws4 h3 { font-size: inherit; }
 
 .win {
   position: relative; min-height: 0; display: flex; flex-direction: column;
@@ -278,6 +294,7 @@ a.out:hover { text-decoration: underline; }
     <button data-ws="1" aria-controls="ws1"><span class="n">1</span><span class="t">wallets</span></button>
     <button data-ws="2" aria-controls="ws2"><span class="n">2</span><span class="t">nido</span></button>
     <button data-ws="3" aria-controls="ws3"><span class="n">3</span><span class="t">conectar</span></button>
+    <button data-ws="4" aria-controls="ws4"><span class="n">4</span><span class="t">Actividad</span></button>
   </div>
   <span class="ver" id="bar-version"></span>
   <div class="clock" id="clock"></div>
@@ -391,6 +408,26 @@ a.out:hover { text-decoration: underline; }
   </section>
 </main>
 
+<main class="desk" id="ws4">
+  <section class="win" data-win="activity" aria-labelledby="activity-title">
+    <h2 class="title" id="activity-title">Actividad</h2>
+    <div>
+      <button class="key" type="button" id="activity-privacy" aria-pressed="false">Ocultar actividad</button>
+      <span id="activity-network" class="label"></span>
+      <p id="activity-status" role="status"></p>
+      <div id="activity-list"></div>
+    </div>
+  </section>
+  <section class="win" data-win="transaction" aria-labelledby="activity-detail-title">
+    <h2 class="title" id="activity-detail-title" tabindex="-1">Detalle de la transacción</h2>
+    <div>
+      <p class="label">El origen indica por qué conexión llegó el envío a Nido o si la cartera lo detectó durante el escaneo.</p>
+      <p id="activity-detail-status" role="status"></p>
+      <div id="activity-detail"></div>
+    </div>
+  </section>
+</main>
+
 <div class="float" id="help" role="dialog" aria-modal="true" aria-labelledby="help-title">
   <section class="win focus"><div class="title" id="help-title">Ayuda</div>
     <div>
@@ -402,7 +439,7 @@ a.out:hover { text-decoration: underline; }
       </div>
       <div class="section">atajos</div>
       <div class="kv">
-        <span>1 · 2 · 3</span><span>cambiar de escritorio</span>
+        <span>1 · 2 · 3 · 4</span><span>cambiar de escritorio</span>
         <span>j · k · ↑ · ↓</span><span>elegir wallet</span>
         <span>h · l · ← · →</span><span>elegir cuenta de la wallet</span>
         <span>e</span><span>cambiar el nombre de la wallet</span>
@@ -900,6 +937,51 @@ const EN = {
   "Usa una clave pública maestra de una cuenta Electrum de firma única.": "Use the master public key of a single-signature Electrum account.",
   "La clave pública corresponde a otra red de Bitcoin.": "The public key belongs to another Bitcoin network.",
   "El tipo de dirección elegido es incompatible con el prefijo de la clave pública.": "The selected address type conflicts with the public-key prefix.",
+  "Actividad": "Activity",
+  "Variación en las carteras": "Net wallet change",
+  "Entrada coinbase": "Coinbase input",
+  "Red · {network}": "Network · {network}",
+  "Detalle de la transacción": "Transaction details",
+  "Ocultar actividad": "Hide activity",
+  "Mostrar actividad": "Show activity",
+  "Actividad oculta en la vista privada.": "Activity is hidden in private view.",
+  "Retransmitiendo": "Relaying",
+  "Retransmitida": "Relayed",
+  "Fallo de envío": "Relay failed",
+  "Confirmada": "Confirmed",
+  "Sin confirmar": "Unconfirmed",
+  "Reemplazada": "Replaced",
+  "Estado desconocido": "Unknown state",
+  "RPC de Bitcoin Core": "Bitcoin Core RPC",
+  "Detectada por la cartera": "Detected by wallet",
+  "Origen desconocido": "Unknown origin",
+  "Cambio de la cartera": "Wallet change",
+  "Recepción en la cartera": "Wallet receive",
+  "Sin identificar por Nido": "Unrecognized by Nido",
+  "Destino sin clasificar": "Unclassified output",
+  "Sin datos": "Unavailable",
+  "No se pudo cargar el detalle.": "Could not load transaction details.",
+  "Cargando detalle…": "Loading transaction details…",
+  "ID de transacción": "Transaction ID",
+  "Estado": "Status",
+  "Origen de la conexión": "Connection origin",
+  "Último intento de difusión": "Latest broadcast attempt",
+  "Fecha": "Date",
+  "Confirmaciones": "Confirmations",
+  "Comisión": "Fee",
+  "Tasa de comisión": "Fee rate",
+  "Tamaño virtual": "Virtual size",
+  "Entradas": "Inputs",
+  "Salidas": "Outputs",
+  "Salida anterior": "Previous output",
+  "Índice de salida {n}": "Output index {n}",
+  "Dirección desconocida": "Unknown address",
+  "No se pudo cargar la actividad.": "Could not load activity.",
+  "Cargando actividad…": "Loading activity…",
+  "Aún no hay transacciones en esta red.": "No transactions on this network yet.",
+  "Selecciona una transacción para ver sus entradas y salidas.": "Select a transaction to view its inputs and outputs.",
+  "El origen indica por qué conexión llegó el envío a Nido o si la cartera lo detectó durante el escaneo.": "The origin shows which connection submitted the transaction to Nido or whether the wallet detected it while scanning.",
+  "Escritorio 4 · Actividad. Consulta el estado de cada transacción, las entradas, las salidas y la comisión.": "Desktop 4 · Activity. View transaction status, inputs, outputs and fees.",
   "## nodo Bitcoin": "## Bitcoin node",
   "Modo de conexión": "Connection mode",
   "Automático": "Automatic",
@@ -939,7 +1021,7 @@ function t(es, vars) {
 }
 
 // The page's own HTML: the windows the code renders are translated as they are drawn.
-const DRAWN = "#detail, #list, #summary, #chain, #peers, #system, #toasts, #ask-text, #ask-yes, #privacy-system-text, #privacy-use-system, #pick-title, #pick-options, #tray-lang, #welcome-lang, #tray-net, #tray-tor, .credit, #tour-step, #tour-text, #tour-next, script, style";
+const DRAWN = "#activity-list, #activity-status, #activity-detail, #activity-detail-status, #activity-privacy, #detail, #list, #summary, #chain, #peers, #system, #toasts, #ask-text, #ask-yes, #privacy-system-text, #privacy-use-system, #pick-title, #pick-options, #tray-lang, #welcome-lang, #tray-net, #tray-tor, .credit, #tour-step, #tour-text, #tour-next, script, style";
 const spanish = new WeakMap();
 const spanishAttrs = new WeakMap();
 function translateStatic(node) {
@@ -1014,6 +1096,7 @@ function setLanguage(next) {
   renderWallets();
   renderNode();
   renderBar();
+  renderActivity();
   tick();
 }
 
@@ -1032,12 +1115,13 @@ function renderLanguage(box) {
   box.append(row);
 }
 
-async function rpc(method, params = []) {
+async function rpc(method, params = [], signal) {
   // location.origin drops any user:password typed in the URL, which fetch refuses.
   const r = await fetch(`${location.origin}/`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ jsonrpc: "1.0", id: method, method, params }),
+    signal,
   });
   if (r.status === 401) throw new Error(t("La sesión ha caducado: recarga la página para entrar otra vez."));
   if (!r.ok) throw new Error(t("Nido respondió {status}", { status: r.status }));
@@ -1144,7 +1228,7 @@ function describe(w) {
 // --- view state ---
 const view = {
   ws: Number(store.get("nido.ws")) || 1,
-  focus: { 1: "detail", 2: "chain", 3: "connect" },
+  focus: { 1: "detail", 2: "chain", 3: "connect", 4: "activity" },
   selected: store.get("nido.wallet"),
   private: store.get("nido.hideAddress") === "1",
   wallets: [], chain: null, peers: null, filters: null, uptime: 0,
@@ -1158,9 +1242,12 @@ function togglePrivate() {
   view.private = !view.private;
   store.set("nido.hideAddress", view.private ? "1" : "0");
   renderWallets();
+  renderActivity();
+  if (activityVisible()) void refresh();
 }
 
 function setWorkspace(n) {
+  const changed = view.ws !== n;
   view.ws = n;
   store.set("nido.ws", String(n));
   document.querySelectorAll(".desk").forEach((d) => d.classList.toggle("on", d.id === `ws${n}`));
@@ -1171,6 +1258,10 @@ function setWorkspace(n) {
     else b.removeAttribute("aria-current");
   });
   paintFocus();
+  if (changed || n === 4) {
+    renderActivity();
+    if (changed && activityVisible() && view.app) void refresh();
+  }
 }
 
 function paintFocus() {
@@ -1182,6 +1273,208 @@ function setTheme(name, announce) {
   store.set("nido.theme", name);
   if (announce) toast(t("tema: {name}", { name }));
 }
+
+// Clear both rendered and cached wallet data when leaving this view. A request
+// belongs to its controller, so a late response cannot repaint another session.
+const activity = { network: null, events: null, selected: null, detail: null, listRequest: null, detailRequest: null, listError: false, detailError: false, switching: false };
+const activityStates = {
+  relaying: "Retransmitiendo", relayed: "Retransmitida", failed: "Fallo de envío",
+  confirmed: "Confirmada", unconfirmed: "Sin confirmar", replaced: "Reemplazada", unknown: "Estado desconocido",
+};
+const activityOrigins = { electrum: "Electrum", core_rpc: "RPC de Bitcoin Core", wallet: "Detectada por la cartera" };
+const activityRoles = { change: "Cambio de la cartera", receive: "Recepción en la cartera", external: "Sin identificar por Nido", unknown: "Destino sin clasificar" };
+
+function activityVisible() {
+  return view.ws === 4 && !document.hidden && !view.private && !view.locked && !view.stopped && !activity.switching;
+}
+
+function clearActivity() {
+  activity.listRequest?.abort();
+  activity.detailRequest?.abort();
+  Object.assign(activity, { network: null, events: null, selected: null, detail: null, listRequest: null, detailRequest: null, listError: false, detailError: false });
+  $("activity-list").replaceChildren();
+  $("activity-detail").replaceChildren();
+  $("activity-network").textContent = "";
+  $("activity-status").textContent = "";
+  $("activity-detail-status").textContent = "";
+}
+
+function activityLabel(labels, value, fallback) {
+  return t(Object.hasOwn(labels, value) ? labels[value] : fallback);
+}
+
+function activityTime(time) {
+  if (!Number.isFinite(time)) return t("Sin datos");
+  const date = new Date(time * 1000);
+  return Number.isFinite(date.getTime()) ? date.toLocaleString(LOCALE) : t("Sin datos");
+}
+
+function activityNumber(value, unit = "") {
+  return Number.isFinite(value) ? `${num(value)}${unit}` : t("Sin datos");
+}
+
+function renderActivityList() {
+  const list = $("activity-list");
+  const focused = list.contains(document.activeElement) ? document.activeElement.value : null;
+  list.replaceChildren();
+  for (const event of activity.events || []) {
+    const button = el("button", "activity-row");
+    button.type = "button";
+    button.value = event.txid;
+    button.setAttribute("aria-controls", "activity-detail");
+    if (event.txid === activity.selected) button.setAttribute("aria-current", "true");
+    const state = activityLabel(activityStates, event.state, "Estado desconocido");
+    const origin = activityLabel(activityOrigins, event.origin, "Origen desconocido");
+    button.append(el("strong", "", state), el("span", "", origin), el("span", "", activityTime(event.time)),
+      el("code", "", `${event.txid.slice(0, 12)}…${event.txid.slice(-8)}`));
+    if (Number.isFinite(event.net_sat)) button.append(el("span", "", t("Variación en las carteras") + " · " + activityNumber(event.net_sat, " sat")));
+    button.onclick = () => {
+      if (!activityVisible() || activity.selected === event.txid) return;
+      activity.detailRequest?.abort();
+      Object.assign(activity, { selected: event.txid, detail: null, detailError: false, detailRequest: null });
+      renderActivityList();
+      renderActivityDetail();
+      if (window.matchMedia("(max-width: 760px)").matches) $("activity-detail-title").focus();
+      void loadActivityDetail();
+    };
+    list.append(button);
+    if (focused === button.value) button.focus({ preventScroll: true });
+  }
+}
+
+function renderActivityDetail() {
+  const d = activity.detail;
+  const box = $("activity-detail");
+  box.replaceChildren();
+  $("activity-detail-status").textContent = !activity.selected ? (activity.events?.length ? t("Selecciona una transacción para ver sus entradas y salidas.") : "") : activity.detailError ? t("No se pudo cargar el detalle.") : d ? "" : t("Cargando detalle…");
+  if (!d) return;
+  const metadata = el("dl", "activity-fields");
+  const add = (name, value) => metadata.append(el("dt", "", t(name)), el("dd", "", value));
+  add("ID de transacción", d.txid);
+  add("Estado", activityLabel(activityStates, d.state, "Estado desconocido"));
+  add("Origen de la conexión", activityLabel(activityOrigins, d.origin, "Origen desconocido"));
+  add("Fecha", activityTime(d.time));
+  const attempt = d.last_attempt;
+  if (attempt && (attempt.origin !== d.origin || attempt.state !== d.state)) {
+    add("Último intento de difusión", [
+      activityLabel(activityOrigins, attempt.origin, "Origen desconocido"),
+      activityLabel(activityStates, attempt.state, "Estado desconocido"),
+      activityTime(attempt.time),
+    ].join(" · "));
+  }
+  add("Confirmaciones", activityNumber(d.confirmations));
+  add("Comisión", activityNumber(d.fee_sat, " sat"));
+  add("Tasa de comisión", activityNumber(d.fee_rate_sat_vb, " sat/vB"));
+  add("Tamaño virtual", activityNumber(d.vsize, " vB"));
+  box.append(metadata);
+  for (const [field, label] of [["vin", "Entradas"], ["vout", "Salidas"]]) {
+    box.append(el("h3", "section", t(label)));
+    if (!Array.isArray(d[field]) || !d[field].length) {
+      box.append(el("p", "label", t("Sin datos")));
+      continue;
+    }
+    const rows = el("ol", "activity-io");
+    for (const item of d[field]) {
+      const row = el("li");
+      const heading = field === "vin" ? t(item.coinbase ? "Entrada coinbase" : "Salida anterior") : activityLabel(activityRoles, item.role, "Destino sin clasificar");
+      row.append(el("strong", "", heading), el("span", "", activityNumber(item.value_sat, " sat")));
+      if (field === "vin" && item.txid) row.append(el("code", "", `${item.txid}:${activityNumber(item.vout)}`));
+      if (field === "vout" && Number.isInteger(item.n)) row.append(el("span", "label", t("Índice de salida {n}", {n: item.n})));
+      row.append(el("code", "", item.address || t("Dirección desconocida")));
+      const owners = Array.isArray(item.wallets) ? item.wallets : [item.wallet];
+      for (const wallet of owners) if (typeof wallet === "string" && wallet) row.append(el("span", "", wallet));
+      rows.append(row);
+    }
+    box.append(rows);
+  }
+}
+
+function renderActivity() {
+  $("activity-privacy").textContent = t(view.private ? "Mostrar actividad" : "Ocultar actividad");
+  $("activity-privacy").setAttribute("aria-pressed", String(!!view.private));
+  if (!activityVisible()) {
+    clearActivity();
+    if (view.ws === 4 && view.private && !view.locked && !view.stopped) $("activity-status").textContent = t("Actividad oculta en la vista privada.");
+    return;
+  }
+  $("activity-network").textContent = activity.network ? t("Red · {network}", {network: activity.network}) : "";
+  $("activity-status").textContent = activity.listError ? t("No se pudo cargar la actividad.") : activity.events === null
+    ? t("Cargando actividad…") : !activity.events.length ? t("Aún no hay transacciones en esta red.") : "";
+  renderActivityList();
+  renderActivityDetail();
+}
+
+async function loadActivityDetail() {
+  const id = activity.selected;
+  if (!id || activity.detailRequest || !activity.network || !activityVisible()) return;
+  const request = new AbortController();
+  activity.detailRequest = request;
+  const timeout = setTimeout(() => request.abort(), 12000);
+  try {
+    const detail = await rpc("gettransactionactivitydetail", [id], request.signal);
+    if (activity.detailRequest !== request || !activityVisible()) return;
+    if (detail.txid !== id || (detail.network && detail.network !== activity.network)) throw Error();
+    if (activity.detailError || JSON.stringify(detail) !== JSON.stringify(activity.detail)) {
+      activity.detailError = false;
+      activity.detail = detail;
+      renderActivityDetail();
+    }
+  } catch {
+    if (activity.detailRequest !== request || !activityVisible()) return;
+    activity.detail = null;
+    activity.detailError = true;
+    renderActivityDetail();
+  } finally {
+    clearTimeout(timeout);
+    if (activity.detailRequest === request) activity.detailRequest = null;
+  }
+}
+
+async function pollActivity(network) {
+  if (!activityVisible() || !network || network !== view.chain?.chain) {
+    clearActivity();
+    renderActivity();
+    return;
+  }
+  if (activity.network !== network) {
+    clearActivity();
+    activity.network = network;
+    renderActivity();
+  }
+  if (activity.listRequest) return;
+  const request = new AbortController();
+  activity.listRequest = request;
+  const timeout = setTimeout(() => request.abort(), 12000);
+  try {
+    const page = await rpc("gettransactionactivity", [], request.signal);
+    if (activity.listRequest !== request || !activityVisible()) return;
+    if (page.network !== network || !Array.isArray(page.events)) throw Error();
+    let changed = activity.listError || JSON.stringify(page.events) !== JSON.stringify(activity.events);
+    if (activity.selected) {
+      const previous = activity.events?.find(e => e.txid === activity.selected);
+      const current = page.events.find(e => e.txid === activity.selected);
+      if (!current || JSON.stringify(current) !== JSON.stringify(previous)) {
+        activity.detailRequest?.abort();
+        Object.assign(activity, { selected: current?.txid || null, detail: null, detailError: false, detailRequest: null });
+        changed = true;
+      }
+    }
+    activity.listError = false;
+    activity.events = page.events;
+    if (changed) renderActivity();
+    void loadActivityDetail();
+  } catch {
+    if (activity.listRequest !== request || !activityVisible()) return;
+    clearActivity();
+    activity.listError = true;
+    renderActivity();
+  } finally {
+    clearTimeout(timeout);
+    if (activity.listRequest === request) activity.listRequest = null;
+  }
+}
+
+$("activity-privacy").onclick = togglePrivate;
 
 function selectedWallet() {
   return view.wallets.find((w) => w.wallet === view.selected) || view.wallets[0];
@@ -1920,6 +2213,7 @@ function systemName(tor) {
 // Nido is starting again: say so until the app's window opens anew.
 function showRestarting() {
   view.stopped = true;
+  clearActivity();
   clearTimeout(refresh.timer);
   $("tray-status").textContent = t("reiniciando");
   $("system").replaceChildren(el("p", "label", t("Reiniciando Nido…")));
@@ -2284,6 +2578,7 @@ const TOUR = [
   { ws: 1, spot: '[data-win="list"]', text: "Escritorio 1 · wallets. Aquí aparecen las wallets que abras en Sparrow, con su saldo, sus cuentas y cómo va su escaneo. Al terminar esta guía, pulsa ? para ver los atajos de teclado." },
   { ws: 2, spot: '[data-win="system"]', text: "Escritorio 2 · nido. La cadena de bloques, los peers a los que se conecta Nido y sus ajustes: idioma, red, Tor, la contraseña de las wallets y el registro." },
   { ws: 3, spot: "#show-pass", text: "Escritorio 3 · conectar. Los datos que Sparrow necesita para usar Nido. La contraseña está oculta: pulsa el ojo para verla o «copiar» para pegarla en Sparrow." },
+  { ws: 4, spot: "#activity-title", text: "Escritorio 4 · Actividad. Consulta el estado de cada transacción, las entradas, las salidas y la comisión." },
 ];
 function tour(i) {
   view.tour = i < TOUR.length ? i : null;
@@ -2313,6 +2608,7 @@ $("protect-again").addEventListener("keydown", (e) => { if (e.key === "Enter") {
 // Encrypted wallets: only the password opens Nido.
 function showLock(on) {
   view.locked = on;
+  if (on) clearActivity();
   if (setDialog($("lock"), !!on) && on && !view.asking) $("lock-input").focus();
 }
 
@@ -2502,13 +2798,17 @@ async function switchNetwork(net) {
   if (!(await ask(t("Nido se reiniciará en {net}, en el puerto {port}. En Sparrow cambia también a {net} y pon ese puerto.", { net, port }), t("cambiar a {net}", { net })))) return;
   let r;
   try {
+    activity.switching = true;
+    clearActivity();
     r = await rpc("setnetwork", [net]);
   } catch (e) {
+    activity.switching = false;
     toast(e.message, true);
     return;
   }
-  if (!r.restarting) return;
+  if (!r.restarting) { activity.switching = false; return; }
   view.stopped = true;
+  clearActivity();
   clearTimeout(refresh.timer);
   $("tray-status").textContent = t("reiniciando");
   $("system").replaceChildren(el("p", "label", t("Reiniciando Nido en {net}…", { net })));
@@ -2566,6 +2866,7 @@ async function stopNido() {
     return;
   }
   view.stopped = true;
+  clearActivity();
   clearTimeout(refresh.timer);
   $("tray-dot").className = "dot bad";
   $("tray-status").textContent = t("apagado");
@@ -2644,9 +2945,12 @@ document.addEventListener("wheel", (e) => {
 async function refresh() {
   clearTimeout(refresh.timer);
   if (view.stopped) return;
+  const sequence = refresh.sequence = (refresh.sequence || 0) + 1;
   try {
     // Locked, the rest waits for the password.
     const app = await rpc("getappinfo");
+    if (sequence !== refresh.sequence || view.stopped) return;
+    if (activity.network && activity.network !== app.network) clearActivity();
     $("bar-version").textContent = app.version ? `v${app.version}` : "";
     if (app.supervised && view.zoom === undefined) {
       applyZoom(app.zoom || 1);
@@ -2667,6 +2971,7 @@ async function refresh() {
       rpc("getblockchaininfo"), rpc("getscanstatus"), rpc("uptime"), rpc("getpeerstatus"), rpc("getfilterstoreinfo"),
       rpc("getdiskusage"), rpc("getdownloadinfo"),
     ]);
+    if (sequence !== refresh.sequence || view.stopped) return;
     // The language the app keeps wins over this window's own storage.
     if (app.language && app.language !== lang) {
       applyLanguage(app.language);
@@ -2677,13 +2982,16 @@ async function refresh() {
     $("change-pass").hidden = !app?.password_changeable;
     refresh.failed = false;
   } catch (e) {
+    if (sequence !== refresh.sequence || view.stopped) return;
     view.chain = null;
+    clearActivity();
     if (!refresh.failed) toast(e.message === "Failed to fetch" ? t("No se puede hablar con Nido. ¿Sigue encendido?") : e.message, true);
     refresh.failed = true;
   }
   renderWallets();
   renderNode();
   renderBar();
+  if (view.ws === 4) void pollActivity(view.app?.network);
   refresh.timer = setTimeout(refresh, POLL_MS);
 }
 
@@ -2768,7 +3076,7 @@ document.addEventListener("keydown", (e) => {
   if (e.target.closest?.("#node-form, #electrum-form")) return;
   const w = selectedWallet();
   switch (e.key) {
-    case "1": case "2": case "3":
+    case "1": case "2": case "3": case "4":
       setWorkspace(Number(e.key));
       document.querySelector("#ws .on").focus();
       break;
@@ -2778,7 +3086,7 @@ document.addEventListener("keydown", (e) => {
     case "l": case "ArrowRight": if (view.ws === 1) moveAccount(1); break;
     case "e": if (view.ws === 1 && w) { e.preventDefault(); startEdit(w); } break;
     case "c": if (view.ws === 1 && w?.first_address) copy(w.first_address); break;
-    case "o": if (view.ws === 1) togglePrivate(); break;
+    case "o": if (view.ws === 1 || view.ws === 4) togglePrivate(); break;
     case "x": if (view.ws === 1 && w) removeWallet(w); break;
     case "r": if (view.ws === 1 && w && w.start != null && w.full_from != null) scanAll(w); break;
     case "t": {
@@ -2791,14 +3099,19 @@ document.addEventListener("keydown", (e) => {
     default: return;
   }
 });
-document.addEventListener("visibilitychange", () => { if (!document.hidden) refresh(); });
+document.addEventListener("visibilitychange", () => {
+  if (document.hidden) clearActivity();
+  else void refresh();
+});
+window.addEventListener("pagehide", clearActivity);
+window.addEventListener("pageshow", (event) => { if (event.persisted) void refresh(); });
 
 setTheme(THEMES.includes(store.get("nido.theme")) ? store.get("nido.theme") : THEMES[0]);
 applyLanguage(store.get("nido.lang"));
-// #1, #2 or #3 in the URL opens that workspace, so each one can be bookmarked.
+// Each workspace has a bookmarkable URL fragment.
 const fromHash = () => Number(location.hash.slice(1));
-window.addEventListener("hashchange", () => { if ([1, 2, 3].includes(fromHash())) setWorkspace(fromHash()); });
-setWorkspace([1, 2, 3].includes(fromHash()) ? fromHash() : [1, 2, 3].includes(view.ws) ? view.ws : 1);
+window.addEventListener("hashchange", () => { if ([1, 2, 3, 4].includes(fromHash())) setWorkspace(fromHash()); });
+setWorkspace([1, 2, 3, 4].includes(fromHash()) ? fromHash() : [1, 2, 3, 4].includes(view.ws) ? view.ws : 1);
 tick();
 setInterval(tick, 15000);
 refresh();

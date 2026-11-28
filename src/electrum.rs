@@ -389,7 +389,7 @@ impl Session {
                     return Err(accounts.missing("No paired wallet available"));
                 }
                 let hex = args[0].as_str().context("Expected a signed transaction")?;
-                crate::methods::broadcast(state, hex)
+                crate::activity::broadcast(state, hex, crate::activity::Origin::Electrum)
                     .await
                     .map_err(|e| anyhow!(e.message))
             }
@@ -677,7 +677,7 @@ mod tests {
             .unwrap(),
         );
         async fn first_hash(engine: &Engine) -> String {
-            let wallet = engine.electrum_wallet().await;
+            let wallet = engine.read_wallet().await;
             let script = wallet
                 .peek_address(bdk_wallet::KeychainKind::External, 0)
                 .script_pubkey();
@@ -758,7 +758,7 @@ mod tests {
         state.engines.write().await.push(second.clone());
         rbf_support::fund(&first, 7).await;
         let next = first
-            .electrum_wallet()
+            .read_wallet()
             .await
             .latest_checkpoint()
             .insert(rbf_support::block_id(8));

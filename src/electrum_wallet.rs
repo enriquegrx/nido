@@ -136,7 +136,7 @@ impl Snapshot {
         }
         // Release the wallet before any derivation or block downloads. A concurrent
         // change invalidates this generation before it can be published.
-        let wallet = engine.electrum_wallet().await;
+        let wallet = engine.read_wallet().await;
         let tip = wallet.latest_checkpoint().block_id();
         let txs = WalletTx::collect(&wallet)?;
         let mut extend = Vec::new();
@@ -371,7 +371,7 @@ mod tests {
     }
 
     async fn hash_at(engine: &Engine, keychain: KeychainKind, child: u32) -> String {
-        let wallet = engine.electrum_wallet().await;
+        let wallet = engine.read_wallet().await;
         let wire = script_hash(&wallet.peek_address(keychain, child).script_pubkey());
         sha256::Hash::from_byte_array(wire).to_string()
     }
@@ -402,7 +402,7 @@ mod tests {
         let first = Snapshot::load(&engine, &state, &proofs).await.unwrap();
         assert!(first.confirmed_at(&prev.txid).is_some());
         let genesis = engine
-            .electrum_wallet()
+            .read_wallet()
             .await
             .latest_checkpoint()
             .get(0)

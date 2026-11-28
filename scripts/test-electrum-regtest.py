@@ -2,6 +2,7 @@
 """Exercise the embedded server with an actual Electrum wallet on a private regtest."""
 import base64
 import contextlib
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -29,8 +30,8 @@ def allocate_ports(count):
 
 
 class RPC:
-    def __init__(self, port, password):
-        self.url = f"http://127.0.0.1:{port}/"
+    def __init__(self, port, password, path=""):
+        self.url = f"http://127.0.0.1:{port}/{path}"
         self.auth = "Basic " + base64.b64encode(("test:" + password).encode()).decode()
 
     def __call__(self, method, params=()):
@@ -93,6 +94,7 @@ def run(root, electrum_bin):
     data_dir.mkdir()
     (data_dir / "nodo-propio.json").write_text(json.dumps({"host": "127.0.0.1", "port": core_p2p}))
     server = RPC(nido_port, password)
+    sparrow_rpc = RPC(nido_port, password, "wallet/cormorant")
     client = RPC(electrum_rpc, password)
     wallet_file = str(root / "wallet")
     config = root / "electrum"
@@ -141,6 +143,13 @@ def run(root, electrum_bin):
                 history = wallet("onchain_history")
                 assert any(row["txid"] == first for row in history)
                 print("PASS Electrum historical payment, Merkle verification and confirmed balance 12500000 sat", flush=True)
+                def activity_rows(txid):
+                    return [r for r in server("gettransactionactivity")["events"] if r["txid"] == txid]
+
+                incoming, = activity_rows(first)
+                assert incoming["origin"] == "wallet" and incoming["state"] == "confirmed"
+                received = server("gettransactionactivitydetail", [first])
+                assert any(out["address"] == receive and out["role"] == "receive" for out in received["vout"])
                 second = core.pay(wallet("getunusedaddress"), 0.025)
                 wait("live Electrum confirmation", lambda: confirm(second), process=electrum)
                 assert balance() == 15_000_000
@@ -149,10 +158,48 @@ def run(root, electrum_bin):
                 raw = wallet("payto", destination=payee, amount="0.01", fee="0.00001")
                 outgoing = client("broadcast", {"tx": raw})
                 wait("Electrum spend in Core mempool", lambda: outgoing in core.cli("getrawmempool"), process=bitcoind)
+                submitted, = activity_rows(outgoing)
+                assert submitted["origin"] == "electrum"
+                expense = server("gettransactionactivitydetail", [outgoing])
+                assert expense["fee_sat"] == 1000 and expense["vsize"] > 0
+                assert abs(expense["fee_rate_sat_vb"] - 1000 / expense["vsize"]) < 0.000001
+                assert any(out["address"] == payee and out["value_sat"] == 1_000_000 for out in expense["vout"])
+                assert any(out["role"] == "change" for out in expense["vout"])
+                assert all(out["value_sat"] is not None for out in expense["vin"])
+                print("PASS activity recorded the Electrum submission, all known inputs, change and exact 1000 sat fee", flush=True)
                 core.mine(1)
                 wait("Electrum signed spend and change confirmation", lambda: confirm(outgoing), process=electrum)
                 assert balance() == 13_999_000
                 print("PASS live notification, signed spend, Core relay and verified change balance 13999000 sat", flush=True)
+                wait("activity confirmed", lambda: activity_rows(outgoing)[0]["state"] == "confirmed", process=nido)
+                # Exercise the same authenticated Bitcoin Core RPC used by Sparrow. The
+                # synthetic miner signs a transaction not belonging to any Nido wallet.
+                core.mine(2)
+                to_miner = core.cli("getnewaddress", wallet="miner")
+                # Select a mature coinbase never paid to Electrum. Otherwise Core may
+                # spend the just-received payment, whose prevout Nido DOES know.
+                mined = next(coin for coin in core.cli("listunspent", wallet="miner")
+                             if coin["amount"] == 50 and coin["confirmations"] >= 101)
+                input_arg = json.dumps([{"txid": mined["txid"], "vout": mined["vout"]}])
+                raw_external = core.cli("-named", "send", f'outputs={{"{to_miner}": 0.001}}',
+                                        "inputs=" + input_arg, "add_inputs=false", "fee_rate=2",
+                                        "add_to_wallet=false", wallet="miner")["hex"]
+                server("createwallet", ["cormorant"])
+                expected = core.cli("decoderawtransaction", raw_external)["txid"]
+                # Poll just as an open Activity tab would, in parallel with submission.
+                with ThreadPoolExecutor(max_workers=1) as reader:
+                    watching = reader.submit(wait, "activity during relay", lambda: activity_rows(expected))
+                    via_rpc = sparrow_rpc("sendrawtransaction", [raw_external])
+                    assert via_rpc == expected and watching.result()[0]["origin"] == "core_rpc"
+                wait("Core RPC submission received by Bitcoin Core", lambda: via_rpc in core.cli("getrawmempool"), process=bitcoind)
+                recorded, = activity_rows(via_rpc)
+                assert recorded["origin"] == "core_rpc" and recorded["state"] == "relayed"
+                independent = server("gettransactionactivitydetail", [via_rpc])
+                # A real input is known only to the miner, so the bridge cannot quote a fee.
+                assert independent["fee_sat"] is None and independent["fee_rate_sat_vb"] is None
+                assert any(row["address"] == to_miner for row in independent["vout"])
+                assert len(activity_rows(via_rpc)) == 1
+                print("PASS Core RPC submission reached the node and the unresolved fee stayed unknown", flush=True)
                 core.mine(9)
                 wait("wallet tip beyond recent blocks", lambda: wallet("get_tx_status", txid=outgoing)["confirmations"] >= 10, process=electrum)
                 server("stop")
@@ -169,6 +216,9 @@ def run(root, electrum_bin):
                 wallet("load_wallet")
                 wait("restored Electrum history", lambda: all(confirm(t) for t in (first, second, outgoing)), process=electrum)
                 assert balance() == 13_999_000
+                assert not activity_rows(via_rpc)
+                after_restart, = activity_rows(outgoing)
+                assert after_restart["origin"] == "wallet" and after_restart["state"] == "confirmed"
                 print("PASS Nido restart and fresh watch-only Electrum recovery of all three transactions", flush=True)
             server("stop")
             nido.wait(timeout=20)

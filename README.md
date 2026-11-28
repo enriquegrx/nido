@@ -116,6 +116,19 @@ equipo. Las aplicaciones locales pueden consultar las cuentas emparejadas mientr
 esté activo y Nido esté desbloqueado. En el modo **Solo mi nodo**, si tu nodo podado ya descartó
 el bloque de un pago antiguo, Nido no podrá entregar a Electrum la prueba de inclusión de ese pago.
 
+## Actividad de transacciones
+
+En **4 → Actividad** puedes consultar las transacciones de la red seleccionada mientras usas
+Electrum o Sparrow. El origen indica si el envío llegó a Nido por Electrum o por el RPC de Bitcoin
+Core, o si una cartera de Nido detectó la transacción durante el escaneo. **Retransmitida** indica
+que el mecanismo de retransmisión de Nido aceptó el envío. Las confirmaciones se muestran cuando la transacción entra en un bloque.
+
+Selecciona una fila para ver las entradas, salidas, cambio identificado, comisión en sats y tasa
+en sat/vB. «Sin identificar por Nido» indica que ninguna cartera vinculada reconoce esa salida. Si un
+reintento tiene otro origen o resultado, el detalle muestra también su fecha y estado. Algunos
+datos solo están disponibles cuando Nido conoce las salidas anteriores.
+**Ocultar actividad** o la tecla **O** activa la vista privada. La pestaña es de solo lectura.
+
 ## Conectar tu nodo Bitcoin
 
 En el escritorio 2 de la app, abre **Peers**, selecciona **Solo mi nodo** e introduce

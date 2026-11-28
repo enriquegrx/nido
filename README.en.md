@@ -114,6 +114,19 @@ accounts while the server is enabled and Nido is unlocked. In **Only my node** m
 pruned node has discarded the block containing an older payment, Nido cannot supply its
 inclusion proof to Electrum.
 
+## Transaction activity
+
+Open **4 → Activity** to see transactions on the selected network while using Electrum or
+Sparrow. The origin shows whether Electrum or the Bitcoin Core RPC submitted the transaction to
+Nido, or a Nido wallet detected it during a scan. **Relayed** means Nido’s relay accepted the submission.
+Confirmations appear when the transaction is included in a block.
+
+Select a row to see inputs, outputs, identified change, the fee in sats and the fee rate in
+sat/vB. “Unrecognized by Nido” means none of the paired wallets recognizes that output. When a
+retry has a different origin or result, its time and status also appear in the details. Some
+values are available only when Nido knows the previous outputs. **Hide activity** or
+the **O** key enables private view. This tab is read-only.
+
 ## Connect your Bitcoin node
 
 On desktop 2, open **Peers**, choose **Only my node** and enter the host or IP address
