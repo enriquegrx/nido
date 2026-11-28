@@ -2637,38 +2637,82 @@ pub(crate) mod rbf_support {
         OutPoint::new(tx.compute_txid(), 0)
     }
 
-    /// A replaceable spend of `prev` paying 30 000 sat away and the rest, less `fee`, back
-    /// to the wallet's change.
+    /// Sign a replaceable spend with the fixture's deterministic regtest key. BDK verifies
+    /// the witness of wallet-owned inputs before adding an unconfirmed transaction.
     pub async fn spend(engine: &Engine, prev: OutPoint, fee: u64) -> Transaction {
-        let change = engine
-            .wallet
-            .lock()
-            .await
+        use bdk_wallet::bitcoin::{
+            EcdsaSighashType, ScriptBuf, Sequence, Witness,
+            bip32::{ChildNumber, Xpriv},
+            ecdsa,
+            secp256k1::{Message, Secp256k1},
+            sighash::SighashCache,
+        };
+        let wallet = engine.wallet.lock().await;
+        let change = wallet
             .peek_address(KeychainKind::Internal, 0)
             .script_pubkey();
-        let away = bdk_wallet::bitcoin::ScriptBuf::from_hex(
-            "00140000000000000000000000000000000000000001",
-        )
-        .unwrap();
-        Transaction {
+        let prevout =
+            wallet.get_tx(prev.txid).unwrap().tx_node.tx.output[prev.vout as usize].clone();
+        let (keychain, index) = wallet
+            .derivation_of_spk(prevout.script_pubkey.clone())
+            .unwrap();
+        let branch = match keychain {
+            KeychainKind::External => 0,
+            KeychainKind::Internal => 1,
+        };
+        let secp = Secp256k1::new();
+        let key = Xpriv::new_master(Network::Regtest, &[9; 32])
+            .unwrap()
+            .derive_priv(
+                &secp,
+                &[
+                    ChildNumber::from_normal_idx(branch).unwrap(),
+                    ChildNumber::from_normal_idx(index).unwrap(),
+                ],
+            )
+            .unwrap()
+            .private_key;
+        let available = prevout.value.to_sat() - fee;
+        let payment = if available > 30_000 {
+            30_000
+        } else {
+            available / 2
+        };
+        let mut tx = Transaction {
             version: transaction::Version::TWO,
             lock_time: absolute::LockTime::ZERO,
             input: vec![TxIn {
                 previous_output: prev,
-                sequence: bdk_wallet::bitcoin::Sequence::ENABLE_RBF_NO_LOCKTIME,
+                sequence: Sequence::ENABLE_RBF_NO_LOCKTIME,
                 ..Default::default()
             }],
             output: vec![
                 TxOut {
-                    value: Amount::from_sat(30_000),
-                    script_pubkey: away,
+                    value: Amount::from_sat(payment),
+                    script_pubkey: ScriptBuf::from_hex(
+                        "00140000000000000000000000000000000000000001",
+                    )
+                    .unwrap(),
                 },
                 TxOut {
-                    value: Amount::from_sat(20_000 - fee),
+                    value: Amount::from_sat(available - payment),
                     script_pubkey: change,
                 },
             ],
-        }
+        };
+        let hash = SighashCache::new(&tx)
+            .p2wpkh_signature_hash(
+                0,
+                &prevout.script_pubkey,
+                prevout.value,
+                EcdsaSighashType::All,
+            )
+            .unwrap();
+        let sig = ecdsa::Signature::sighash_all(
+            secp.sign_ecdsa(&Message::from_digest(hash.to_byte_array()), &key),
+        );
+        tx.input[0].witness = Witness::p2wpkh(&sig, &key.public_key(&secp));
+        tx
     }
 
     /// `tx` seen unconfirmed at unix time `at`.

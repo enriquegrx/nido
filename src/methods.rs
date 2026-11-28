@@ -4616,7 +4616,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             status,
-            json!({"connected": 1, "known": 1, "filter_peers": 0, "onion_filter_peers": 0, "searching": false, "proxy": false})
+            json!({"connected": 1, "known": 1, "filter_peers": 0, "onion_filter_peers": 0, "searching": false, "proxy": false, "connections": [{"address": "1.2.3.4", "filters": false, "filters_per_second": null, "headers": true}]})
         );
     }
 
