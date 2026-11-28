@@ -13,7 +13,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
-use anyhow::{anyhow, bail, Result};
+use anyhow::{anyhow, bail, Context, Result};
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::Engine as _;
 use bdk_wallet::bitcoin::hashes::{sha256, Hash};
@@ -56,6 +56,9 @@ static LOCKS: RwLock<BTreeMap<PathBuf, Lock>> = RwLock::new(BTreeMap::new());
 #[derive(Serialize, Deserialize)]
 struct Config {
     version: u32,
+    /// A durable marker until wallet files and old private logs have been processed.
+    #[serde(default = "unverified_conversion")]
+    pending: bool,
     m_kib: u32,
     t: u32,
     p: u32,
@@ -64,6 +67,11 @@ struct Config {
     key: String,
     /// CHECK, encrypted with the data key.
     check: String,
+}
+
+// Previous versions never recorded whether conversion and log removal finished.
+fn unverified_conversion() -> bool {
+    true
 }
 
 /// The password given does not open the wallets.
@@ -85,11 +93,15 @@ fn locked() -> io::Error {
 /// A data dir's file, decrypted when it is encrypted.
 pub fn read(path: &Path) -> io::Result<Vec<u8>> {
     let locks = LOCKS.read().unwrap();
+    let lock = path.parent().and_then(|dir| locks.get(dir));
+    if matches!(lock, Some(Lock::Shut)) {
+        return Err(locked());
+    }
     let data = std::fs::read(path)?;
     if !data.starts_with(MAGIC) {
         return Ok(data);
     }
-    match path.parent().and_then(|dir| locks.get(dir)) {
+    match lock {
         Some(Lock::Open(key)) => open(key, &data),
         _ => Err(locked()),
     }
@@ -190,8 +202,11 @@ fn session_key(secret: &str) -> Key {
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
 /// Whether a data dir's file speaks of the wallets, a leftover of a half-done write included.
-fn is_wallet_file(name: &str) -> bool {
-    let name = name.strip_suffix(".tmp").or_else(|| name.strip_suffix(".nuevo")).unwrap_or(name);
+fn is_wallet_file(mut name: &str) -> bool {
+    // Converting a temporary wallet file can itself be interrupted.
+    while let Some(base) = name.strip_suffix(".tmp").or_else(|| name.strip_suffix(".nuevo")) {
+        name = base;
+    }
     if matches!(name, "core-wallets.json" | "wallet-names.json") {
         return true;
     }
@@ -199,13 +214,23 @@ fn is_wallet_file(name: &str) -> bool {
     id.is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-fn wallet_files(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    entries
-        .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_str().is_some_and(is_wallet_file))
-        .map(|e| e.path())
-        .collect()
+fn wallet_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        // The app covers every network, including those never opened.
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(is_wallet_file) {
+            files.push(entry.path());
+        }
+    }
+    // Process a leftover replacement before its original, which reuses that pathname.
+    files.sort_unstable_by(|a, b| b.cmp(a));
+    Ok(files)
 }
 
 /// Write beside `path` first, then rename it over, so a stop never leaves half a file.
@@ -230,18 +255,27 @@ fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
 /// Turn every wallet file of `dirs` encrypted with `to`, or plain without it. Encrypted files
 /// are opened with `from`. Called with the locks held alone.
 fn convert(dirs: &[PathBuf], from: Option<&Key>, to: Option<&Key>) -> Result<()> {
-    for path in dirs.iter().flat_map(|dir| wallet_files(dir)) {
-        let data = std::fs::read(&path)?;
-        let sealed = data.starts_with(MAGIC);
-        let out = match (sealed, from, to) {
-            (true, _, Some(_)) | (false, _, None) => continue,
-            (false, _, Some(to)) => seal(to, &data),
-            (true, Some(from), None) => Zeroizing::new(open(from, &data)?).to_vec(),
-            (true, None, None) => bail!("{path:?} is encrypted and there is no key to open it"),
-        };
-        replace(&path, &out)?;
+    for dir in dirs {
+        for path in wallet_files(dir)? {
+            let data = std::fs::read(&path)?;
+            let sealed = data.starts_with(MAGIC);
+            let out = match (sealed, from, to) {
+                (true, _, Some(_)) | (false, _, None) => continue,
+                (false, _, Some(to)) => seal(to, &data),
+                (true, Some(from), None) => Zeroizing::new(open(from, &data)?).to_vec(),
+                (true, None, None) => bail!("{path:?} is encrypted and there is no key to open it"),
+            };
+            replace(&path, &out)?;
+        }
     }
     Ok(())
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub enum Encryption {
+    Off,
+    Pending,
+    Complete,
 }
 
 /// The encryption of the wallets of one Nido: one password for every data dir it covers.
@@ -256,18 +290,22 @@ impl Vault {
     /// The vault of `dirs`, shut when its wallets are encrypted.
     pub fn open(home: PathBuf, dirs: Vec<PathBuf>) -> Vault {
         let vault = Vault { home, dirs };
-        if vault.encrypted() {
+        if vault.has_password() {
             vault.set(Some(Lock::Shut));
         }
         vault
     }
 
-    /// The data dirs whose wallet files it covers.
-    pub fn dirs(&self) -> &[PathBuf] {
-        &self.dirs
+    pub fn encryption(&self) -> Encryption {
+        match self.config() {
+            Ok(None) => Encryption::Off,
+            Ok(Some(config)) if !config.pending => Encryption::Complete,
+            // Until the config can be read, do not claim that conversion completed.
+            _ => Encryption::Pending,
+        }
     }
 
-    pub fn encrypted(&self) -> bool {
+    pub fn has_password(&self) -> bool {
         self.home.join(CONFIG).exists()
     }
 
@@ -283,7 +321,7 @@ impl Vault {
 
     /// Not encrypted, with wallet files already written in plain text.
     pub fn plain_wallets(&self) -> bool {
-        !self.encrypted() && self.dirs.iter().any(|dir| !wallet_files(dir).is_empty())
+        !self.has_password() && self.dirs.iter().any(|dir| wallet_files(dir).is_ok_and(|files| !files.is_empty()))
     }
 
     /// Encrypted and still waiting for the password.
@@ -321,77 +359,106 @@ impl Vault {
         B64.decode(&config.check).is_ok_and(|check| open(key, &check).is_ok_and(|c| c == CHECK))
     }
 
-    fn write_config(&self, password: &str, key: &Key) -> Result<()> {
+    fn wrapped_config(password: &str, key: &Key, pending: bool) -> Result<Config> {
         let mut salt = [0u8; 16];
         getrandom::fill(&mut salt).expect("no randomness for a salt");
         let (m_kib, t, p) = COST;
-        let config = Config {
+        Ok(Config {
             version: 1,
+            pending,
             m_kib,
             t,
             p,
             salt: B64.encode(salt),
             key: B64.encode(seal(&derive(password, &salt, COST)?, &key[..])),
             check: B64.encode(seal(key, CHECK)),
-        };
+        })
+    }
+
+    fn write_config(&self, config: &Config) -> Result<()> {
         std::fs::create_dir_all(&self.home)?;
-        replace(&self.home.join(CONFIG), serde_json::to_string_pretty(&config)?.as_bytes())?;
+        replace(&self.home.join(CONFIG), serde_json::to_string_pretty(config)?.as_bytes())?;
         Ok(())
     }
 
-    /// Open the wallets with `key`, and encrypt the files an interrupted change left plain.
-    /// They stay open even if that fails: the next unlock tries again.
-    fn unlock_with(&self, key: Key) {
-        let mut locks = LOCKS.write().unwrap();
+    /// Finish an interrupted conversion before reporting success. The wrapped key is already
+    /// durable. An active session keeps writing with it; a new session stays shut on failure.
+    fn finish_encryption(&self, config: &mut Config, key: &Key) -> Result<()> {
+        if let Err(e) = convert(&self.dirs, Some(key), Some(key)) {
+            if !config.pending {
+                // Record a failure discovered when checking a previously completed conversion.
+                config.pending = true;
+                self.write_config(config)?;
+            }
+            return Err(e.context("Wallet file encryption is incomplete"));
+        }
+        if config.pending {
+            crate::logs::keep_safe_and_forget(&self.dirs)
+                .context("Wallet encryption is incomplete: could not remove old wallet logs")?;
+            config.pending = false;
+            self.write_config(config)?;
+        }
+        Ok(())
+    }
+
+    fn unlock_with(&self, locks: &mut BTreeMap<PathBuf, Lock>, mut config: Config, key: Key) -> Result<()> {
+        self.finish_encryption(&mut config, &key)?;
         for dir in &self.dirs {
             locks.insert(dir.clone(), Lock::Open(key.clone()));
         }
-        if let Err(e) = convert(&self.dirs, Some(&key), Some(&key)) {
-            tracing::warn!("no se pudieron cifrar algunos ficheros de las wallets: {e}");
-        }
+        Ok(())
     }
 
     /// Open the wallets with the user's password. Wrong is an error.
     pub fn unlock(&self, password: &str) -> Result<()> {
+        let mut locks = LOCKS.write().unwrap();
         let Some(config) = self.config()? else { return Ok(()) };
-        let key = Self::data_key(&config, password)?.filter(|k| Self::checks(&config, k));
-        match key {
-            Some(key) => {
-                self.unlock_with(key);
-                Ok(())
-            }
-            None => return Err(WrongPassword.into()),
-        }
+        let key = Self::data_key(&config, password)?
+            .filter(|k| Self::checks(&config, k))
+            .ok_or(WrongPassword)?;
+        self.unlock_with(&mut locks, config, key)
     }
 
     /// Encrypt the wallets with `new`, change their password, or decrypt them with `None`.
     /// Encrypted wallets need their `current` password, and must be unlocked.
     pub fn set_password(&self, new: Option<&str>, current: Option<&str>) -> Result<()> {
-        let Some(config) = self.config()? else {
+        let mut locks = LOCKS.write().unwrap();
+        let Some(mut config) = self.config()? else {
             let Some(new) = new else { return Ok(()) };
             let key = random_key();
+            let mut config = Self::wrapped_config(new, &key, true)?;
             // The config first: files encrypted without it would be lost.
-            self.write_config(new, &key)?;
-            self.unlock_with(key);
-            return Ok(());
+            self.write_config(&config)?;
+            crate::logs::keep_safe();
+            for dir in &self.dirs {
+                locks.insert(dir.clone(), Lock::Open(key.clone()));
+            }
+            return self.finish_encryption(&mut config, &key);
         };
-        if self.locked() {
+        if self.dirs.iter().any(|dir| matches!(locks.get(dir), Some(Lock::Shut))) {
             bail!("Nido is locked: unlock it first");
         }
-        let Some(key) = Self::data_key(&config, current.unwrap_or_default())?.filter(|k| Self::checks(&config, k))
-        else {
-            return Err(WrongPassword.into());
-        };
+        let key = Self::data_key(&config, current.unwrap_or_default())?
+            .filter(|k| Self::checks(&config, k))
+            .ok_or(WrongPassword)?;
         match new {
-            Some(new) => self.write_config(new, &key),
+            Some(new) => {
+                if config.pending {
+                    self.finish_encryption(&mut config, &key)?;
+                }
+                self.write_config(&Self::wrapped_config(new, &key, false)?)
+            }
             None => {
-                let mut locks = LOCKS.write().unwrap();
+                config.pending = true;
+                self.write_config(&config)?;
                 // The files first: plain ones are read with or without the config.
                 convert(&self.dirs, Some(&key), None)?;
+                self.skip()?;
                 std::fs::remove_file(self.home.join(CONFIG))?;
                 for dir in &self.dirs {
                     locks.remove(dir);
                 }
+                crate::logs::tell_wallets();
                 Ok(())
             }
         }
@@ -400,8 +467,10 @@ impl Vault {
     /// Delete every wallet file and the password: Nido starts again with no wallets.
     pub fn forget(&self) -> Result<()> {
         let mut locks = LOCKS.write().unwrap();
-        for path in self.dirs.iter().flat_map(|dir| wallet_files(dir)) {
-            std::fs::remove_file(&path)?;
+        for dir in &self.dirs {
+            for path in wallet_files(dir)? {
+                std::fs::remove_file(path)?;
+            }
         }
         for name in [CONFIG, SESSION] {
             match std::fs::remove_file(self.home.join(name)) {
@@ -431,6 +500,7 @@ impl Vault {
     /// Unlock with the data key the previous Nido left, if `secret` opens it. It is used
     /// once: without the secret it is only thrown away.
     pub fn take_over(&self, secret: Option<&str>) -> bool {
+        let mut locks = LOCKS.write().unwrap();
         let path = self.home.join(SESSION);
         let Ok(data) = std::fs::read(&path) else { return false };
         let _ = std::fs::remove_file(&path);
@@ -438,7 +508,10 @@ impl Vault {
         let Ok(Some(config)) = self.config() else { return false };
         match open_key(&session_key(secret), &data).filter(|k| Self::checks(&config, k)) {
             Some(key) => {
-                self.unlock_with(key);
+                if let Err(e) = self.unlock_with(&mut locks, config, key) {
+                    tracing::warn!("no se pudo completar el cifrado de las wallets: {e:#}");
+                    return false;
+                }
                 true
             }
             None => false,
@@ -482,7 +555,7 @@ mod tests {
     const DESC: &str = "wpkh([d34db33f/84h/0h/0h]xpub-de-prueba/0/*)";
 
     fn has_plain(home: &Path, needle: &str) -> bool {
-        ["mainnet", "signet"].iter().flat_map(|n| wallet_files(&home.join(n))).any(|p| {
+        ["mainnet", "signet"].iter().flat_map(|n| wallet_files(&home.join(n)).unwrap()).any(|p| {
             String::from_utf8_lossy(&std::fs::read(p).unwrap()).contains(needle)
         })
     }
@@ -498,9 +571,9 @@ mod tests {
         std::fs::write(home.join("mainnet/headers-bitcoin.dat"), "cabeceras").unwrap();
 
         let v = vault(&home);
-        assert!(!v.encrypted());
+        assert!(!v.has_password());
         v.set_password(Some("secreta"), None).unwrap();
-        assert!(v.encrypted() && !v.locked());
+        assert!(v.has_password() && !v.locked());
         #[cfg(unix)]
         for file in [home.join(CONFIG), wallets.clone()] {
             use std::os::unix::fs::PermissionsExt;
@@ -559,7 +632,7 @@ mod tests {
         let v = vault(&home);
         v.set_password(Some("secreta"), None).unwrap();
         v.set_password(None, Some("secreta")).unwrap();
-        assert!(!v.encrypted() && !v.locked());
+        assert!(!v.has_password() && !v.locked());
         assert_eq!(std::fs::read_to_string(&wallets).unwrap(), DESC);
         assert!(!vault(&home).locked());
     }
@@ -574,11 +647,32 @@ mod tests {
 
         let v = vault(&home);
         v.forget().unwrap();
-        assert!(!v.encrypted() && !v.locked());
-        assert!(wallet_files(&home.join("mainnet")).is_empty() && wallet_files(&home.join("signet")).is_empty());
+        assert!(!v.has_password() && !v.locked());
+        assert!(wallet_files(&home.join("mainnet")).unwrap().is_empty() && wallet_files(&home.join("signet")).unwrap().is_empty());
         assert!(home.join("mainnet/peers-bitcoin.txt").exists(), "public data stays");
         write(&home.join("mainnet/core-wallets.json"), "{}").unwrap();
         assert_eq!(std::fs::read_to_string(home.join("mainnet/core-wallets.json")).unwrap(), "{}");
+    }
+
+    #[test]
+    fn an_older_config_is_checked_once_before_claiming_encryption_completed() {
+        let home = dir();
+        let wallets = home.join("signet/core-wallets.json");
+        let path = home.join(CONFIG);
+        vault(&home).set_password(Some("secreta"), None).unwrap();
+        let mut old: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        old.as_object_mut().unwrap().remove("pending");
+        std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
+        std::fs::write(&wallets, DESC).unwrap();
+        std::fs::write(home.join("mainnet/nido.log"), "private").unwrap();
+
+        let v = vault(&home);
+        assert!(matches!(v.encryption(), Encryption::Pending));
+        v.unlock("secreta").unwrap();
+        assert!(matches!(v.encryption(), Encryption::Complete));
+        assert_eq!(read_to_string(&wallets).unwrap(), DESC);
+        assert!(!has_plain(&home, "xpub-de-prueba"));
+        assert!(!home.join("mainnet/nido.log").exists());
     }
 
     #[test]
@@ -627,6 +721,7 @@ mod tests {
             "0123456789abcdef.json",
             "0123456789abcdef.meta.json",
             "0123456789abcdef.json.nuevo",
+            "0123456789abcdef.json.tmp.nuevo",
         ] {
             assert!(is_wallet_file(name), "{name}");
         }

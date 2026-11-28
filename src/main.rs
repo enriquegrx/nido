@@ -315,7 +315,7 @@ async fn main() {
             dirs.push(data_dir.clone());
         }
         let vault = vault::Vault::open(args.base.clone().unwrap_or(data_dir), dirs);
-        if vault.encrypted() {
+        if vault.has_password() {
             logs::keep_safe();
         }
         // Back from a network switch: the Nido before left the key, so no password again.

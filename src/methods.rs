@@ -950,6 +950,8 @@ pub async fn dispatch(
                 .iter()
                 .map(|n| (n.to_string(), json!(crate::desktop::default_port(n))))
                 .collect();
+            use crate::vault::Encryption;
+            let encryption = state.vault.as_ref().map_or(Encryption::Off, |v| v.encryption());
             Ok(json!({
                 // Shown in the top bar, so a screenshot tells which version a tester runs.
                 "version": env!("CARGO_PKG_VERSION"),
@@ -960,11 +962,12 @@ pub async fn dispatch(
                 "networks": crate::desktop::NETWORKS,
                 "ports": ports,
                 "encryptable": state.vault.is_some(),
-                "encrypted": state.vault.as_ref().is_some_and(|v| v.encrypted()),
+                "encrypted": encryption == Encryption::Complete,
+                "encryptionpending": encryption == Encryption::Pending,
                 "locked": state.locked(),
                 // The app's window offers a password while the wallets have none, until skipped.
                 "offerpassword": state.desktop.as_ref().is_some_and(|d| d.supervised)
-                    && state.vault.as_ref().is_some_and(|v| !v.encrypted() && !v.skipped()),
+                    && encryption == Encryption::Off && state.vault.as_ref().is_some_and(|v| !v.skipped()),
                 "plainwallets": state.vault.as_ref().is_some_and(|v| v.plain_wallets()),
                 "zoom": state.desktop.as_ref().map_or(1.0, |d| crate::desktop::saved_zoom(&d.base)),
                 "language": state.desktop.as_ref().and_then(|d| crate::desktop::saved_language(&d.base)),
@@ -1084,13 +1087,13 @@ pub async fn dispatch(
         }
         // The password of the wallets' files. Wrong is Core's "incorrect passphrase".
         "unlockwallets" => {
-            let Some(vault) = state.vault.as_ref().filter(|_| state.locked()) else {
+            let Some(vault) = state.vault.as_ref().filter(|v| v.locked() || v.encryption() == crate::vault::Encryption::Pending) else {
                 return Ok(json!(true));
             };
             let password = params.get(0).and_then(Value::as_str).unwrap_or_default();
             vault.unlock(password).map_err(|e| match e.is::<crate::vault::WrongPassword>() {
                 true => RpcError::new(-14, "The password is not right"),
-                false => RpcError::new(-1, &e.to_string()),
+                false => RpcError::new(-1, &format!("{e:#}")),
             })?;
             state.names.reload();
             state.unlocked.notify_one();
@@ -1103,23 +1106,11 @@ pub async fn dispatch(
             };
             let new = params.get(0).and_then(Value::as_str).filter(|p| !p.is_empty());
             let current = params.get(1).and_then(Value::as_str);
-            let was_encrypted = vault.encrypted();
-            let changed = vault.set_password(new, current);
-            // Encrypted even if something failed after the key was saved: a safe log from now on.
-            match (was_encrypted, vault.encrypted()) {
-                (false, true) => crate::logs::keep_safe_and_forget(vault.dirs()),
-                (true, false) => crate::logs::tell_wallets(),
-                _ => {}
-            }
-            changed.map_err(|e| match e.is::<crate::vault::WrongPassword>() {
+            vault.set_password(new, current).map_err(|e| match e.is::<crate::vault::WrongPassword>() {
                 true => RpcError::new(-14, "The current password is not right"),
-                false => RpcError::new(-1, &e.to_string()),
+                false => RpcError::new(-1, &format!("{e:#}")),
             })?;
-            if was_encrypted && !vault.encrypted() {
-                // Removed on purpose: the app does not offer it again.
-                vault.skip().map_err(|e| RpcError::new(-1, &e.to_string()))?;
-            }
-            Ok(json!({"encrypted": vault.encrypted()}))
+            Ok(json!({"encrypted": new.is_some()}))
         }
         // "Ahora no" in the app's window: no password, and it is not offered again.
         "skipwalletspassword" => {
@@ -2360,6 +2351,62 @@ mod tests {
         assert_eq!(s.restore_wallets(), vec![("cormorant".to_string(), vec![])]);
         assert_eq!(s.names.get("0123456789abcdef"), Some("Ahorros".to_string()));
         assert_eq!(dispatch(&s, None, "listwallets", &json!([])).await.unwrap(), json!(["cormorant"]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn failed_wallet_encryption_is_reported_and_resumes_with_the_original_password() {
+        let dir = vault_dir("cifrado-pendiente");
+        let state = encryptable(&dir);
+        state.create_wallet("ahorros");
+        let wallets = dir.join("core-wallets.json");
+        let before = std::fs::read(&wallets).unwrap();
+        let obstruction = dir.join("core-wallets.json.nuevo");
+        std::fs::create_dir(&obstruction).unwrap();
+
+        let error = dispatch(&state, None, "setwalletspassword", &json!(["secreta"])).await.unwrap_err();
+        assert_eq!(error.code, -1);
+        let info = dispatch(&state, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["encrypted"], false);
+        assert_eq!(info["encryptionpending"], true);
+        assert_eq!(std::fs::read(&wallets).unwrap(), before);
+        // The current session keeps protecting new writes while a file is still pending.
+        crate::vault::write(&dir.join("wallet-names.json"), b"{}").unwrap();
+        assert_ne!(std::fs::read(dir.join("wallet-names.json")).unwrap(), b"{}");
+        assert_eq!(dispatch(&state, None, "unlockwallets", &json!(["wrong"])).await.unwrap_err().code, -14);
+
+        let state = encryptable(&dir);
+        assert!(state.locked());
+        assert!(crate::vault::read(&wallets).is_err());
+        assert_eq!(dispatch(&state, None, "getappinfo", &json!([])).await.unwrap()["encryptionpending"], true);
+        assert!(dispatch(&state, None, "unlockwallets", &json!(["secreta"])).await.is_err());
+        assert!(state.locked());
+        std::fs::remove_dir(&obstruction).unwrap();
+        dispatch(&state, None, "unlockwallets", &json!(["secreta"])).await.unwrap();
+        assert_eq!(crate::vault::read(&wallets).unwrap(), before);
+        assert_ne!(std::fs::read(&wallets).unwrap(), before);
+        let info = dispatch(&state, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["encrypted"], true);
+        assert_eq!(info["encryptionpending"], false);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn wallet_encryption_retries_removing_private_logs_before_reporting_success() {
+        let dir = vault_dir("registro-pendiente");
+        let state = encryptable(&dir);
+        state.create_wallet("ahorros");
+        let log = dir.join("nido.log");
+        std::fs::create_dir(&log).unwrap();
+        assert!(dispatch(&state, None, "setwalletspassword", &json!(["secreta"])).await.is_err());
+        let info = dispatch(&state, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["encrypted"], false);
+        assert_eq!(info["encryptionpending"], true);
+        std::fs::remove_dir(&log).unwrap();
+        std::fs::write(&log, "old private log").unwrap();
+        dispatch(&state, None, "unlockwallets", &json!(["secreta"])).await.unwrap();
+        assert!(!log.exists());
+        assert_eq!(dispatch(&state, None, "getappinfo", &json!([])).await.unwrap()["encrypted"], true);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

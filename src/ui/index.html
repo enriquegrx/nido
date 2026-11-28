@@ -326,7 +326,7 @@ a.out:hover { text-decoration: underline; }
 <div class="float" id="lock">
   <section class="win focus"><div class="title">nido bloqueado</div>
     <div>
-      <p>Las wallets de Nido están cifradas. Escribe su contraseña para abrirlas.</p>
+      <p id="lock-message">Las wallets de Nido están cifradas. Escribe su contraseña para abrirlas.</p>
       <p><input id="lock-input" type="password" autocomplete="current-password" aria-label="contraseña de las wallets"></p>
       <div class="choices"><button class="key" id="lock-open">abrir</button> <button class="key" id="lock-forget">la he olvidado</button> <button class="key" id="lock-stop">apagar nido</button></div>
     </div>
@@ -693,6 +693,8 @@ const EN = {
   "usar el Tor de {name}": "use {name}'s Tor",
   "reiniciando": "restarting",
   "## contraseña de las wallets": "## password of the wallets",
+  "El cifrado está pendiente. Algunos archivos pueden seguir en claro. Escribe la contraseña de las wallets para reintentar.": "Encryption is incomplete. Some files may still be unencrypted. Enter the wallet password to retry.",
+  "reintentar el cifrado": "retry encryption",
   "Las wallets están cifradas: Nido pide la contraseña cada vez que lo abres. Si la olvidas, solo podrás borrar lo que Nido sabe de ellas y volver a escanearlas.": "The wallets are encrypted: Nido asks for the password every time you open it. If you forget it, you can only delete what Nido knows about them and scan them again.",
   "cambiarla": "change it",
   "quitarla": "remove it",
@@ -1557,10 +1559,27 @@ async function downloadLogs() {
   }
 }
 
+const ENCRYPTION_PENDING = "El cifrado está pendiente. Algunos archivos pueden seguir en claro. Escribe la contraseña de las wallets para reintentar.";
+
 function renderEncryption(box, app) {
   box.append(el("div", "hr"), el("div", "section", t("## contraseña de las wallets")));
   const row = el("div", "choices");
-  if (app.encrypted) {
+  if (app.encryptionpending) {
+    box.append(el("p", "notice", t(ENCRYPTION_PENDING)));
+    const retry = el("button", "key", t("reintentar el cifrado"));
+    retry.onclick = async () => {
+      const password = await ask(t("Contraseña actual de las wallets."), t("seguir"), true);
+      if (password === null) return;
+      try {
+        await rpc("unlockwallets", [password]);
+        toast(t("Wallets cifradas"));
+      } catch (e) {
+        toast(e.message === "The password is not right" ? t("Esa no es la contraseña") : e.message, true);
+      }
+      refresh();
+    };
+    row.append(retry);
+  } else if (app.encrypted) {
     box.append(el("p", "label", t("Las wallets están cifradas: Nido pide la contraseña cada vez que lo abres. Si la olvidas, solo podrás borrar lo que Nido sabe de ellas y volver a escanearlas.")));
     const change = el("button", "key", t("cambiarla"));
     change.onclick = changeWalletsPassword;
@@ -2070,6 +2089,7 @@ async function refresh() {
       $("zoom-keys").textContent = /Mac/.test(navigator.platform) ? "⌘ + · − · 0" : "ctrl + · − · 0";
       $("zoom-keys").hidden = $("zoom-help").hidden = false;
     }
+    $("lock-message").textContent = t(app.encryptionpending ? ENCRYPTION_PENDING : "Las wallets de Nido están cifradas. Escribe su contraseña para abrirlas.");
     showLock(app.locked);
     if (app.locked) {
       view.app = app;

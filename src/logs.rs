@@ -194,15 +194,17 @@ pub fn keep_safe() {
 
 /// The wallets were just encrypted: from now on log only the `SAFE` lines, and delete the logs
 /// of `dirs`, which told about the wallets, starting the open one again empty.
-pub fn keep_safe_and_forget(dirs: &[PathBuf]) {
+pub fn keep_safe_and_forget(dirs: &[PathBuf]) -> std::io::Result<()> {
     let mut file = FILE.lock().unwrap();
     set(&SAFE_ONLY, true);
     // Closed before it is deleted: Windows deletes no open file.
     let path = file.take().map(|(path, _)| path);
-    for dir in dirs {
-        let _ = std::fs::remove_file(dir.join(NAME));
-    }
+    let removed = dirs.iter().try_for_each(|dir| match std::fs::remove_file(dir.join(NAME)) {
+        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+        _ => Ok(()),
+    });
     *file = path.and_then(|path| open(&path).map(|f| (path, f)));
+    removed
 }
 
 /// The wallets' password was removed: the log tells about them again.
