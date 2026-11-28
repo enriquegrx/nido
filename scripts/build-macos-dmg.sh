@@ -9,7 +9,7 @@
 # Output: app/target/universal-apple-darwin/release/bundle/dmg/*.dmg
 set -euo pipefail
 cd "$(dirname "$0")/.."
-TAURI_CLI="@tauri-apps/cli@2.12.4"
+TAURI_CLI="@tauri-apps/cli@2.12.6"
 # Rust embeds the source paths of every crate (panic messages): without this the binaries
 # carry the builder's home folder, and with it their macOS user name.
 export RUSTFLAGS="${RUSTFLAGS:-} --remap-path-prefix=$HOME=/home/builder --remap-path-prefix=$PWD=/src"
