@@ -51,6 +51,10 @@ zeroize = "1.9.2"
 [patch.crates-io]
 # Arti 0.48.0 plus the upstream rusqlite bound fix (see vendor/tor-dirmgr/UPSTREAM.md).
 tor-dirmgr = { path = "vendor/tor-dirmgr" }
+# Local Arti 0.48 port to the patched RSA 0.10 API.
+tor-llcrypto = { path = "vendor/tor-llcrypto" }
+tor-key-forge = { path = "vendor/tor-key-forge" }
+ssh-key-fork-arti = { path = "vendor/ssh-key-fork-arti" }
 bip157 = { git = "https://github.com/enriquegrx/kyoto", rev = "797d5fe5017604de8a7856cc18c273fbf29343a2" }
 
 # malloc_trim: hand freed memory back to the OS after replacing a Kyoto node.

@@ -1,4 +1,4 @@
-"""Check the published directory-manager release underlying Nido's local SQLite backport."""
+"""Check the published crates underlying Nido's local Arti patches."""
 
 import hashlib
 import json
@@ -10,7 +10,12 @@ import tomllib
 from urllib.request import urlopen
 
 
-UPSTREAM_SHA256 = "86f7ac56b491b26a6f2b73f0f16fa7a0c66b507163e0f0ed850334b86169b326"
+UPSTREAM_SHA256 = {
+    "tor-dirmgr": "86f7ac56b491b26a6f2b73f0f16fa7a0c66b507163e0f0ed850334b86169b326",
+    "tor-llcrypto": "2d0ec60b9eb029431cc291445b8da36f64c2ed50c6456f6d2c41124089f5852f",
+    "tor-key-forge": "1be620a97a815e7dfb7d720445e9318537f2c17b31c1efbad60812fe61095c5b",
+    "ssh-key-fork-arti": "433782176b73ea7907763dc314c4a17438a231864d4aa683ba47c07c1cf0a388",
+}
 CRATES_IO = "registry+https://github.com/rust-lang/crates.io-index"
 
 
@@ -35,9 +40,12 @@ def audit_published_package(name, version, checksum):
 
 
 if __name__ == "__main__":
-    manifest = Path(__file__).resolve().parents[1] / "vendor/tor-dirmgr/Cargo.toml"
-    with manifest.open("rb") as data:
-        package = tomllib.load(data)["package"]
-    if package["name"] != "tor-dirmgr":
-        raise ValueError("Expected a vendored tor-dirmgr release")
-    sys.exit(audit_published_package(package["name"], package["version"], UPSTREAM_SHA256))
+    vendor = Path(__file__).resolve().parents[1] / "vendor"
+    results = []
+    for name, checksum in UPSTREAM_SHA256.items():
+        with (vendor / name / "Cargo.toml").open("rb") as data:
+            package = tomllib.load(data)["package"]
+        if package["name"] != name:
+            raise ValueError(f"Expected a vendored {name} release")
+        results.append(audit_published_package(name, package["version"], checksum))
+    sys.exit(max(results))

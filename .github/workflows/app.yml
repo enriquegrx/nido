@@ -15,6 +15,7 @@ on:
       - "app/**"
       - "src/**"
       - "vendor/**"
+      - "scripts/test-tor-live*"
       - "Cargo.toml"
       - "Cargo.lock"
 
@@ -215,6 +216,21 @@ jobs:
           rpc 8335 stop
           gone
           ls -R "$LOCALAPPDATA/Nido"
+      - name: Verify live Tor with the Windows MSI sidecar
+        shell: pwsh
+        timeout-minutes: 20
+        run: |
+          $msi = Get-Item app/target/release/bundle/msi/*.msi
+          $dest = Join-Path $env:RUNNER_TEMP 'nido-msi-tor'
+          $extract = Start-Process msiexec.exe -ArgumentList "/a `"$($msi.FullName)`" /qn TARGETDIR=`"$dest`"" -Wait -PassThru
+          if ($extract.ExitCode -ne 0) { throw "MSI extraction failed ($($extract.ExitCode))" }
+          $service = @(Get-ChildItem $dest -Recurse -File -Filter nido.exe)
+          if ($service.Count -ne 1) { throw 'Expected one Nido service in the MSI' }
+          $env:NEUTRINO_BIN = $service[0].FullName
+          $hash = (Get-FileHash $env:NEUTRINO_BIN -Algorithm SHA256).Hash
+          if ($hash -ne (Get-FileHash app/binaries/nido-x86_64-pc-windows-msvc.exe).Hash) { throw 'MSI sidecar differs from build' }
+          Write-Output "MSI sidecar SHA256 $hash"
+          ./scripts/test-tor-live-windows.ps1
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nido-app-windows
@@ -240,7 +256,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev \
-            libssl-dev libxdo-dev file libfuse2 xvfb python3-xlib
+            libssl-dev libxdo-dev file libfuse2 xvfb python3-xlib lsof
       - name: Build nido as the app's sidecar
         run: |
           cargo build --release --locked
@@ -369,6 +385,13 @@ jobs:
           grep -qF "Exec=\"$PWD/$appimage\"" ~/.local/share/applications/nido-appimage.desktop
           test -s ~/.local/share/icons/hicolor/256x256/apps/nido-appimage.png
           ls -R "$data"
+      - name: Verify live Tor with the installed Linux deb sidecar
+        timeout-minutes: 20
+        env:
+          NEUTRINO_BIN: /usr/bin/nido
+        run: |
+          sha256sum "$NEUTRINO_BIN"
+          bash scripts/test-tor-live.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: nido-app-linux

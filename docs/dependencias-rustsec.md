@@ -38,6 +38,25 @@ Se hizo una compilación adicional en una copia temporal de los tres padres de R
 
 Los avisos de mantenimiento del nodo corresponden a [bincode](https://rustsec.org/advisories/RUSTSEC-2025-0141.html), [chrono](https://rustsec.org/advisories/RUSTSEC-2026-0543.html), [humantime](https://rustsec.org/advisories/RUSTSEC-2026-0542.html) y [paste](https://rustsec.org/advisories/RUSTSEC-2024-0436.html). La app mantiene el aviso de chrono.
 
+## Ensayo de Arti con RSA 0.10
+
+La rama `ensayo/arti-rsa-0.10` parte de Nido `6ede460`. Los resultados de las secciones anteriores describen la compilación anterior al ensayo. En esta rama, el servicio resuelve una única versión de `rsa`, la 0.10.0, y su aritmética usa `crypto-bigint 0.7.11`. La versión 0.5.5 de `crypto-bigint` sigue en el lock por las curvas opcionales de SSH. El árbol de dependencias de compilación está vacío para 0.5.5 en el perfil de Nido. [Aviso de RSA](https://rustsec.org/advisories/RUSTSEC-2023-0071.html) · [Aviso de crypto-bigint](https://rustsec.org/advisories/RUSTSEC-2026-0387.html)
+
+Las tres copias en `vendor` proceden de los paquetes publicados `tor-llcrypto 0.48.0`, `tor-key-forge 0.48.0` y `ssh-key-fork-arti 0.6.7`. Los dos primeros corresponden al commit `7c038125baef924a4bf287429c192c5af606f79c` de Arti. El paquete SSH declara `247ba8a90315089926cd4b67c786c8f901493dea` como revisión de origen. La CI verifica las sumas de los archivos publicados y consulta sus identidades en RustSec. [tor-llcrypto](https://crates.io/crates/tor-llcrypto/0.48.0) · [tor-key-forge](https://crates.io/crates/tor-key-forge/0.48.0) · [ssh-key-fork-arti](https://crates.io/crates/ssh-key-fork-arti/0.6.7)
+
+El cambio conserva la codificación PKCS#1 de las identidades de Tor y el formato OpenSSH del almacén de claves. La verificación está dirigida al cliente integrado de Nido con soporte de servicios onion. Para repetir la prueba contra la red Tor pública en macOS o Linux, se necesitan `curl`, `lsof` y Python 3.
+
+```sh
+cargo build --locked --features app --bin neutrino
+bash scripts/test-tor-live.sh
+```
+
+La prueba arranca Nido en regtest con un directorio temporal. Comprueba la salida HTTPS con el verificador de Tor Project, accede a su dirección onion v3, cierra el proceso y repite ambas conexiones después de reabrir la caché. Si Cargo utiliza un directorio de compilación personalizado, se puede indicar la ruta del ejecutable con `NEUTRINO_BIN`.
+
+En Windows, PowerShell 7.4 o superior permite repetir la misma prueba con `./scripts/test-tor-live-windows.ps1 -Binary ./target/debug/neutrino.exe`. El flujo `app` de esta rama ejecuta la prueba sobre el servicio extraído del MSI en Windows y sobre el servicio instalado desde el paquete Debian en Ubuntu.
+
+El 28 de noviembre de 2026 se ejecutó en macOS con el binario de referencia y con el del ensayo. En ambos arranques de cada binario, el verificador devolvió `IsTor=true` y el servicio onion respondió HTTP 200. El port también verificó cinco firmas históricas de relés de Tor. Para el almacén de claves se comprobó la reapertura de una identidad de 1024 bits y la interoperabilidad con una clave OpenSSH de 2048 bits.
+
 ## Verificación
 
 El workflow `RustSec` actualiza la base y revisa ambos locks en cada push, PR y ejecución semanal. Conserva todos los avisos y falla ante vulnerabilidades o paquetes retirados. Con la resolución de esta revisión el servicio sigue dando error por los dos avisos indicados. El trabajo recoge también el resultado de la app cuando falla el servicio.
