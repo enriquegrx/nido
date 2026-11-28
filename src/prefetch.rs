@@ -146,8 +146,15 @@ mod tests {
         }
         let (first, _) = prefetch.pop(Some).unwrap();
         prefetch.push_front(first);
-        assert_eq!(prefetch.hashes().collect::<Vec<_>>(), vec![hash(1), hash(2), hash(3)]);
-        assert_eq!(prefetch.pop(Some), Some((hash(1), None)), "asked for again when applied");
+        assert_eq!(
+            prefetch.hashes().collect::<Vec<_>>(),
+            vec![hash(1), hash(2), hash(3)]
+        );
+        assert_eq!(
+            prefetch.pop(Some),
+            Some((hash(1), None)),
+            "asked for again when applied"
+        );
     }
 
     #[test]
@@ -177,7 +184,13 @@ mod tests {
             Some((h, true))
         });
         assert_eq!(requested, vec![hash(0)], "the window holds the first two");
-        assert_eq!(prefetch.pop_ready(came, |h| Some((h, false))), Some((hash(0), hash(0))));
-        assert_eq!(prefetch.hashes().collect::<Vec<_>>(), vec![hash(1), hash(2), hash(3), hash(4)]);
+        assert_eq!(
+            prefetch.pop_ready(came, |h| Some((h, false))),
+            Some((hash(0), hash(0)))
+        );
+        assert_eq!(
+            prefetch.hashes().collect::<Vec<_>>(),
+            vec![hash(1), hash(2), hash(3), hash(4)]
+        );
     }
 }

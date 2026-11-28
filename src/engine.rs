@@ -8,23 +8,23 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use bdk_kyoto::{HashCheckpoint, Requester};
-use bdk_wallet::bitcoin::hashes::{sha256, Hash};
-use bdk_wallet::bitcoin::{consensus, Address, BlockHash, Network, Transaction, Txid};
+use bdk_wallet::bitcoin::hashes::{Hash, sha256};
+use bdk_wallet::bitcoin::{Address, BlockHash, Network, Transaction, Txid, consensus};
 use bdk_wallet::chain::{ChainPosition, ConfirmationBlockTime, Indexer, Merge};
 use bdk_wallet::{ChangeSet, KeychainKind, Wallet};
 
 use tokio::sync::Mutex;
 
 use crate::tor_p2p::TorP2p;
-use crate::wallet_scan::{ScanRanges, WalletScan};
 #[cfg(test)]
 use crate::wallet_scan::DescriptorRange;
+use crate::wallet_scan::{ScanRanges, WalletScan};
 
 /// Blocks a scan resumes below a saved tip, in case that tip was reorganized away.
 const REORG_DEPTH: usize = 7;
@@ -183,8 +183,13 @@ pub struct Engine {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum FirstSync {
     /// Not synced a first time yet, after `secs` in Nido runs before this one.
-    Pending { secs: u64 },
-    Done { secs: u64, tor: bool },
+    Pending {
+        secs: u64,
+    },
+    Done {
+        secs: u64,
+        tor: bool,
+    },
     /// Imported before Nido kept it.
     Unknown,
 }
@@ -226,7 +231,10 @@ pub struct Gap {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum SyncProblem { InvalidChain, Persistence }
+pub enum SyncProblem {
+    InvalidChain,
+    Persistence,
+}
 
 #[derive(Debug)]
 pub enum UpdateError {
@@ -241,12 +249,18 @@ pub enum UpdateError {
 pub enum ScanState {
     Failed(SyncProblem),
     /// Checked by the shared scan, which has not reached the tip for it yet.
-    Scanning { from: u32, height: u32, tip: u32 },
+    Scanning {
+        from: u32,
+        height: u32,
+        tip: u32,
+    },
     /// Waiting for its turn to fill the stretch below the shared scan.
     Queued(Gap),
     /// Filling that stretch now.
     Filling(Gap),
-    Synced { tip: u32 },
+    Synced {
+        tip: u32,
+    },
 }
 
 /// The file a wallet is saved to and the aggregate ChangeSet rewritten into it.
@@ -272,7 +286,8 @@ impl Engine {
         let chg: &'static str = Box::leak(change.to_string().into_boxed_str());
 
         // Persist file for this descriptor pair, if a data dir is configured.
-        let persist_path: Option<PathBuf> = data_dir.map(|dir| dir.join(format!("{}.json", wallet_key(ext))));
+        let persist_path: Option<PathBuf> =
+            data_dir.map(|dir| dir.join(format!("{}.json", wallet_key(ext))));
         // A persisted state only covers history from the height its scan started at. If
         // the requested start is earlier (the user set an earlier birthday), discard it
         // and recover from the new start instead.
@@ -280,9 +295,14 @@ impl Engine {
         let mut resume = persist_path.as_ref().is_some_and(|p| p.exists());
         // A pre-range checkpoint or an expanded interval has unexamined history. Keep the
         // BDK graph, including known transactions, but replay the filters from the birthday.
-        let old_ranges = persist_path.as_deref().and_then(read_meta)
-            .and_then(|meta| serde_json::from_value::<ScanRanges>(meta.get("ranges")?.clone()).ok());
-        let replay = resume && !old_ranges.is_some_and(|old| old.into_iter().zip(ranges).all(|(a, b)| a.covers(b)));
+        let old_ranges = persist_path
+            .as_deref()
+            .and_then(read_meta)
+            .and_then(|meta| {
+                serde_json::from_value::<ScanRanges>(meta.get("ranges")?.clone()).ok()
+            });
+        let replay = resume
+            && !old_ranges.is_some_and(|old| old.into_iter().zip(ranges).all(|(a, b)| a.covers(b)));
         let start_cp = if replay && persisted_start.is_none_or(|h| h < start_cp.height) {
             // A repeated "now" can resolve later than the original birthday. Old files only
             // store its height, so use a known earlier checkpoint when its hash is unknown.
@@ -296,16 +316,28 @@ impl Engine {
         }
         // A pass stopped halfway: the saved wallet holds what it applied, the checkpoint
         // where it was. Dropped with the state it belongs to.
-        let checkpoint = if resume && !replay { persist_path.as_deref().and_then(read_checkpoint) } else { None };
+        let checkpoint = if resume && !replay {
+            persist_path.as_deref().and_then(read_checkpoint)
+        } else {
+            None
+        };
         // One that cannot be read says the wallet was in a pass without saying where: recover it.
-        if resume && !replay && checkpoint.is_none() && persist_path.as_deref().is_some_and(has_checkpoint) {
+        if resume
+            && !replay
+            && checkpoint.is_none()
+            && persist_path.as_deref().is_some_and(has_checkpoint)
+        {
             tracing::info!("punto de control ilegible en el estado guardado; recupero de cero");
             resume = false;
         }
         // A wallet saved while filling its stretch below the shared scan lacks part of
         // that stretch, and spends in later blocks of outputs from it: recover it again, or go
         // on from the fill's checkpoint, checking every filter from there up to the tip.
-        if resume && !replay && checkpoint.is_none() && persist_path.as_deref().is_some_and(read_gap_pending) {
+        if resume
+            && !replay
+            && checkpoint.is_none()
+            && persist_path.as_deref().is_some_and(read_gap_pending)
+        {
             tracing::info!("relleno sin terminar en el estado guardado; recupero de cero");
             resume = false;
         }
@@ -319,35 +351,53 @@ impl Engine {
                 Ok((w, cs)) => (w, cs, true),
                 Err(e) => {
                     tracing::warn!("no se pudo cargar estado de {p:?}: {e}; recuperando de cero");
-                    let w = Wallet::create(ext, chg).network(network).create_wallet_no_persist()?;
+                    let w = Wallet::create(ext, chg)
+                        .network(network)
+                        .create_wallet_no_persist()?;
                     (w, ChangeSet::default(), false)
                 }
             }
         } else {
-            let w = Wallet::create(ext, chg).network(network).create_wallet_no_persist()?;
+            let w = Wallet::create(ext, chg)
+                .network(network)
+                .create_wallet_no_persist()?;
             (w, ChangeSet::default(), false)
         };
         // A fresh wallet's initial staged changeset is the aggregate base.
-        if !loaded
-            && let Some(cs) = wallet.take_staged() {
-                full_cs.merge(cs);
-            }
+        if !loaded && let Some(cs) = wallet.take_staged() {
+            full_cs.merge(cs);
+        }
         // A loaded state keeps its original start; a state from before start heights were
         // recorded is assumed to cover the requested start.
-        let start_height = if loaded && !replay { persisted_start.unwrap_or(requested) } else { requested };
+        let start_height = if loaded && !replay {
+            persisted_start.unwrap_or(requested)
+        } else {
+            requested
+        };
         // A wallet that starts a recovery is marked as in a pass from the start, with nothing
         // checked yet: stopped before its first checkpoint, it recovers again, rather than
         // being loaded as a wallet synced before.
         let saved = match saved.filter(|_| loaded) {
-            None if (!loaded || replay) && persist_path.is_some() => {
-                Some(SavedScan { next: start_cp.height, blocks: Vec::new(), from: start_cp, recovering: true })
-            }
+            None if (!loaded || replay) && persist_path.is_some() => Some(SavedScan {
+                next: start_cp.height,
+                blocks: Vec::new(),
+                from: start_cp,
+                recovering: true,
+            }),
             saved => saved,
         };
         // A fresh wallet starts timing its first sync; a loaded one goes on with what it saved.
-        let first_sync = if loaded { persist_path.as_deref().map_or(FirstSync::Unknown, read_first_sync) } else { FirstSync::Pending { secs: 0 } };
+        let first_sync = if loaded {
+            persist_path
+                .as_deref()
+                .map_or(FirstSync::Unknown, read_first_sync)
+        } else {
+            FirstSync::Pending { secs: 0 }
+        };
         // Only a checkpoint that checked something is gone on from.
-        let resume_from = saved.clone().filter(|s| s.next > s.from.height || !s.blocks.is_empty());
+        let resume_from = saved
+            .clone()
+            .filter(|s| s.next > s.from.height || !s.blocks.is_empty());
         // Write the base state immediately so the file exists from the start.
         if let Some(p) = &persist_path {
             if let Some(dir) = p.parent() {
@@ -364,16 +414,22 @@ impl Engine {
         // A wallet saved halfway through a pass goes on with it, as it was scanned.
         let scan_from = match &saved {
             Some(s) if loaded && resume_from.is_some() => {
-                tracing::info!("estado cargado de disco, con un punto de control del escaneo que iba por la mitad");
+                tracing::info!(
+                    "estado cargado de disco, con un punto de control del escaneo que iba por la mitad"
+                );
                 s.from
             }
             Some(s) if loaded => {
-                tracing::info!("estado cargado de disco; su recuperación no llegó a la punta y empieza de nuevo");
+                tracing::info!(
+                    "estado cargado de disco; su recuperación no llegó a la punta y empieza de nuevo"
+                );
                 s.from
             }
             Some(s) => s.from,
             None if loaded => {
-                tracing::info!("estado cargado de disco; sync incremental desde el último checkpoint");
+                tracing::info!(
+                    "estado cargado de disco; sync incremental desde el último checkpoint"
+                );
                 walk_back(&wallet)
             }
             None => start_cp,
@@ -392,7 +448,10 @@ impl Engine {
             scan_from: std::sync::Mutex::new(scan_from),
             ranges,
             recovering: AtomicBool::new(recovering),
-            persist: persist_path.map(|path| Persist { path, changes: std::sync::Mutex::new(full_cs) }),
+            persist: persist_path.map(|path| Persist {
+                path,
+                changes: std::sync::Mutex::new(full_cs),
+            }),
             stopped: AtomicBool::new(false),
             descriptors: (ext, chg),
             saved: std::sync::Mutex::new(saved.clone()),
@@ -433,7 +492,12 @@ impl Engine {
 
     /// The wallet's first receive address, which the user can find in Sparrow too.
     pub async fn first_address(&self) -> String {
-        self.wallet.lock().await.peek_address(KeychainKind::External, 0).address.to_string()
+        self.wallet
+            .lock()
+            .await
+            .peek_address(KeychainKind::External, 0)
+            .address
+            .to_string()
     }
 
     pub fn start_height(&self) -> u32 {
@@ -453,7 +517,12 @@ impl Engine {
     /// Include previously spent outputs as well, so a conflicting unconfirmed
     /// transaction is delivered even if it pays none of our scripts.
     pub async fn gossip_outpoints(&self) -> Vec<bdk_wallet::bitcoin::OutPoint> {
-        self.wallet.lock().await.list_output().map(|o| o.outpoint).collect()
+        self.wallet
+            .lock()
+            .await
+            .list_output()
+            .map(|o| o.outpoint)
+            .collect()
     }
 
     pub fn ranges(&self) -> ScanRanges {
@@ -485,7 +554,9 @@ impl Engine {
     pub async fn apply_update(&self, update: bdk_wallet::Update) -> Result<(), UpdateError> {
         let mut wallet = self.wallet.lock().await;
         let result = self.apply(&mut wallet, update).and_then(|()| {
-            if self.gap().is_none() { self.complete_pass(false)?; }
+            if self.gap().is_none() {
+                self.complete_pass(false)?;
+            }
             Ok(())
         });
         self.record_result(&result);
@@ -501,17 +572,30 @@ impl Engine {
         *problem = match result {
             Ok(()) => None,
             Err(UpdateError::Stopped) => return,
-            Err(UpdateError::Invalid(e)) => { tracing::warn!("actualización inválida: {e}"); Some(SyncProblem::InvalidChain) }
-            Err(UpdateError::Chain(e)) => { tracing::warn!("BDK rechazó la cadena: {e}"); Some(SyncProblem::InvalidChain) }
-            Err(UpdateError::Persistence(e)) => { tracing::warn!("no se pudo guardar la wallet: {e}"); Some(SyncProblem::Persistence) }
+            Err(UpdateError::Invalid(e)) => {
+                tracing::warn!("actualización inválida: {e}");
+                Some(SyncProblem::InvalidChain)
+            }
+            Err(UpdateError::Chain(e)) => {
+                tracing::warn!("BDK rechazó la cadena: {e}");
+                Some(SyncProblem::InvalidChain)
+            }
+            Err(UpdateError::Persistence(e)) => {
+                tracing::warn!("no se pudo guardar la wallet: {e}");
+                Some(SyncProblem::Persistence)
+            }
         };
-        if problem.is_some() { self.synced.store(false, Ordering::Relaxed); }
+        if problem.is_some() {
+            self.synced.store(false, Ordering::Relaxed);
+        }
     }
 
     /// How long the first sync took, or has taken so far counting this run of Nido.
     pub fn first_sync_now(&self) -> FirstSync {
         match *self.first_sync.lock().unwrap() {
-            FirstSync::Pending { secs } => FirstSync::Pending { secs: secs + self.started.elapsed().as_secs() },
+            FirstSync::Pending { secs } => FirstSync::Pending {
+                secs: secs + self.started.elapsed().as_secs(),
+            },
             other => other,
         }
     }
@@ -519,21 +603,36 @@ impl Engine {
     // Publish completion only after the wallet state AND its checkpoint metadata are
     // committed. On a failed write the previous checkpoint stays usable for a retry.
     fn complete_pass(&self, finishing_gap: bool) -> Result<(), UpdateError> {
-        if self.stopped.load(Ordering::Relaxed) { return Err(UpdateError::Stopped); }
+        if self.stopped.load(Ordering::Relaxed) {
+            return Err(UpdateError::Stopped);
+        }
         let previous = self.first_sync_now();
         let complete = match previous {
-            FirstSync::Pending { secs } => FirstSync::Done { secs, tor: self.link.tor().is_some() },
+            FirstSync::Pending { secs } => FirstSync::Done {
+                secs,
+                tor: self.link.tor().is_some(),
+            },
             other => other,
         };
         let mut saved = self.saved.lock().unwrap();
         if let Some(p) = &self.persist
-            && (finishing_gap || saved.is_some() || previous != complete) {
-                write_meta(&p.path, self.start_height, self.ranges, false, None, complete)
-                    .map_err(UpdateError::Persistence)?;
-            }
+            && (finishing_gap || saved.is_some() || previous != complete)
+        {
+            write_meta(
+                &p.path,
+                self.start_height,
+                self.ranges,
+                false,
+                None,
+                complete,
+            )
+            .map_err(UpdateError::Persistence)?;
+        }
         *saved = None;
         *self.first_sync.lock().unwrap() = complete;
-        if finishing_gap { *self.gap.lock().unwrap() = None; }
+        if finishing_gap {
+            *self.gap.lock().unwrap() = None;
+        }
         Ok(())
     }
 
@@ -547,9 +646,19 @@ impl Engine {
     /// first filter not checked, and `blocks`, matched and not applied yet. The wallet is
     /// written before the progress, each whole, so a stop between the two never makes it look
     /// further along than it is.
-    pub async fn save_checkpoint(&self, found: bdk_wallet::Update, next: u32, blocks: Vec<BlockHash>) {
+    pub async fn save_checkpoint(
+        &self,
+        found: bdk_wallet::Update,
+        next: u32,
+        blocks: Vec<BlockHash>,
+    ) {
         let Some(p) = &self.persist else { return };
-        let record = SavedScan { next, blocks, from: self.scan_from(), recovering: self.is_recovering() };
+        let record = SavedScan {
+            next,
+            blocks,
+            from: self.scan_from(),
+            recovering: self.is_recovering(),
+        };
         let result = self.write_checkpoint_wallet(found).await.and_then(|txs| {
             if self.stopped.load(Ordering::Relaxed) { return Ok(()); }
             write_meta(&p.path, self.start_height, self.ranges, self.gap().is_some(), Some(&record), self.first_sync_now())?;
@@ -558,7 +667,9 @@ impl Engine {
             tracing::info!("punto de control guardado en {next}: {txs} transacciones, {pending} bloques pendientes");
             Ok(())
         });
-        if let Err(e) = result { self.record_result(&Err(UpdateError::Persistence(e))); }
+        if let Err(e) = result {
+            self.record_result(&Err(UpdateError::Persistence(e)));
+        }
     }
 
     /// Write the saved wallet with `found` applied, and return how many transactions it holds.
@@ -569,12 +680,26 @@ impl Engine {
         if self.stopped.load(Ordering::Relaxed) {
             return Err(anyhow!("la wallet ya no está"));
         }
-        let Some(p) = &self.persist else { return Err(anyhow!("sin directorio de datos")) };
+        let Some(p) = &self.persist else {
+            return Err(anyhow!("sin directorio de datos"));
+        };
         let marked = self.saved.lock().unwrap().is_some();
         if !marked {
             let from = self.scan_from();
-            let start = SavedScan { next: from.height, blocks: Vec::new(), from, recovering: self.is_recovering() };
-            write_meta(&p.path, self.start_height, self.ranges, self.gap().is_some(), Some(&start), self.first_sync_now())?;
+            let start = SavedScan {
+                next: from.height,
+                blocks: Vec::new(),
+                from,
+                recovering: self.is_recovering(),
+            };
+            write_meta(
+                &p.path,
+                self.start_height,
+                self.ranges,
+                self.gap().is_some(),
+                Some(&start),
+                self.first_sync_now(),
+            )?;
             *self.saved.lock().unwrap() = Some(start);
         }
         // Kept as what is saved from now on, though the wallet in memory does not have it yet:
@@ -588,18 +713,32 @@ impl Engine {
 
     /// Seconds since the wallet was last checked up to the tip, while it is synced.
     pub fn synced_ago(&self) -> Option<u64> {
-        synced_ago(self.is_synced(), self.synced_at.load(Ordering::Relaxed), now_unix())
+        synced_ago(
+            self.is_synced(),
+            self.synced_at.load(Ordering::Relaxed),
+            now_unix(),
+        )
     }
 
     // The wallet lock also serializes shutdown with both publishing and persisting.
     fn apply(&self, wallet: &mut Wallet, update: bdk_wallet::Update) -> Result<(), UpdateError> {
-        if self.stopped.load(Ordering::Relaxed) { return Err(UpdateError::Stopped); }
-        let local: BTreeSet<u32> = wallet.local_chain().iter_checkpoints().map(|c| c.height()).collect();
+        if self.stopped.load(Ordering::Relaxed) {
+            return Err(UpdateError::Stopped);
+        }
+        let local: BTreeSet<u32> = wallet
+            .local_chain()
+            .iter_checkpoints()
+            .map(|c| c.height())
+            .collect();
         let update = thin_update(update, &local).map_err(UpdateError::Invalid)?;
         wallet.apply_update(update).map_err(UpdateError::Chain)?;
-        let Some(p) = &self.persist else { return Ok(()) };
+        let Some(p) = &self.persist else {
+            return Ok(());
+        };
         let mut changes = p.changes.lock().unwrap();
-        if let Some(delta) = wallet.take_staged() { changes.merge(delta); }
+        if let Some(delta) = wallet.take_staged() {
+            changes.merge(delta);
+        }
         // Keep a valid in-memory update on write failure, along with its aggregate
         // changeset. A retry writes it even when BDK has no further staged changes.
         persist_changeset(&p.path, &changes).map_err(UpdateError::Persistence)
@@ -610,7 +749,13 @@ impl Engine {
     /// filled recovers the wallet again.
     pub fn begin_gap(&self, until: u32) -> Gap {
         let from = self.scan_from().height;
-        let gap = Gap { from, until, at: from, running: false, moved_at: now_unix() };
+        let gap = Gap {
+            from,
+            until,
+            at: from,
+            running: false,
+            moved_at: now_unix(),
+        };
         *self.gap.lock().unwrap() = Some(gap);
         self.save_meta();
         tracing::info!("wallet en cola para rellenar las alturas {from} a {until}");
@@ -653,7 +798,9 @@ impl Engine {
     pub async fn apply_gap(&self, mut update: bdk_wallet::Update) -> Result<(), UpdateError> {
         let mut wallet = self.wallet.lock().await;
         let mut cp = wallet.latest_checkpoint();
-        for (anchor, _) in &update.tx_update.anchors { cp = cp.insert(anchor.block_id); }
+        for (anchor, _) in &update.tx_update.anchors {
+            cp = cp.insert(anchor.block_id);
+        }
         update.chain = Some(cp);
         let result = self.apply(&mut wallet, update);
         self.record_result(&result);
@@ -676,10 +823,20 @@ impl Engine {
         }
         let Some(p) = &self.persist else { return false };
         let saved = self.saved.lock().unwrap().clone();
-        match write_meta(&p.path, self.start_height, self.ranges, self.gap().is_some(), saved.as_ref(), self.first_sync_now()) {
+        match write_meta(
+            &p.path,
+            self.start_height,
+            self.ranges,
+            self.gap().is_some(),
+            saved.as_ref(),
+            self.first_sync_now(),
+        ) {
             Ok(()) => true,
             Err(e) => {
-                tracing::warn!("no se pudo persistir la altura de inicio en {:?}: {e}", p.path);
+                tracing::warn!(
+                    "no se pudo persistir la altura de inicio en {:?}: {e}",
+                    p.path
+                );
                 false
             }
         }
@@ -691,7 +848,9 @@ impl Engine {
 
     /// Where this wallet's scan stands.
     pub async fn scan_state(&self) -> ScanState {
-        if let Some(problem) = self.sync_problem() { return ScanState::Failed(problem); }
+        if let Some(problem) = self.sync_problem() {
+            return ScanState::Failed(problem);
+        }
         match self.gap() {
             Some(gap) if gap.running => return ScanState::Filling(gap),
             // Its earlier blocks wait for their turn, whether the shared scan synced it yet or not.
@@ -699,7 +858,9 @@ impl Engine {
             None => {}
         }
         if self.is_synced() {
-            return ScanState::Synced { tip: self.tip().await.0 };
+            return ScanState::Synced {
+                tip: self.tip().await.0,
+            };
         }
         ScanState::Scanning {
             from: self.scan_from().height,
@@ -720,7 +881,9 @@ impl Engine {
     /// tip that advances mid-scan (which a filter-height vs chain-height comparison
     /// never settles against).
     pub fn is_synced(&self) -> bool {
-        self.synced.load(Ordering::Relaxed) && self.gap().is_none() && self.sync_problem.lock().unwrap().is_none()
+        self.synced.load(Ordering::Relaxed)
+            && self.gap().is_none()
+            && self.sync_problem.lock().unwrap().is_none()
     }
 
     pub fn progress(&self) -> f64 {
@@ -771,7 +934,10 @@ impl Engine {
 
     /// A block `pass` was waiting for is in (or gone with a reorg).
     pub fn block_done(&self, pass: Pass) {
-        match self.pending(pass).try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1)) {
+        match self
+            .pending(pass)
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+        {
             // The last one: the pass has its blocks, and the next pass counts from zero.
             Ok(1) => self.done(pass).store(0, Ordering::Relaxed),
             Ok(_) => {
@@ -799,7 +965,10 @@ impl Engine {
 
     /// Blocks downloaded for this wallet since Nido started, and how many held its transactions.
     pub fn block_counts(&self) -> (u64, u64) {
-        (self.blocks_fetched.load(Ordering::Relaxed), self.blocks_with_txs.load(Ordering::Relaxed))
+        (
+            self.blocks_fetched.load(Ordering::Relaxed),
+            self.blocks_with_txs.load(Ordering::Relaxed),
+        )
     }
 
     pub async fn tip(&self) -> (u32, BlockHash) {
@@ -816,9 +985,10 @@ impl Engine {
     /// local chain (which, being thinned, only holds a few heights), else None.
     pub async fn block_hash(&self, height: u32) -> Option<BlockHash> {
         if let Some(requester) = self.link.requester()
-            && let Ok(Some(ih)) = requester.get_header(height).await {
-                return Some(ih.header.block_hash());
-            }
+            && let Ok(Some(ih)) = requester.get_header(height).await
+        {
+            return Some(ih.header.block_hash());
+        }
         let w = self.wallet.lock().await;
         w.local_chain().get(height).map(|cp| cp.hash())
     }
@@ -831,11 +1001,23 @@ impl Engine {
         let canonical = canonical_confirmations(&w, tip);
         let mut out = Vec::new();
         for wtx in w.transactions() {
-            out.extend(standing_entries(&w, wtx.tx_node.tx.as_ref(), Some(&wtx.chain_position), &canonical, tip));
+            out.extend(standing_entries(
+                &w,
+                wtx.tx_node.tx.as_ref(),
+                Some(&wtx.chain_position),
+                &canonical,
+                tip,
+            ));
         }
         for node in w.tx_graph().full_txs() {
             if !canonical.contains_key(&node.txid) && w.spk_index().is_tx_relevant(&node.tx) {
-                out.extend(standing_entries(&w, node.tx.as_ref(), None, &canonical, tip));
+                out.extend(standing_entries(
+                    &w,
+                    node.tx.as_ref(),
+                    None,
+                    &canonical,
+                    tip,
+                ));
             }
         }
         out
@@ -847,10 +1029,18 @@ impl Engine {
         let tip = w.latest_checkpoint().height();
         let canonical = canonical_confirmations(&w, tip);
         if let Some(wtx) = w.get_tx(txid) {
-            return standing_entries(&w, wtx.tx_node.tx.as_ref(), Some(&wtx.chain_position), &canonical, tip);
+            return standing_entries(
+                &w,
+                wtx.tx_node.tx.as_ref(),
+                Some(&wtx.chain_position),
+                &canonical,
+                tip,
+            );
         }
         match w.tx_graph().get_tx(txid) {
-            Some(tx) if w.spk_index().is_tx_relevant(&tx) => standing_entries(&w, &tx, None, &canonical, tip),
+            Some(tx) if w.spk_index().is_tx_relevant(&tx) => {
+                standing_entries(&w, &tx, None, &canonical, tip)
+            }
             _ => Vec::new(),
         }
     }
@@ -877,7 +1067,10 @@ impl Engine {
         for (keychain, index) in indices {
             drop(g.reveal_addresses_to(keychain, index));
         }
-        if g.tx_graph().get_tx_node(tx.compute_txid()).is_some_and(|n| n.last_seen.is_some()) {
+        if g.tx_graph()
+            .get_tx_node(tx.compute_txid())
+            .is_some_and(|n| n.last_seen.is_some())
+        {
             return;
         }
         let graph = g.tx_graph();
@@ -915,7 +1108,9 @@ impl Engine {
     pub async fn broadcast(&self, tx: Transaction) -> Result<Txid> {
         let txid = tx.compute_txid();
         if let Some(tor) = self.link.sender() {
-            tor.send(&tx).await.map_err(|e| anyhow!("no se pudo enviar por Tor: {e}"))?;
+            tor.send(&tx)
+                .await
+                .map_err(|e| anyhow!("no se pudo enviar por Tor: {e}"))?;
             return Ok(txid);
         }
         // The shared node may be starting (it waits for the wallets Cormorant imports
@@ -951,14 +1146,18 @@ impl Engine {
 /// Confirmations at `tip` of a tx at `pos`: 0 while unconfirmed.
 fn confirmations(pos: &ChainPosition<impl AnchorHeight>, tip: u32) -> i64 {
     match pos {
-        ChainPosition::Confirmed { anchor, .. } => (tip as i64 - anchor.anchor_height() as i64 + 1).max(0),
+        ChainPosition::Confirmed { anchor, .. } => {
+            (tip as i64 - anchor.anchor_height() as i64 + 1).max(0)
+        }
         _ => 0,
     }
 }
 
 /// The wallet's view of the chain and mempool: its txs by txid, with their confirmations.
 fn canonical_confirmations(w: &Wallet, tip: u32) -> HashMap<Txid, i64> {
-    w.transactions().map(|wtx| (wtx.tx_node.txid, confirmations(&wtx.chain_position, tip))).collect()
+    w.transactions()
+        .map(|wtx| (wtx.tx_node.txid, confirmations(&wtx.chain_position, tip)))
+        .collect()
 }
 
 /// Core's `walletconflicts`: the other wallet txs that spend an input of `tx`.
@@ -967,7 +1166,11 @@ fn wallet_conflicts(w: &Wallet, tx: &Transaction) -> Vec<Txid> {
     let mut txids: Vec<Txid> = graph
         .direct_conflicts(tx)
         .map(|(_, other)| other)
-        .filter(|other| graph.get_tx(*other).is_some_and(|o| w.spk_index().is_tx_relevant(&o)))
+        .filter(|other| {
+            graph
+                .get_tx(*other)
+                .is_some_and(|o| w.spk_index().is_tx_relevant(&o))
+        })
         .collect();
     txids.sort();
     txids.dedup();
@@ -982,7 +1185,12 @@ fn replaced_by(w: &Wallet, tx: &Transaction, canonical: &HashMap<Txid, i64>) -> 
     line.extend(graph.walk_ancestors(tx.clone(), |_, ancestor| Some(ancestor)));
     let mut txids: Vec<Txid> = line
         .iter()
-        .flat_map(|t| graph.direct_conflicts(t).map(|(_, other)| other).collect::<Vec<_>>())
+        .flat_map(|t| {
+            graph
+                .direct_conflicts(t)
+                .map(|(_, other)| other)
+                .collect::<Vec<_>>()
+        })
         .filter(|other| canonical.contains_key(other))
         .collect();
     txids.sort();
@@ -997,10 +1205,16 @@ fn spends_only_ours(w: &Wallet, tx: &Transaction, canonical: &HashMap<Txid, i64>
     // that is confirmed or, unconfirmed, trusted itself.
     tx.input.iter().all(|i| {
         let parent = i.previous_output.txid;
-        let ours = w.tx_graph().get_txout(i.previous_output).is_some_and(|o| w.is_mine(o.script_pubkey.clone()));
+        let ours = w
+            .tx_graph()
+            .get_txout(i.previous_output)
+            .is_some_and(|o| w.is_mine(o.script_pubkey.clone()));
         ours && match canonical.get(&parent) {
             Some(&depth) if depth > 0 => true,
-            Some(_) => w.tx_graph().get_tx(parent).is_some_and(|p| spends_only_ours(w, &p, canonical)),
+            Some(_) => w
+                .tx_graph()
+                .get_tx(parent)
+                .is_some_and(|p| spends_only_ours(w, &p, canonical)),
             None => false,
         }
     })
@@ -1037,11 +1251,19 @@ fn standing_entries(
             if by.is_empty() && walletconflicts.is_empty() {
                 return Vec::new();
             }
-            let depth = by.iter().filter_map(|t| canonical.get(t)).copied().max().unwrap_or(0);
+            let depth = by
+                .iter()
+                .filter_map(|t| canonical.get(t))
+                .copied()
+                .max()
+                .unwrap_or(0);
             // While the replacement is in the mempool Core names it here too, also when an
             // ancestor was the one replaced.
             let mempoolconflicts = if depth == 0 { by } else { Vec::new() };
-            let unconfirmed = ChainPosition::<ConfirmationBlockTime>::Unconfirmed { first_seen: None, last_seen: None };
+            let unconfirmed = ChainPosition::<ConfirmationBlockTime>::Unconfirmed {
+                first_seen: None,
+                last_seen: None,
+            };
             entries = tx_to_entries(w, tx, &unconfirmed, tip);
             for e in &mut entries {
                 e.confirmations = -depth;
@@ -1075,7 +1297,9 @@ fn tx_to_entries(
 
     let confirmations = confirmations(pos, tip);
     let (height, blockhash) = match pos {
-        ChainPosition::Confirmed { anchor, .. } => (Some(anchor.anchor_height()), Some(anchor.anchor_hash())),
+        ChainPosition::Confirmed { anchor, .. } => {
+            (Some(anchor.anchor_height()), Some(anchor.anchor_hash()))
+        }
         _ => (None, None),
     };
 
@@ -1176,7 +1400,11 @@ fn wallet_key(external: &str) -> String {
 
 /// Load a wallet from a persisted ChangeSet JSON file, returning the wallet and the
 /// aggregate ChangeSet it was built from (so the caller can keep extending it).
-fn load_persisted(path: &Path, ext: &'static str, chg: &'static str) -> Result<(Wallet, ChangeSet)> {
+fn load_persisted(
+    path: &Path,
+    ext: &'static str,
+    chg: &'static str,
+) -> Result<(Wallet, ChangeSet)> {
     let json = crate::vault::read_to_string(path)?;
     let cs: ChangeSet = serde_json::from_str(&json)?;
     Ok((load_changeset(cs.clone(), ext, chg)?, cs))
@@ -1195,15 +1423,25 @@ fn load_changeset(cs: ChangeSet, ext: &'static str, chg: &'static str) -> Result
 /// The blocks its transactions are in are anchored to the saved chain, as `apply_gap` does:
 /// the wallet may have moved on since the scan began (a gap fill's, while the shared scan
 /// applies new blocks).
-fn with_update(cs: &ChangeSet, (ext, chg): (&'static str, &'static str), mut update: bdk_wallet::Update) -> Result<(ChangeSet, usize)> {
+fn with_update(
+    cs: &ChangeSet,
+    (ext, chg): (&'static str, &'static str),
+    mut update: bdk_wallet::Update,
+) -> Result<(ChangeSet, usize)> {
     let mut wallet = load_changeset(cs.clone(), ext, chg)?;
     let mut cp = wallet.latest_checkpoint();
     for (anchor, _) in &update.tx_update.anchors {
         cp = cp.insert(anchor.block_id);
     }
     update.chain = Some(cp);
-    let local: BTreeSet<u32> = wallet.local_chain().iter_checkpoints().map(|c| c.height()).collect();
-    wallet.apply_update(thin_update(update, &local)?).map_err(|e| anyhow!("apply_update: {e:?}"))?;
+    let local: BTreeSet<u32> = wallet
+        .local_chain()
+        .iter_checkpoints()
+        .map(|c| c.height())
+        .collect();
+    wallet
+        .apply_update(thin_update(update, &local)?)
+        .map_err(|e| anyhow!("apply_update: {e:?}"))?;
     let mut cs = cs.clone();
     if let Some(delta) = wallet.take_staged() {
         cs.merge(delta);
@@ -1231,10 +1469,20 @@ const TIP_KEEP: u32 = 10;
 /// anchored in, the last `TIP_KEEP` blocks, and the heights its local chain already has
 /// (so merging still detects a reorg at any of them). bdk_kyoto puts every synced header
 /// in the update, which otherwise bloats the local chain and the persisted ChangeSet.
-fn thin_update(mut update: bdk_wallet::Update, local_heights: &BTreeSet<u32>) -> Result<bdk_wallet::Update> {
-    let Some(cp) = update.chain.take() else { return Ok(update) };
+fn thin_update(
+    mut update: bdk_wallet::Update,
+    local_heights: &BTreeSet<u32>,
+) -> Result<bdk_wallet::Update> {
+    let Some(cp) = update.chain.take() else {
+        return Ok(update);
+    };
     let tip = cp.height();
-    let anchors: BTreeSet<u32> = update.tx_update.anchors.iter().map(|(a, _)| a.block_id.height).collect();
+    let anchors: BTreeSet<u32> = update
+        .tx_update
+        .anchors
+        .iter()
+        .map(|(a, _)| a.block_id.height)
+        .collect();
     let keep: Vec<_> = cp
         .iter()
         .filter(|c| {
@@ -1278,12 +1526,17 @@ fn read_meta(path: &Path) -> Option<serde_json::Value> {
 }
 
 fn read_start_height(path: &Path) -> Option<u32> {
-    read_meta(path)?.get("start_height")?.as_u64().map(|h| h as u32)
+    read_meta(path)?
+        .get("start_height")?
+        .as_u64()
+        .map(|h| h as u32)
 }
 
 /// Whether the wallet was saved while the stretch below the shared scan was unfilled.
 fn read_gap_pending(path: &Path) -> bool {
-    read_meta(path).and_then(|v| v.get("gap_pending")?.as_bool()).unwrap_or(false)
+    read_meta(path)
+        .and_then(|v| v.get("gap_pending")?.as_bool())
+        .unwrap_or(false)
 }
 
 /// The checkpoint of a pass the wallet was saved in the middle of, if any.
@@ -1291,7 +1544,12 @@ fn read_checkpoint(path: &Path) -> Option<SavedScan> {
     let c = read_meta(path)?.get("checkpoint")?.clone();
     let height = |key: &str| c.get(key)?.as_u64().and_then(|h| u32::try_from(h).ok());
     let hash = |v: &serde_json::Value| BlockHash::from_str(v.as_str()?).ok();
-    let blocks = c.get("blocks")?.as_array()?.iter().map(hash).collect::<Option<Vec<_>>>()?;
+    let blocks = c
+        .get("blocks")?
+        .as_array()?
+        .iter()
+        .map(hash)
+        .collect::<Option<Vec<_>>>()?;
     Some(SavedScan {
         next: height("next")?,
         blocks,
@@ -1302,12 +1560,15 @@ fn read_checkpoint(path: &Path) -> Option<SavedScan> {
 
 /// How long the wallet's first sync took, or the time spent on it so far, as its meta says.
 fn read_first_sync(path: &Path) -> FirstSync {
-    let Some(meta) = read_meta(path) else { return FirstSync::Unknown };
+    let Some(meta) = read_meta(path) else {
+        return FirstSync::Unknown;
+    };
     let secs = |v: &serde_json::Value| v.get("secs")?.as_u64();
     if let Some(done) = meta.get("first_sync")
-        && let (Some(secs), Some(tor)) = (secs(done), done.get("tor").and_then(|t| t.as_bool())) {
-            return FirstSync::Done { secs, tor };
-        }
+        && let (Some(secs), Some(tor)) = (secs(done), done.get("tor").and_then(|t| t.as_bool()))
+    {
+        return FirstSync::Done { secs, tor };
+    }
     match meta.get("sync_secs").and_then(|s| s.as_u64()) {
         Some(secs) => FirstSync::Pending { secs },
         None => FirstSync::Unknown,
@@ -1321,11 +1582,20 @@ fn has_checkpoint(path: &Path) -> bool {
 
 /// Write the meta whole: its start height, whether its gap is pending, its checkpoint, and
 /// how long its first sync took or has taken so far.
-fn write_meta(path: &Path, start_height: u32, ranges: ScanRanges, gap_pending: bool, checkpoint: Option<&SavedScan>, first_sync: FirstSync) -> Result<()> {
+fn write_meta(
+    path: &Path,
+    start_height: u32,
+    ranges: ScanRanges,
+    gap_pending: bool,
+    checkpoint: Option<&SavedScan>,
+    first_sync: FirstSync,
+) -> Result<()> {
     let mut meta = serde_json::json!({ "start_height": start_height, "ranges": ranges, "gap_pending": gap_pending });
     match first_sync {
         FirstSync::Pending { secs } => meta["sync_secs"] = serde_json::json!(secs),
-        FirstSync::Done { secs, tor } => meta["first_sync"] = serde_json::json!({ "secs": secs, "tor": tor }),
+        FirstSync::Done { secs, tor } => {
+            meta["first_sync"] = serde_json::json!({ "secs": secs, "tor": tor })
+        }
         FirstSync::Unknown => {}
     }
     if let Some(c) = checkpoint {
@@ -1407,14 +1677,29 @@ mod tests {
 
     #[test]
     fn a_transaction_goes_out_through_the_tor_of_tor_mode_or_the_one_kept_for_sending() {
-        let tor_p2p = || Arc::new(TorP2p::new("127.0.0.1:9".parse().unwrap(), Network::Signet, Arc::new(crate::peer_book::PeerBook::open(None, vec![]))));
+        let tor_p2p = || {
+            Arc::new(TorP2p::new(
+                "127.0.0.1:9".parse().unwrap(),
+                Network::Signet,
+                Arc::new(crate::peer_book::PeerBook::open(None, vec![])),
+            ))
+        };
         let clear = ScanLink::default();
-        assert!(clear.sender().is_none(), "clearnet chosen: through the node's peers");
+        assert!(
+            clear.sender().is_none(),
+            "clearnet chosen: through the node's peers"
+        );
         let sending = ScanLink::default();
         let only_tx = tor_p2p();
         sending.set_tx_tor(only_tx.clone());
-        assert!(sending.tor().is_none(), "blocks still come over the normal network");
-        assert!(Arc::ptr_eq(sending.sender().unwrap(), &only_tx), "transactions go through Tor");
+        assert!(
+            sending.tor().is_none(),
+            "blocks still come over the normal network"
+        );
+        assert!(
+            Arc::ptr_eq(sending.sender().unwrap(), &only_tx),
+            "transactions go through Tor"
+        );
         let tor_mode = ScanLink::default();
         let all = tor_p2p();
         tor_mode.set_tor(all.clone());
@@ -1425,7 +1710,11 @@ mod tests {
     fn the_idle_time_counts_from_the_last_move() {
         assert_eq!(idle_secs(0, 1_000), None, "no node yet");
         assert_eq!(idle_secs(900, 1_000), Some(100));
-        assert_eq!(idle_secs(1_100, 1_000), Some(0), "a clock step back is not negative");
+        assert_eq!(
+            idle_secs(1_100, 1_000),
+            Some(0),
+            "a clock step back is not negative"
+        );
         let link = ScanLink::default();
         assert_eq!(link.idle_secs(), None);
         link.set_filter_height(10);
@@ -1442,7 +1731,10 @@ mod tests {
     fn a_wallet_reports_idle_time_only_while_scanned_or_filled() {
         use bdk_wallet::bitcoin::bip32::{Xpriv, Xpub};
         let secp = bdk_wallet::bitcoin::secp256k1::Secp256k1::new();
-        let xpub = Xpub::from_priv(&secp, &Xpriv::new_master(Network::Regtest, &[7; 32]).unwrap());
+        let xpub = Xpub::from_priv(
+            &secp,
+            &Xpriv::new_master(Network::Regtest, &[7; 32]).unwrap(),
+        );
         let link = Arc::new(ScanLink::default());
         let engine = Engine::open(
             &format!("wpkh({xpub}/0/*)"),
@@ -1478,7 +1770,10 @@ mod tests {
     fn test_engine() -> Engine {
         use bdk_wallet::bitcoin::bip32::{Xpriv, Xpub};
         let secp = bdk_wallet::bitcoin::secp256k1::Secp256k1::new();
-        let xpub = Xpub::from_priv(&secp, &Xpriv::new_master(Network::Regtest, &[7; 32]).unwrap());
+        let xpub = Xpub::from_priv(
+            &secp,
+            &Xpriv::new_master(Network::Regtest, &[7; 32]).unwrap(),
+        );
         Engine::open(
             &format!("wpkh({xpub}/0/*)"),
             &format!("wpkh({xpub}/1/*)"),
@@ -1493,17 +1788,31 @@ mod tests {
 
     #[tokio::test]
     async fn gossip_reaches_the_imported_boundary_and_extends_the_lookahead() {
-        use bdk_wallet::bitcoin::{absolute, transaction, Amount, OutPoint, Transaction, TxIn, TxOut};
+        use bdk_wallet::bitcoin::{
+            Amount, OutPoint, Transaction, TxIn, TxOut, absolute, transaction,
+        };
         let mut e = test_engine();
         e.ranges = [DescriptorRange { start: 0, end: 100 }; 2];
         let mut scan = e.scan().await;
         for i in [100, 101] {
-            let script = e.wallet.lock().await.peek_address(KeychainKind::External, i).script_pubkey();
+            let script = e
+                .wallet
+                .lock()
+                .await
+                .peek_address(KeychainKind::External, i)
+                .script_pubkey();
             assert!(scan.scripts().contains(&script));
             let tx = Transaction {
-                version: transaction::Version::TWO, lock_time: absolute::LockTime::ZERO,
-                input: vec![TxIn { previous_output: OutPoint::new(Txid::from_byte_array([1; 32]), i), ..Default::default() }],
-                output: vec![TxOut { script_pubkey: script, value: Amount::from_sat(10_000) }],
+                version: transaction::Version::TWO,
+                lock_time: absolute::LockTime::ZERO,
+                input: vec![TxIn {
+                    previous_output: OutPoint::new(Txid::from_byte_array([1; 32]), i),
+                    ..Default::default()
+                }],
+                output: vec![TxOut {
+                    script_pubkey: script,
+                    value: Amount::from_sat(10_000),
+                }],
             };
             let point = OutPoint::new(tx.compute_txid(), 0);
             e.track_gossip(tx.clone(), scan.gossip_indices(&tx)).await;
@@ -1534,7 +1843,10 @@ mod tests {
         assert_eq!(engine.gap().unwrap().at, 80);
         engine.gap_restart();
         let gap = engine.gap().unwrap();
-        assert_eq!(gap.at, gap.from, "not «filters checked» while they are checked again");
+        assert_eq!(
+            gap.at, gap.from,
+            "not «filters checked» while they are checked again"
+        );
     }
 
     #[test]
@@ -1561,16 +1873,33 @@ mod tests {
     #[test]
     fn a_synced_wallet_tells_how_long_ago_it_was_checked() {
         assert_eq!(synced_ago(true, 1_000, 1_420), Some(420));
-        assert_eq!(synced_ago(false, 1_000, 1_420), None, "not while it is being scanned");
+        assert_eq!(
+            synced_ago(false, 1_000, 1_420),
+            None,
+            "not while it is being scanned"
+        );
         assert_eq!(synced_ago(true, 0, 1_420), None, "never checked");
-        assert_eq!(synced_ago(true, 1_500, 1_420), Some(0), "a clock moved back");
+        assert_eq!(
+            synced_ago(true, 1_500, 1_420),
+            Some(0),
+            "a clock moved back"
+        );
     }
 
     #[test]
     fn rescan_only_when_requested_start_is_earlier() {
-        assert!(needs_rescan(320_000, 180_000), "earlier birthday must rescan");
-        assert!(!needs_rescan(180_000, 180_000), "same start is already covered");
-        assert!(!needs_rescan(180_000, 320_000), "later birthday is already covered");
+        assert!(
+            needs_rescan(320_000, 180_000),
+            "earlier birthday must rescan"
+        );
+        assert!(
+            !needs_rescan(180_000, 180_000),
+            "same start is already covered"
+        );
+        assert!(
+            !needs_rescan(180_000, 320_000),
+            "later birthday is already covered"
+        );
     }
 
     #[test]
@@ -1579,12 +1908,31 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("abcdef0123456789.json");
         assert_eq!(read_start_height(&p), None, "no meta file yet");
-        write_meta(&p, 240_000, [DescriptorRange { start: 0, end: 9 }; 2], false, None, FirstSync::Unknown).unwrap();
+        write_meta(
+            &p,
+            240_000,
+            [DescriptorRange { start: 0, end: 9 }; 2],
+            false,
+            None,
+            FirstSync::Unknown,
+        )
+        .unwrap();
         assert_eq!(read_start_height(&p), Some(240_000));
         assert!(!read_gap_pending(&p));
-        write_meta(&p, 240_000, [DescriptorRange { start: 0, end: 9 }; 2], true, None, FirstSync::Unknown).unwrap();
+        write_meta(
+            &p,
+            240_000,
+            [DescriptorRange { start: 0, end: 9 }; 2],
+            true,
+            None,
+            FirstSync::Unknown,
+        )
+        .unwrap();
         assert_eq!(read_start_height(&p), Some(240_000));
-        assert!(read_gap_pending(&p), "a wallet saved mid-fill is recovered again");
+        assert!(
+            read_gap_pending(&p),
+            "a wallet saved mid-fill is recovered again"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1595,40 +1943,75 @@ mod tests {
         let vault = crate::vault::Vault::open(dir.clone(), vec![dir.clone()]);
         vault.set_password(Some("secreta"), None).unwrap();
         let p = dir.join("abcdef0123456789.json");
-        write_meta(&p, 240_000, [DescriptorRange { start: 0, end: 9 }; 2], false, None, FirstSync::Unknown).unwrap();
+        write_meta(
+            &p,
+            240_000,
+            [DescriptorRange { start: 0, end: 9 }; 2],
+            false,
+            None,
+            FirstSync::Unknown,
+        )
+        .unwrap();
         persist_changeset(&p, &ChangeSet::default()).unwrap();
         for file in [p.clone(), meta_path(&p)] {
             let raw = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).to_string();
-            assert!(raw.starts_with("NIDO-CIFRADO-1") && !raw.contains("240000"), "{file:?}");
+            assert!(
+                raw.starts_with("NIDO-CIFRADO-1") && !raw.contains("240000"),
+                "{file:?}"
+            );
         }
         assert_eq!(read_start_height(&p), Some(240_000));
-        let cs: ChangeSet = serde_json::from_str(&crate::vault::read_to_string(&p).unwrap()).unwrap();
+        let cs: ChangeSet =
+            serde_json::from_str(&crate::vault::read_to_string(&p).unwrap()).unwrap();
         assert_eq!(cs, ChangeSet::default());
         vault.forget().unwrap();
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     fn block_id(h: u32) -> bdk_wallet::chain::BlockId {
-        bdk_wallet::chain::BlockId { height: h, hash: BlockHash::hash(&h.to_le_bytes()) }
+        bdk_wallet::chain::BlockId {
+            height: h,
+            hash: BlockHash::hash(&h.to_le_bytes()),
+        }
     }
 
     #[test]
     fn thin_update_keeps_genesis_anchors_tip_and_local_heights() {
         let cp = bdk_wallet::chain::CheckPoint::from_block_ids((0..=100).map(block_id)).unwrap();
-        let mut update = bdk_wallet::Update { chain: Some(cp), ..Default::default() };
-        let anchor = bdk_wallet::chain::ConfirmationBlockTime { block_id: block_id(40), confirmation_time: 0 };
+        let mut update = bdk_wallet::Update {
+            chain: Some(cp),
+            ..Default::default()
+        };
+        let anchor = bdk_wallet::chain::ConfirmationBlockTime {
+            block_id: block_id(40),
+            confirmation_time: 0,
+        };
         update.tx_update.anchors.insert((anchor, Txid::all_zeros()));
         let local: BTreeSet<u32> = [0, 50, 200].into_iter().collect();
 
         let thin = thin_update(update, &local).unwrap();
 
         let chain = thin.chain.expect("chain kept");
-        let heights: Vec<u32> = chain.iter().map(|c| c.height()).collect::<Vec<_>>().into_iter().rev().collect();
+        let heights: Vec<u32> = chain
+            .iter()
+            .map(|c| c.height())
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect();
         let mut expected = vec![0, 40, 50];
         expected.extend(91..=100);
         assert_eq!(heights, expected);
-        assert_eq!(chain.get(40).unwrap().hash(), block_id(40).hash, "kept blocks keep their hash");
-        assert_eq!(thin.tx_update.anchors.len(), 1, "transactions are untouched");
+        assert_eq!(
+            chain.get(40).unwrap().hash(),
+            block_id(40).hash,
+            "kept blocks keep their hash"
+        );
+        assert_eq!(
+            thin.tx_update.anchors.len(),
+            1,
+            "transactions are untouched"
+        );
     }
 
     #[tokio::test]
@@ -1638,10 +2021,18 @@ mod tests {
         let path = &e.persist.as_ref().unwrap().path;
         let before = read_checkpoint(path).unwrap();
         let cp = bdk_wallet::chain::CheckPoint::new(block_id(5));
-        let result = e.apply_update(bdk_wallet::Update { chain: Some(cp), ..Default::default() }).await;
+        let result = e
+            .apply_update(bdk_wallet::Update {
+                chain: Some(cp),
+                ..Default::default()
+            })
+            .await;
         assert!(matches!(result, Err(UpdateError::Chain(_))));
         assert_eq!(e.tip().await.0, 0);
-        assert_eq!(e.scan_state().await, ScanState::Failed(SyncProblem::InvalidChain));
+        assert_eq!(
+            e.scan_state().await,
+            ScanState::Failed(SyncProblem::InvalidChain)
+        );
         assert!(!e.is_synced());
         assert_eq!(read_checkpoint(path), Some(before));
         std::fs::remove_dir_all(dir).unwrap();
@@ -1658,7 +2049,10 @@ mod tests {
             std::fs::create_dir(&blocked).unwrap();
             let result = e.apply_update(payment_at(&e, 0, 5).await).await;
             assert!(matches!(result, Err(UpdateError::Persistence(_))));
-            assert_eq!(e.scan_state().await, ScanState::Failed(SyncProblem::Persistence));
+            assert_eq!(
+                e.scan_state().await,
+                ScanState::Failed(SyncProblem::Persistence)
+            );
             assert!(!e.is_synced());
             assert_eq!(read_checkpoint(path), Some(before.clone()));
             assert_eq!(e.saved.lock().unwrap().as_ref(), Some(&before));
@@ -1669,7 +2063,10 @@ mod tests {
         assert_eq!(read_checkpoint(path), None);
         assert_eq!(saved_engine(&dir).balance_sat().await, 50_000);
         e.shutdown().await;
-        assert!(matches!(e.apply_update(bdk_wallet::Update::default()).await, Err(UpdateError::Stopped)));
+        assert!(matches!(
+            e.apply_update(bdk_wallet::Update::default()).await,
+            Err(UpdateError::Stopped)
+        ));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -1680,13 +2077,21 @@ mod tests {
         assert!(matches!(engine.first_sync_now(), FirstSync::Pending { .. }));
         let found = payment_at(&engine, 0, 5).await;
         engine.apply_update(found).await.unwrap();
-        let FirstSync::Done { secs, tor } = engine.first_sync_now() else { panic!("not recorded") };
+        let FirstSync::Done { secs, tor } = engine.first_sync_now() else {
+            panic!("not recorded")
+        };
         assert!(!tor, "Nido without Tor");
         // Kept as it was, not timed again by later syncs or after a restart.
-        engine.apply_update(bdk_wallet::Update::default()).await.unwrap();
+        engine
+            .apply_update(bdk_wallet::Update::default())
+            .await
+            .unwrap();
         assert_eq!(engine.first_sync_now(), FirstSync::Done { secs, tor });
         drop(engine);
-        assert_eq!(saved_engine(&dir).first_sync_now(), FirstSync::Done { secs, tor });
+        assert_eq!(
+            saved_engine(&dir).first_sync_now(),
+            FirstSync::Done { secs, tor }
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1697,8 +2102,18 @@ mod tests {
         let path = engine.persist.as_ref().unwrap().path.clone();
         drop(engine);
         // Stopped after 100 s of a first sync that had not finished.
-        write_meta(&path, 0, [DescriptorRange { start: 0, end: 9 }; 2], false, None, FirstSync::Pending { secs: 100 }).unwrap();
-        let FirstSync::Pending { secs } = saved_engine(&dir).first_sync_now() else { panic!("not pending") };
+        write_meta(
+            &path,
+            0,
+            [DescriptorRange { start: 0, end: 9 }; 2],
+            false,
+            None,
+            FirstSync::Pending { secs: 100 },
+        )
+        .unwrap();
+        let FirstSync::Pending { secs } = saved_engine(&dir).first_sync_now() else {
+            panic!("not pending")
+        };
         assert!((100..110).contains(&secs), "{secs}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1710,10 +2125,25 @@ mod tests {
         let path = engine.persist.as_ref().unwrap().path.clone();
         drop(engine);
         // The meta as an earlier Nido wrote it.
-        write_meta(&path, 0, [DescriptorRange { start: 0, end: 9 }; 2], false, None, FirstSync::Unknown).unwrap();
+        write_meta(
+            &path,
+            0,
+            [DescriptorRange { start: 0, end: 9 }; 2],
+            false,
+            None,
+            FirstSync::Unknown,
+        )
+        .unwrap();
         let engine = saved_engine(&dir);
-        engine.apply_update(bdk_wallet::Update::default()).await.unwrap();
-        assert_eq!(engine.first_sync_now(), FirstSync::Unknown, "a later sync is not its first");
+        engine
+            .apply_update(bdk_wallet::Update::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            engine.first_sync_now(),
+            FirstSync::Unknown,
+            "a later sync is not its first"
+        );
         assert!(read_meta(&path).unwrap().get("first_sync").is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1722,7 +2152,10 @@ mod tests {
     fn saved_engine(dir: &Path) -> Engine {
         use bdk_wallet::bitcoin::bip32::{Xpriv, Xpub};
         let secp = bdk_wallet::bitcoin::secp256k1::Secp256k1::new();
-        let xpub = Xpub::from_priv(&secp, &Xpriv::new_master(Network::Regtest, &[9; 32]).unwrap());
+        let xpub = Xpub::from_priv(
+            &secp,
+            &Xpriv::new_master(Network::Regtest, &[9; 32]).unwrap(),
+        );
         Engine::open(
             &format!("wpkh({xpub}/0/*)"),
             &format!("wpkh({xpub}/1/*)"),
@@ -1744,22 +2177,33 @@ mod tests {
 
     /// What a scan of `engine` found: a payment to its address `index` in the block at `height`.
     async fn payment_at(engine: &Engine, index: u32, height: u32) -> bdk_wallet::Update {
-        use bdk_wallet::bitcoin::{absolute, transaction, Amount, OutPoint, TxIn, TxOut};
+        use bdk_wallet::bitcoin::{Amount, OutPoint, TxIn, TxOut, absolute, transaction};
         use bdk_wallet::chain::{ConfirmationBlockTime, TxUpdate};
         let w = engine.wallet.lock().await;
         let tx = Transaction {
             version: transaction::Version::TWO,
             lock_time: absolute::LockTime::ZERO,
-            input: vec![TxIn { previous_output: OutPoint::null(), ..Default::default() }],
+            input: vec![TxIn {
+                previous_output: OutPoint::null(),
+                ..Default::default()
+            }],
             output: vec![TxOut {
                 value: Amount::from_sat(50_000),
-                script_pubkey: w.peek_address(KeychainKind::External, index).script_pubkey(),
+                script_pubkey: w
+                    .peek_address(KeychainKind::External, index)
+                    .script_pubkey(),
             }],
         };
         // As a scan builds it: from the wallet's tip, with the block inserted.
         let cp = w.latest_checkpoint().insert(block_id(height));
         let mut tx_update = TxUpdate::default();
-        tx_update.anchors.insert((ConfirmationBlockTime { block_id: block_id(height), confirmation_time: 0 }, tx.compute_txid()));
+        tx_update.anchors.insert((
+            ConfirmationBlockTime {
+                block_id: block_id(height),
+                confirmation_time: 0,
+            },
+            tx.compute_txid(),
+        ));
         tx_update.txs.push(Arc::new(tx));
         bdk_wallet::Update {
             tx_update,
@@ -1772,7 +2216,10 @@ mod tests {
     async fn a_wallet_reopened_from_its_checkpoint_goes_on_from_there_still_recovering() {
         let dir = temp_dir("checkpoint");
         let engine = saved_engine(&dir);
-        assert!(engine.take_resume().is_none(), "a new wallet has no checkpoint");
+        assert!(
+            engine.take_resume().is_none(),
+            "a new wallet has no checkpoint"
+        );
         let pending = BlockHash::hash(b"pending");
         let found = payment_at(&engine, 0, 50).await;
         engine.save_checkpoint(found, 120, vec![pending]).await;
@@ -1784,10 +2231,25 @@ mod tests {
         let resume = engine.take_resume().expect("the checkpoint is loaded");
         assert_eq!(resume.next, 120);
         assert_eq!(resume.blocks, vec![pending]);
-        assert_eq!(resume.from, HashCheckpoint::from_genesis(Network::Regtest), "where the pass started");
-        assert!(engine.is_recovering(), "its recovery range is checked until the tip");
-        assert_eq!(engine.scan_from(), resume.from, "without the checkpoint, the pass starts over");
-        assert_eq!(engine.balance_sat().await, 50_000, "the transactions of the blocks applied");
+        assert_eq!(
+            resume.from,
+            HashCheckpoint::from_genesis(Network::Regtest),
+            "where the pass started"
+        );
+        assert!(
+            engine.is_recovering(),
+            "its recovery range is checked until the tip"
+        );
+        assert_eq!(
+            engine.scan_from(),
+            resume.from,
+            "without the checkpoint, the pass starts over"
+        );
+        assert_eq!(
+            engine.balance_sat().await,
+            50_000,
+            "the transactions of the blocks applied"
+        );
         assert!(engine.take_resume().is_none(), "handed to the scanner once");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1796,7 +2258,10 @@ mod tests {
     async fn legacy_range_replays_from_birth_and_keeps_the_existing_balance() {
         let dir = temp_dir("replay-old-range");
         let engine = saved_engine(&dir);
-        engine.apply_update(payment_at(&engine, 0, 50).await).await.unwrap();
+        engine
+            .apply_update(payment_at(&engine, 0, 50).await)
+            .await
+            .unwrap();
         let path = engine.persist.as_ref().unwrap().path.clone();
         drop(engine);
         let mut meta = read_meta(&path).unwrap();
@@ -1805,11 +2270,20 @@ mod tests {
         let restored = saved_engine(&dir);
         assert_eq!(restored.balance_sat().await, 50_000);
         assert!(restored.is_recovering());
-        assert_eq!(restored.scan_from(), HashCheckpoint::from_genesis(Network::Regtest));
+        assert_eq!(
+            restored.scan_from(),
+            HashCheckpoint::from_genesis(Network::Regtest)
+        );
         assert!(restored.take_resume().is_none());
-        restored.apply_update(bdk_wallet::Update::default()).await.unwrap();
+        restored
+            .apply_update(bdk_wallet::Update::default())
+            .await
+            .unwrap();
         drop(restored);
-        assert!(!saved_engine(&dir).is_recovering(), "range migration is performed once");
+        assert!(
+            !saved_engine(&dir).is_recovering(),
+            "range migration is performed once"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1817,13 +2291,23 @@ mod tests {
     async fn a_wallet_saved_without_a_checkpoint_is_loaded_as_before() {
         let dir = temp_dir("no-checkpoint");
         let engine = saved_engine(&dir);
-        engine.apply_update(payment_at(&engine, 0, 50).await).await.unwrap();
+        engine
+            .apply_update(payment_at(&engine, 0, 50).await)
+            .await
+            .unwrap();
         drop(engine);
 
         let engine = saved_engine(&dir);
         assert!(engine.take_resume().is_none());
-        assert!(!engine.is_recovering(), "a wallet synced before resumes near its tip");
-        assert_eq!(engine.scan_from(), engine.near_tip().await, "it goes on from its last checkpoint");
+        assert!(
+            !engine.is_recovering(),
+            "a wallet synced before resumes near its tip"
+        );
+        assert_eq!(
+            engine.scan_from(),
+            engine.near_tip().await,
+            "it goes on from its last checkpoint"
+        );
         assert_eq!(engine.balance_sat().await, 50_000);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1832,8 +2316,13 @@ mod tests {
     async fn the_checkpoint_goes_once_the_wallet_reaches_the_tip() {
         let dir = temp_dir("checkpoint-done");
         let engine = saved_engine(&dir);
-        engine.save_checkpoint(payment_at(&engine, 0, 50).await, 120, Vec::new()).await;
-        engine.apply_update(payment_at(&engine, 0, 50).await).await.unwrap();
+        engine
+            .save_checkpoint(payment_at(&engine, 0, 50).await, 120, Vec::new())
+            .await;
+        engine
+            .apply_update(payment_at(&engine, 0, 50).await)
+            .await
+            .unwrap();
         let path = dir.join(format!("{}.json", engine.id()));
         assert!(read_checkpoint(&path).is_none(), "the pass reached the tip");
         drop(engine);
@@ -1856,12 +2345,19 @@ mod tests {
 
         let engine = saved_engine(&dir);
         let path = dir.join(format!("{}.json", engine.id()));
-        let marker = read_checkpoint(&path).expect("the pass was marked before the wallet was written");
+        let marker =
+            read_checkpoint(&path).expect("the pass was marked before the wallet was written");
         assert_eq!(marker.next, marker.from.height, "nothing counts as checked");
         assert!(marker.blocks.is_empty());
-        assert!(engine.take_resume().is_none(), "nothing to go on from: the pass starts over");
+        assert!(
+            engine.take_resume().is_none(),
+            "nothing to go on from: the pass starts over"
+        );
         assert_eq!(engine.scan_from(), marker.from);
-        assert!(engine.is_recovering(), "never loaded as a synced wallet that checks its lookahead only");
+        assert!(
+            engine.is_recovering(),
+            "never loaded as a synced wallet that checks its lookahead only"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1869,13 +2365,19 @@ mod tests {
     async fn a_wallet_with_its_gap_pending_and_no_checkpoint_recovers_from_zero() {
         let dir = temp_dir("gap-no-checkpoint");
         let engine = saved_engine(&dir);
-        engine.apply_update(payment_at(&engine, 0, 50).await).await.unwrap();
+        engine
+            .apply_update(payment_at(&engine, 0, 50).await)
+            .await
+            .unwrap();
         engine.begin_gap(100);
         drop(engine);
 
         let engine = saved_engine(&dir);
         assert!(engine.take_resume().is_none());
-        assert!(engine.is_recovering(), "as before: the gap is recovered again from the start");
+        assert!(
+            engine.is_recovering(),
+            "as before: the gap is recovered again from the start"
+        );
         assert_eq!(engine.balance_sat().await, 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1885,20 +2387,35 @@ mod tests {
         let dir = temp_dir("gap-checkpoint");
         let engine = saved_engine(&dir);
         // Synced by the shared scan above its gap, then its gap fill found a payment at 50.
-        engine.apply_update(payment_at(&engine, 1, 150).await).await.unwrap();
+        engine
+            .apply_update(payment_at(&engine, 1, 150).await)
+            .await
+            .unwrap();
         engine.begin_gap(100);
-        engine.save_checkpoint(payment_at(&engine, 0, 50).await, 60, Vec::new()).await;
+        engine
+            .save_checkpoint(payment_at(&engine, 0, 50).await, 60, Vec::new())
+            .await;
         // The shared scan applies a new block meanwhile: the gap's payment stays saved.
-        engine.apply_update(payment_at(&engine, 2, 160).await).await.unwrap();
+        engine
+            .apply_update(payment_at(&engine, 2, 160).await)
+            .await
+            .unwrap();
         let path = dir.join(format!("{}.json", engine.id()));
-        assert!(read_checkpoint(&path).is_some(), "the gap is still being filled");
+        assert!(
+            read_checkpoint(&path).is_some(),
+            "the gap is still being filled"
+        );
         drop(engine);
 
         let engine = saved_engine(&dir);
         let resume = engine.take_resume().expect("the gap fill's checkpoint");
         assert_eq!(resume.next, 60);
         assert!(engine.is_recovering());
-        assert_eq!(engine.balance_sat().await, 150_000, "the shared scan's payments and the gap's so far");
+        assert_eq!(
+            engine.balance_sat().await,
+            150_000,
+            "the shared scan's payments and the gap's so far"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -1907,7 +2424,9 @@ mod tests {
         let dir = temp_dir("gap-done");
         let engine = saved_engine(&dir);
         engine.begin_gap(100);
-        engine.save_checkpoint(payment_at(&engine, 0, 50).await, 60, Vec::new()).await;
+        engine
+            .save_checkpoint(payment_at(&engine, 0, 50).await, 60, Vec::new())
+            .await;
         engine.end_gap().await.unwrap();
         let path = dir.join(format!("{}.json", engine.id()));
         assert!(read_checkpoint(&path).is_none());
@@ -1923,11 +2442,20 @@ mod tests {
         drop(engine);
 
         let engine = saved_engine(&dir);
-        assert!(engine.is_recovering(), "never loaded as a synced wallet that checks its lookahead only");
+        assert!(
+            engine.is_recovering(),
+            "never loaded as a synced wallet that checks its lookahead only"
+        );
         assert_eq!(engine.scan_from(), start);
-        assert!(engine.take_resume().is_none(), "nothing checked yet: no checkpoint to go on from");
+        assert!(
+            engine.take_resume().is_none(),
+            "nothing checked yet: no checkpoint to go on from"
+        );
         // Its pass reaches the tip: from then on it is a wallet synced before.
-        engine.apply_update(payment_at(&engine, 0, 50).await).await.unwrap();
+        engine
+            .apply_update(payment_at(&engine, 0, 50).await)
+            .await
+            .unwrap();
         drop(engine);
         let engine = saved_engine(&dir);
         assert!(!engine.is_recovering());
@@ -1938,15 +2466,25 @@ mod tests {
     async fn a_checkpoint_that_cannot_be_read_recovers_the_wallet_from_its_start() {
         let dir = temp_dir("garbled-checkpoint");
         let engine = saved_engine(&dir);
-        engine.apply_update(payment_at(&engine, 0, 50).await).await.unwrap();
+        engine
+            .apply_update(payment_at(&engine, 0, 50).await)
+            .await
+            .unwrap();
         let path = dir.join(format!("{}.json", engine.id()));
         drop(engine);
         let meta = serde_json::json!({ "start_height": 0, "gap_pending": false, "checkpoint": { "next": "x" } });
         std::fs::write(meta_path(&path), meta.to_string()).unwrap();
 
         let engine = saved_engine(&dir);
-        assert!(engine.is_recovering(), "not loaded as synced with its lookahead only");
-        assert_eq!(engine.scan_from(), HashCheckpoint::from_genesis(Network::Regtest), "from its start");
+        assert!(
+            engine.is_recovering(),
+            "not loaded as synced with its lookahead only"
+        );
+        assert_eq!(
+            engine.scan_from(),
+            HashCheckpoint::from_genesis(Network::Regtest),
+            "from its start"
+        );
         assert!(engine.take_resume().is_none());
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1955,10 +2493,18 @@ mod tests {
     fn removing_a_wallet_takes_its_half_written_files_too() {
         let dir = temp_dir("files");
         let engine = saved_engine(&dir);
-        let names: Vec<String> =
-            engine.files(&dir).iter().map(|f| f.file_name().unwrap().to_string_lossy().into_owned()).collect();
+        let names: Vec<String> = engine
+            .files(&dir)
+            .iter()
+            .map(|f| f.file_name().unwrap().to_string_lossy().into_owned())
+            .collect();
         let id = engine.id();
-        for name in [format!("{id}.json"), format!("{id}.meta.json"), format!("{id}.json.tmp"), format!("{id}.meta.json.tmp")] {
+        for name in [
+            format!("{id}.json"),
+            format!("{id}.meta.json"),
+            format!("{id}.json.tmp"),
+            format!("{id}.meta.json.tmp"),
+        ] {
             assert!(names.contains(&name), "{name} in {names:?}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1975,10 +2521,21 @@ mod tests {
             from: HashCheckpoint::new(7, BlockHash::hash(b"from")),
             recovering: true,
         };
-        write_meta(&p, 5, [DescriptorRange { start: 0, end: 9 }; 2], false, Some(&saved), FirstSync::Unknown).unwrap();
+        write_meta(
+            &p,
+            5,
+            [DescriptorRange { start: 0, end: 9 }; 2],
+            false,
+            Some(&saved),
+            FirstSync::Unknown,
+        )
+        .unwrap();
         assert_eq!(read_checkpoint(&p), Some(saved));
         assert_eq!(read_start_height(&p), Some(5));
-        let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
+        let left: Vec<_> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|e| e.unwrap().file_name())
+            .collect();
         assert_eq!(left.len(), 2, "no temp file left: {left:?}");
         std::fs::remove_dir_all(&dir).unwrap();
     }
@@ -1994,18 +2551,24 @@ mod tests {
 #[cfg(test)]
 pub(crate) mod rbf_support {
     use super::*;
-    use bdk_wallet::bitcoin::{absolute, transaction, Amount, OutPoint, TxIn, TxOut};
+    use bdk_wallet::bitcoin::{Amount, OutPoint, TxIn, TxOut, absolute, transaction};
     use bdk_wallet::chain::{BlockId, ConfirmationBlockTime, TxUpdate};
 
     pub fn block_id(h: u32) -> BlockId {
-        BlockId { height: h, hash: BlockHash::hash(&h.to_le_bytes()) }
+        BlockId {
+            height: h,
+            hash: BlockHash::hash(&h.to_le_bytes()),
+        }
     }
 
     /// An engine on fixed regtest keys, with no node and no data dir.
     pub fn engine() -> Engine {
         use bdk_wallet::bitcoin::bip32::{Xpriv, Xpub};
         let secp = bdk_wallet::bitcoin::secp256k1::Secp256k1::new();
-        let xpub = Xpub::from_priv(&secp, &Xpriv::new_master(Network::Regtest, &[9; 32]).unwrap());
+        let xpub = Xpub::from_priv(
+            &secp,
+            &Xpriv::new_master(Network::Regtest, &[9; 32]).unwrap(),
+        );
         Engine::open(
             &format!("wpkh({xpub}/0/*)"),
             &format!("wpkh({xpub}/1/*)"),
@@ -2023,28 +2586,52 @@ pub(crate) mod rbf_support {
         let mut w = engine.wallet.lock().await;
         let cp = w.latest_checkpoint().insert(block_id(height));
         let mut tx_update = TxUpdate::default();
-        tx_update
-            .anchors
-            .insert((ConfirmationBlockTime { block_id: block_id(height), confirmation_time: 0 }, tx.compute_txid()));
+        tx_update.anchors.insert((
+            ConfirmationBlockTime {
+                block_id: block_id(height),
+                confirmation_time: 0,
+            },
+            tx.compute_txid(),
+        ));
         tx_update.txs.push(Arc::new(tx.clone()));
-        w.apply_update(bdk_wallet::Update { tx_update, chain: Some(cp), ..Default::default() }).unwrap();
+        w.apply_update(bdk_wallet::Update {
+            tx_update,
+            chain: Some(cp),
+            ..Default::default()
+        })
+        .unwrap();
     }
 
     /// A block at `height` with nothing of the wallet: it only moves the tip.
     pub async fn extend(engine: &Engine, height: u32) {
         let mut w = engine.wallet.lock().await;
         let cp = w.latest_checkpoint().insert(block_id(height));
-        w.apply_update(bdk_wallet::Update { chain: Some(cp), ..Default::default() }).unwrap();
+        w.apply_update(bdk_wallet::Update {
+            chain: Some(cp),
+            ..Default::default()
+        })
+        .unwrap();
     }
 
     /// A payment of 50 000 sat to the wallet's first address, confirmed at `height`.
     pub async fn fund(engine: &Engine, height: u32) -> OutPoint {
-        let spk = engine.wallet.lock().await.peek_address(KeychainKind::External, 0).script_pubkey();
+        let spk = engine
+            .wallet
+            .lock()
+            .await
+            .peek_address(KeychainKind::External, 0)
+            .script_pubkey();
         let tx = Transaction {
             version: transaction::Version::TWO,
             lock_time: absolute::LockTime::ZERO,
-            input: vec![TxIn { previous_output: OutPoint::null(), ..Default::default() }],
-            output: vec![TxOut { value: Amount::from_sat(50_000), script_pubkey: spk }],
+            input: vec![TxIn {
+                previous_output: OutPoint::null(),
+                ..Default::default()
+            }],
+            output: vec![TxOut {
+                value: Amount::from_sat(50_000),
+                script_pubkey: spk,
+            }],
         };
         confirm(engine, &tx, height).await;
         OutPoint::new(tx.compute_txid(), 0)
@@ -2053,8 +2640,16 @@ pub(crate) mod rbf_support {
     /// A replaceable spend of `prev` paying 30 000 sat away and the rest, less `fee`, back
     /// to the wallet's change.
     pub async fn spend(engine: &Engine, prev: OutPoint, fee: u64) -> Transaction {
-        let change = engine.wallet.lock().await.peek_address(KeychainKind::Internal, 0).script_pubkey();
-        let away = bdk_wallet::bitcoin::ScriptBuf::from_hex("00140000000000000000000000000000000000000001").unwrap();
+        let change = engine
+            .wallet
+            .lock()
+            .await
+            .peek_address(KeychainKind::Internal, 0)
+            .script_pubkey();
+        let away = bdk_wallet::bitcoin::ScriptBuf::from_hex(
+            "00140000000000000000000000000000000000000001",
+        )
+        .unwrap();
         Transaction {
             version: transaction::Version::TWO,
             lock_time: absolute::LockTime::ZERO,
@@ -2064,15 +2659,25 @@ pub(crate) mod rbf_support {
                 ..Default::default()
             }],
             output: vec![
-                TxOut { value: Amount::from_sat(30_000), script_pubkey: away },
-                TxOut { value: Amount::from_sat(20_000 - fee), script_pubkey: change },
+                TxOut {
+                    value: Amount::from_sat(30_000),
+                    script_pubkey: away,
+                },
+                TxOut {
+                    value: Amount::from_sat(20_000 - fee),
+                    script_pubkey: change,
+                },
             ],
         }
     }
 
     /// `tx` seen unconfirmed at unix time `at`.
     pub async fn seen_at(engine: &Engine, tx: &Transaction, at: u64) {
-        engine.wallet.lock().await.apply_unconfirmed_txs(vec![(tx.clone(), at)]);
+        engine
+            .wallet
+            .lock()
+            .await
+            .apply_unconfirmed_txs(vec![(tx.clone(), at)]);
     }
 }
 
@@ -2097,7 +2702,10 @@ mod rbf_tests {
 
         let all = e.transactions().await;
         let replaced = of(&all, ta);
-        assert!(!replaced.is_empty(), "the replaced send is still listed, as Core lists it");
+        assert!(
+            !replaced.is_empty(),
+            "the replaced send is still listed, as Core lists it"
+        );
         for t in &replaced {
             assert_eq!(t.confirmations, 0);
             assert_eq!(t.walletconflicts, vec![tb]);
@@ -2113,8 +2721,20 @@ mod rbf_tests {
             assert!(!t.replaced);
         }
         // gettransaction of either.
-        assert_eq!(e.transaction(ta).await.first().map(|t| t.walletconflicts.clone()), Some(vec![tb]));
-        assert_eq!(e.transaction(tb).await.first().map(|t| t.walletconflicts.clone()), Some(vec![ta]));
+        assert_eq!(
+            e.transaction(ta)
+                .await
+                .first()
+                .map(|t| t.walletconflicts.clone()),
+            Some(vec![tb])
+        );
+        assert_eq!(
+            e.transaction(tb)
+                .await
+                .first()
+                .map(|t| t.walletconflicts.clone()),
+            Some(vec![ta])
+        );
         // The mempool only holds the replacement.
         assert!(e.mempool_entry(ta).await.is_none());
         assert!(e.mempool_entry(tb).await.is_some());
@@ -2132,22 +2752,34 @@ mod rbf_tests {
         let (ta, tb) = (a.compute_txid(), b.compute_txid());
 
         let all = e.transactions().await;
-        assert!(!of(&all, ta).is_empty(), "the replaced send is still listed");
+        assert!(
+            !of(&all, ta).is_empty(),
+            "the replaced send is still listed"
+        );
         for t in of(&all, ta) {
-            assert_eq!(t.confirmations, -1, "Core: minus the confirmations of the replacement");
+            assert_eq!(
+                t.confirmations, -1,
+                "Core: minus the confirmations of the replacement"
+            );
             assert_eq!(t.trusted, Some(false));
             assert_eq!(t.walletconflicts, vec![tb]);
             assert!(t.blockhash.is_none());
         }
         for t in of(&all, tb) {
             assert_eq!(t.confirmations, 1);
-            assert_eq!(t.trusted, None, "Core prints trusted only for unconfirmed txs");
+            assert_eq!(
+                t.trusted, None,
+                "Core prints trusted only for unconfirmed txs"
+            );
             assert_eq!(t.walletconflicts, vec![ta]);
         }
         extend(&e, 3).await;
         let all = e.transactions().await;
         assert!(of(&all, ta).iter().all(|t| t.confirmations == -2));
-        assert_eq!(e.transaction(ta).await.first().map(|t| t.confirmations), Some(-2));
+        assert_eq!(
+            e.transaction(ta).await.first().map(|t| t.confirmations),
+            Some(-2)
+        );
     }
 
     #[tokio::test]
@@ -2159,28 +2791,47 @@ mod rbf_tests {
         // The first one seen a little ahead of our clock (or in the same second).
         seen_at(&e, &a, now_unix() + 100).await;
         e.track_unconfirmed(b.clone()).await;
-        assert!(e.mempool_entry(b.compute_txid()).await.is_some(), "the later broadcast is the one in the mempool");
+        assert!(
+            e.mempool_entry(b.compute_txid()).await.is_some(),
+            "the later broadcast is the one in the mempool"
+        );
         assert!(e.mempool_entry(a.compute_txid()).await.is_none());
     }
 
     #[tokio::test]
     async fn a_send_is_trusted_only_if_every_unconfirmed_parent_is_trusted_as_in_core() {
-        use bdk_wallet::bitcoin::{absolute, transaction, Amount, OutPoint, TxIn, TxOut};
+        use bdk_wallet::bitcoin::{Amount, OutPoint, TxIn, TxOut, absolute, transaction};
         let e = engine();
         // An incoming payment still unconfirmed: its inputs are someone else's.
-        let spk = e.wallet.lock().await.peek_address(KeychainKind::External, 1).script_pubkey();
+        let spk = e
+            .wallet
+            .lock()
+            .await
+            .peek_address(KeychainKind::External, 1)
+            .script_pubkey();
         let foreign = OutPoint::new(Txid::from_byte_array([7; 32]), 0);
         let incoming = Transaction {
             version: transaction::Version::TWO,
             lock_time: absolute::LockTime::ZERO,
-            input: vec![TxIn { previous_output: foreign, ..Default::default() }],
-            output: vec![TxOut { value: Amount::from_sat(50_000), script_pubkey: spk }],
+            input: vec![TxIn {
+                previous_output: foreign,
+                ..Default::default()
+            }],
+            output: vec![TxOut {
+                value: Amount::from_sat(50_000),
+                script_pubkey: spk,
+            }],
         };
         seen_at(&e, &incoming, 100).await;
         let child = spend(&e, OutPoint::new(incoming.compute_txid(), 0), 1_000).await;
         e.track_unconfirmed(child.clone()).await;
         let all = e.transactions().await;
-        assert!(of(&all, child.compute_txid()).iter().all(|t| t.trusted == Some(false)), "spends an untrusted parent");
+        assert!(
+            of(&all, child.compute_txid())
+                .iter()
+                .all(|t| t.trusted == Some(false)),
+            "spends an untrusted parent"
+        );
         // Spending the wallet's own unconfirmed change keeps the trust of its parent.
         let prev = fund(&e, 1).await;
         let a = spend(&e, prev, 1_000).await;
@@ -2188,7 +2839,12 @@ mod rbf_tests {
         let b = spend(&e, OutPoint::new(a.compute_txid(), 1), 1_000).await;
         e.track_unconfirmed(b.clone()).await;
         let all = e.transactions().await;
-        assert!(of(&all, b.compute_txid()).iter().all(|t| t.trusted == Some(true)), "parent is our trusted send");
+        assert!(
+            of(&all, b.compute_txid())
+                .iter()
+                .all(|t| t.trusted == Some(true)),
+            "parent is our trusted send"
+        );
     }
 
     #[tokio::test]
@@ -2199,8 +2855,20 @@ mod rbf_tests {
         e.track_unconfirmed(a.clone()).await;
         let all = e.transactions().await;
         assert_eq!(all.len(), 4, "funding receive + 2 sends + change receive");
-        assert!(all.iter().all(|t| t.walletconflicts.is_empty() && t.mempoolconflicts.is_empty() && !t.replaced));
-        assert!(of(&all, a.compute_txid()).iter().all(|t| t.trusted == Some(true)));
-        assert!(of(&all, prev.txid).iter().all(|t| t.trusted.is_none() && t.confirmations == 1));
+        assert!(
+            all.iter().all(|t| t.walletconflicts.is_empty()
+                && t.mempoolconflicts.is_empty()
+                && !t.replaced)
+        );
+        assert!(
+            of(&all, a.compute_txid())
+                .iter()
+                .all(|t| t.trusted == Some(true))
+        );
+        assert!(
+            of(&all, prev.txid)
+                .iter()
+                .all(|t| t.trusted.is_none() && t.confirmations == 1)
+        );
     }
 }

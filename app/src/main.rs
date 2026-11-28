@@ -53,7 +53,10 @@ fn new_token() -> String {
 /// the address it announces once it listens. None when it exits first (its port is taken).
 fn start(nido: &Nido) -> Option<Url> {
     let exe = std::env::current_exe().ok()?;
-    let mut cmd = Command::new(exe.parent()?.join(format!("nido{}", std::env::consts::EXE_SUFFIX)));
+    let mut cmd = Command::new(
+        exe.parent()?
+            .join(format!("nido{}", std::env::consts::EXE_SUFFIX)),
+    );
     cmd.args(["--app", "--no-browser"])
         .env("NIDO_UI_TOKEN", &nido.token)
         .env("NIDO_SUPERVISED", "1")
@@ -114,10 +117,16 @@ fn ask_to_stop(nido: &Nido) {
     let Some(url) = nido.url.lock().unwrap().clone() else {
         return;
     };
-    let Some(addr) = url.socket_addrs(|| None).ok().and_then(|a| a.into_iter().next()) else {
+    let Some(addr) = url
+        .socket_addrs(|| None)
+        .ok()
+        .and_then(|a| a.into_iter().next())
+    else {
         return;
     };
-    let Ok(mut stream) = TcpStream::connect_timeout(&SocketAddr::from(addr), Duration::from_secs(2)) else {
+    let Ok(mut stream) =
+        TcpStream::connect_timeout(&SocketAddr::from(addr), Duration::from_secs(2))
+    else {
         return;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
@@ -214,11 +223,17 @@ fn main() {
     #[cfg(target_os = "linux")]
     if let Some(appimage) = std::env::var_os("APPIMAGE") {
         let data_home = appimage::data_home(|k| std::env::var(k).ok());
-        if let Some(Err(e)) = data_home.map(|d| appimage::integrate(std::path::Path::new(&appimage), &d)) {
+        if let Some(Err(e)) =
+            data_home.map(|d| appimage::integrate(std::path::Path::new(&appimage), &d))
+        {
             eprintln!("could not add Nido to the applications menu: {e}");
         }
     }
-    let nido = Arc::new(Nido { child: Mutex::new(None), url: Mutex::new(None), token: new_token() });
+    let nido = Arc::new(Nido {
+        child: Mutex::new(None),
+        url: Mutex::new(None),
+        token: new_token(),
+    });
 
     let app = tauri::Builder::default()
         .manage(nido.clone())
@@ -253,13 +268,14 @@ fn tray(app: &tauri::App) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Abrir Nido", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Apagar Nido", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
-    let mut tray = TrayIconBuilder::new().tooltip("Nido").menu(&menu).on_menu_event(
-        |app, event| match event.id.as_ref() {
+    let mut tray = TrayIconBuilder::new()
+        .tooltip("Nido")
+        .menu(&menu)
+        .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_window(app),
             "quit" => app.exit(0),
             _ => {}
-        },
-    );
+        });
     if let Some(icon) = app.default_window_icon() {
         tray = tray.icon(icon.clone());
     }

@@ -21,9 +21,9 @@
 //!   start, as when Nido's headers lack the block below them.
 
 #[cfg(debug_assertions)]
-use std::sync::atomic::{AtomicBool, Ordering};
-#[cfg(debug_assertions)]
 use std::sync::OnceLock;
+#[cfg(debug_assertions)]
+use std::sync::atomic::{AtomicBool, Ordering};
 
 #[cfg(debug_assertions)]
 fn value(cell: &'static OnceLock<Option<String>>, var: &str) -> Option<&'static str> {
@@ -36,7 +36,8 @@ pub fn restart_at(height: u32) -> bool {
     {
         static VALUE: OnceLock<Option<String>> = OnceLock::new();
         static FIRED: AtomicBool = AtomicBool::new(false);
-        let due = value(&VALUE, "NIDO_TEST_RESTART_AT").and_then(|v| v.parse().ok()) == Some(height);
+        let due =
+            value(&VALUE, "NIDO_TEST_RESTART_AT").and_then(|v| v.parse().ok()) == Some(height);
         due && !FIRED.swap(true, Ordering::SeqCst)
     }
     #[cfg(not(debug_assertions))]
@@ -98,7 +99,8 @@ pub fn fail_gap_block() -> bool {
     {
         static VALUE: OnceLock<Option<String>> = OnceLock::new();
         static FIRED: AtomicBool = AtomicBool::new(false);
-        value(&VALUE, "NIDO_TEST_FAIL_GAP_BLOCK") == Some("1") && !FIRED.swap(true, Ordering::SeqCst)
+        value(&VALUE, "NIDO_TEST_FAIL_GAP_BLOCK") == Some("1")
+            && !FIRED.swap(true, Ordering::SeqCst)
     }
     #[cfg(not(debug_assertions))]
     {
@@ -112,7 +114,8 @@ pub fn checkpoint_at(height: u32) -> bool {
     {
         static VALUE: OnceLock<Option<String>> = OnceLock::new();
         static FIRED: AtomicBool = AtomicBool::new(false);
-        let due = value(&VALUE, "NIDO_TEST_CHECKPOINT_AT").and_then(|v| v.parse().ok()) == Some(height);
+        let due =
+            value(&VALUE, "NIDO_TEST_CHECKPOINT_AT").and_then(|v| v.parse().ok()) == Some(height);
         due && !FIRED.swap(true, Ordering::SeqCst)
     }
     #[cfg(not(debug_assertions))]
@@ -157,7 +160,8 @@ pub fn gap_checkpoint_at(height: u32) -> bool {
     {
         static VALUE: OnceLock<Option<String>> = OnceLock::new();
         static FIRED: AtomicBool = AtomicBool::new(false);
-        let due = value(&VALUE, "NIDO_TEST_GAP_CHECKPOINT_AT").and_then(|v| v.parse().ok()) == Some(height);
+        let due = value(&VALUE, "NIDO_TEST_GAP_CHECKPOINT_AT").and_then(|v| v.parse().ok())
+            == Some(height);
         due && !FIRED.swap(true, Ordering::SeqCst)
     }
     #[cfg(not(debug_assertions))]
@@ -173,7 +177,8 @@ pub fn gap_hold_at(height: u32) -> bool {
     {
         static VALUE: OnceLock<Option<String>> = OnceLock::new();
         static FIRED: AtomicBool = AtomicBool::new(false);
-        let due = value(&VALUE, "NIDO_TEST_GAP_HOLD_AT").and_then(|v| v.parse().ok()) == Some(height);
+        let due =
+            value(&VALUE, "NIDO_TEST_GAP_HOLD_AT").and_then(|v| v.parse().ok()) == Some(height);
         due && !FIRED.swap(true, Ordering::SeqCst)
     }
     #[cfg(not(debug_assertions))]

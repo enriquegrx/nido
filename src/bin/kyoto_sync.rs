@@ -15,11 +15,11 @@
 
 use std::env;
 use std::net::IpAddr;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Instant;
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use bdk_kyoto::builder::{Builder, BuilderExt};
 use bdk_kyoto::{HashCheckpoint, Info, Receiver, SyncConfig, Warning};
 use bdk_wallet::bitcoin::Network;
@@ -57,7 +57,9 @@ async fn main() -> Result<()> {
     tracing_subscriber::fmt().with_target(false).init();
 
     let args: Vec<String> = env::args().collect();
-    let desc = args.get(1).expect("uso: kyoto_sync \"<descriptor>\" [label] [range]");
+    let desc = args
+        .get(1)
+        .expect("uso: kyoto_sync \"<descriptor>\" [label] [range]");
     let label = args.get(2).map(String::as_str).unwrap_or("Dx");
     let range: u32 = args.get(3).and_then(|s| s.parse().ok()).unwrap_or(1000);
 
@@ -82,12 +84,21 @@ async fn main() -> Result<()> {
     // DERIVE mode: print first N addresses per keychain (no sync) and exit.
     if let Ok(n) = env::var("DERIVE") {
         let n: u32 = n.parse().unwrap_or(10);
-        let w = Wallet::create(recv, change).network(network).lookahead(range).create_wallet_no_persist()?;
+        let w = Wallet::create(recv, change)
+            .network(network)
+            .lookahead(range)
+            .create_wallet_no_persist()?;
         for i in 0..n {
-            println!("ext {i} {}", w.peek_address(KeychainKind::External, i).address);
+            println!(
+                "ext {i} {}",
+                w.peek_address(KeychainKind::External, i).address
+            );
         }
         for i in 0..n {
-            println!("int {i} {}", w.peek_address(KeychainKind::Internal, i).address);
+            println!(
+                "int {i} {}",
+                w.peek_address(KeychainKind::Internal, i).address
+            );
         }
         return Ok(());
     }
@@ -108,7 +119,10 @@ async fn main() -> Result<()> {
             .load_wallet_no_persist(cs)?
             .ok_or_else(|| anyhow!("changeset vacio"))?
     } else {
-        Wallet::create(recv, change).network(network).lookahead(range).create_wallet_no_persist()?
+        Wallet::create(recv, change)
+            .network(network)
+            .lookahead(range)
+            .create_wallet_no_persist()?
     };
 
     // Trusted peers (signet discovery is sparse). Public filter-serving nodes.
@@ -189,9 +203,10 @@ async fn main() -> Result<()> {
     );
 
     if let Some(sf) = state_file
-        && let Some(cs) = wallet.take_staged() {
-            std::fs::write(&sf, serde_json::to_string(&cs)?)?;
-            tracing::info!("estado guardado en {sf}");
-        }
+        && let Some(cs) = wallet.take_staged()
+    {
+        std::fs::write(&sf, serde_json::to_string(&cs)?)?;
+        tracing::info!("estado guardado en {sf}");
+    }
     Ok(())
 }

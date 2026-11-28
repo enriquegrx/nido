@@ -4,27 +4,45 @@
 use std::sync::Arc;
 
 use axum::{
+    Json,
     body::Bytes,
     extract::{Path, State},
     http::{HeaderMap, StatusCode},
     response::{IntoResponse, Response},
-    Json,
 };
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 
 use crate::methods;
 use crate::state::AppState;
 
 /// Accept only the configured endpoint, an address on the listener, or an explicit proxy authority.
-pub fn accepts_host(authority: &axum::http::uri::Authority, bound: std::net::SocketAddr, bind_name: &str,
-    allowed: &[axum::http::uri::Authority]) -> bool {
-    if authority.as_str().contains('@') { return false; }
-    if allowed.contains(authority) { return true; }
-    if authority.port_u16().unwrap_or(80) != bound.port() { return false; }
-    let host = authority.host().trim_start_matches('[').trim_end_matches(']');
-    if host.eq_ignore_ascii_case(bind_name) { return true; }
-    if host.eq_ignore_ascii_case("localhost") { return bound.ip().is_loopback() || bound.ip().is_unspecified(); }
-    host.parse::<std::net::IpAddr>().is_ok_and(|ip| ip == bound.ip() || bound.ip().is_unspecified())
+pub fn accepts_host(
+    authority: &axum::http::uri::Authority,
+    bound: std::net::SocketAddr,
+    bind_name: &str,
+    allowed: &[axum::http::uri::Authority],
+) -> bool {
+    if authority.as_str().contains('@') {
+        return false;
+    }
+    if allowed.contains(authority) {
+        return true;
+    }
+    if authority.port_u16().unwrap_or(80) != bound.port() {
+        return false;
+    }
+    let host = authority
+        .host()
+        .trim_start_matches('[')
+        .trim_end_matches(']');
+    if host.eq_ignore_ascii_case(bind_name) {
+        return true;
+    }
+    if host.eq_ignore_ascii_case("localhost") {
+        return bound.ip().is_loopback() || bound.ip().is_unspecified();
+    }
+    host.parse::<std::net::IpAddr>()
+        .is_ok_and(|ip| ip == bound.ip() || bound.ip().is_unspecified())
 }
 
 pub async fn handle_root(
@@ -44,7 +62,12 @@ pub async fn handle_wallet(
     handle(state, Some(wallet), headers, body).await
 }
 
-async fn handle(state: Arc<AppState>, wallet: Option<String>, headers: HeaderMap, body: Bytes) -> Response {
+async fn handle(
+    state: Arc<AppState>,
+    wallet: Option<String>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
     if !same_origin(&headers) {
         return (StatusCode::FORBIDDEN, "403 Forbidden").into_response();
     }
@@ -60,7 +83,7 @@ async fn handle(state: Arc<AppState>, wallet: Option<String>, headers: HeaderMap
                 "id": Value::Null,
                 "jsonrpc": "2.0",
             }))
-            .into_response()
+            .into_response();
         }
     };
 
@@ -82,14 +105,21 @@ async fn handle(state: Arc<AppState>, wallet: Option<String>, headers: HeaderMap
         Ok(response) => Json(response).into_response(),
         Err(e) => {
             tracing::error!("la petición falló: {e}");
-            (StatusCode::INTERNAL_SERVER_ERROR, "500 Internal Server Error").into_response()
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "500 Internal Server Error",
+            )
+                .into_response()
         }
     }
 }
 
 async fn handle_one(state: &AppState, wallet: Option<&str>, req: &Value) -> Value {
     let id = req.get("id").cloned().unwrap_or(Value::Null);
-    let method = req.get("method").and_then(Value::as_str).unwrap_or_default();
+    let method = req
+        .get("method")
+        .and_then(Value::as_str)
+        .unwrap_or_default();
     let params = req.get("params").cloned().unwrap_or_else(|| json!([]));
 
     match methods::dispatch(state, wallet, method, &params).await {
@@ -103,7 +133,9 @@ async fn handle_one(state: &AppState, wallet: Option<&str>, req: &Value) -> Valu
         Err(e) => {
             // The message can quote an address or a descriptor: not in a safe log.
             match crate::logs::tells_wallets() {
-                true => tracing::warn!(wallet = ?wallet, "{method} -> error {} {}", e.code, e.message),
+                true => {
+                    tracing::warn!(wallet = ?wallet, "{method} -> error {} {}", e.code, e.message)
+                }
                 false => tracing::warn!(target: crate::logs::RPC, "{method} -> error {}", e.code),
             }
             // Bitcoin Core OMITS "result" on errors (keys: error, id, jsonrpc).
@@ -124,7 +156,11 @@ fn same_origin(headers: &HeaderMap) -> bool {
         return true;
     };
     let host = headers.get("host").and_then(|h| h.to_str().ok());
-    let origin_host = origin.to_str().ok().and_then(|o| o.split_once("://")).map(|(_, rest)| rest);
+    let origin_host = origin
+        .to_str()
+        .ok()
+        .and_then(|o| o.split_once("://"))
+        .map(|(_, rest)| rest);
     host.is_some() && origin_host == host
 }
 
@@ -206,8 +242,13 @@ mod tests {
         let body = Bytes::from_static(br#"{"id":1,"method":"uptime","params":[]}"#);
         let r = handle_root(State(state()), h, body).await;
         let status = r.status();
-        let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
-        (status, serde_json::from_slice(&bytes).unwrap_or(Value::Null))
+        let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        (
+            status,
+            serde_json::from_slice(&bytes).unwrap_or(Value::Null),
+        )
     }
 
     #[tokio::test]
@@ -226,38 +267,69 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("nido-rpc-bloqueado-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        crate::vault::Vault::open(dir.clone(), vec![dir.clone()]).set_password(Some("secreta"), None).unwrap();
+        crate::vault::Vault::open(dir.clone(), vec![dir.clone()])
+            .set_password(Some("secreta"), None)
+            .unwrap();
         let mut s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
-        s.set_vault(crate::vault::Vault::open(dir.clone(), vec![dir.clone()]), None);
+        s.set_vault(
+            crate::vault::Vault::open(dir.clone(), vec![dir.clone()]),
+            None,
+        );
         let s = Arc::new(s);
         let batch = Bytes::from_static(
             br#"[{"id":1,"method":"getappinfo","params":[]},{"id":2,"method":"getblockchaininfo","params":[]}]"#,
         );
         let r = handle_root(State(s.clone()), headers(&[]), batch).await;
-        let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let replies: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(replies[0]["result"]["locked"], json!(true));
-        assert_eq!(replies[1]["error"]["code"], json!(-28), "a batch hides nothing");
+        assert_eq!(
+            replies[1]["error"]["code"],
+            json!(-28),
+            "a batch hides nothing"
+        );
         let body = Bytes::from_static(br#"{"id":1,"method":"getwalletinfo","params":[]}"#);
         let r = handle_wallet(State(s), Path("cormorant".to_string()), headers(&[]), body).await;
-        let bytes = axum::body::to_bytes(r.into_body(), usize::MAX).await.unwrap();
+        let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
         let reply: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(reply["error"]["code"], json!(-28));
-        assert!(reply["error"]["message"].as_str().unwrap().contains("locked"), "Sparrow shows why");
+        assert!(
+            reply["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("locked"),
+            "Sparrow shows why"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
     async fn a_request_from_another_site_is_refused() {
-        let (status, _) = call(headers(&[("host", "100.1.2.3:8332"), ("origin", "https://evil.example")])).await;
+        let (status, _) = call(headers(&[
+            ("host", "100.1.2.3:8332"),
+            ("origin", "https://evil.example"),
+        ]))
+        .await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         let (status, _) = call(headers(&[("origin", "http://100.1.2.3:8332")])).await;
-        assert_eq!(status, StatusCode::FORBIDDEN, "an Origin without a Host is refused too");
+        assert_eq!(
+            status,
+            StatusCode::FORBIDDEN,
+            "an Origin without a Host is refused too"
+        );
     }
 
     #[tokio::test]
     async fn nido_own_page_and_clients_without_origin_are_served() {
-        let (status, body) = call(headers(&[("host", "100.1.2.3:8332"), ("origin", "http://100.1.2.3:8332")])).await;
+        let (status, body) = call(headers(&[
+            ("host", "100.1.2.3:8332"),
+            ("origin", "http://100.1.2.3:8332"),
+        ]))
+        .await;
         assert_eq!(status, StatusCode::OK);
         assert!(body["result"].is_u64());
         let (status, body) = call(headers(&[("host", "100.1.2.3:8332")])).await;

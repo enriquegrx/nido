@@ -11,10 +11,10 @@
 
 use std::fs::File;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
 
-use tracing_subscriber::filter::{dynamic_filter_fn, LevelFilter};
+use tracing_subscriber::filter::{LevelFilter, dynamic_filter_fn};
 use tracing_subscriber::prelude::*;
 
 /// Target of the lines kept with the wallets encrypted.
@@ -52,7 +52,12 @@ impl Anon {
     fn open(dir: &Path, max: u64) -> Option<Self> {
         let file = open(&dir.join(ANON))?;
         let size = file.metadata().map_or(0, |m| m.len());
-        Some(Self { dir: dir.to_path_buf(), file: Some(file), size, max })
+        Some(Self {
+            dir: dir.to_path_buf(),
+            file: Some(file),
+            size,
+            max,
+        })
     }
 }
 
@@ -71,7 +76,10 @@ impl std::io::Write for Anon {
         if self.file.is_none() {
             self.file = open(&self.dir.join(ANON));
         }
-        let file = self.file.as_mut().ok_or_else(|| std::io::Error::other("registro.log"))?;
+        let file = self
+            .file
+            .as_mut()
+            .ok_or_else(|| std::io::Error::other("registro.log"))?;
         let n = file.write(buf)?;
         self.size += n as u64;
         Ok(n)
@@ -93,7 +101,11 @@ impl std::io::Write for AnonWriter {
     }
 
     fn flush(&mut self) -> std::io::Result<()> {
-        ANON_FILE.lock().unwrap().as_mut().map_or(Ok(()), |anon| anon.flush())
+        ANON_FILE
+            .lock()
+            .unwrap()
+            .as_mut()
+            .map_or(Ok(()), |anon| anon.flush())
     }
 }
 
@@ -108,16 +120,23 @@ where
         .with_ansi(false)
         .with_writer(writer)
         .with_filter(LevelFilter::INFO)
-        .with_filter(tracing_subscriber::filter::filter_fn(|meta| meta.target() == SAFE))
+        .with_filter(tracing_subscriber::filter::filter_fn(|meta| {
+            meta.target() == SAFE
+        }))
 }
 
 /// The anonymous log of `dir`, oldest line first, with each of the user's folders `homes`
 /// written `~`: a path in a line would otherwise tell the user's name.
 pub fn anonymous(dir: &Path, homes: &[&str]) -> String {
-    let mut text: String = [ANON_OLD, ANON].iter().filter_map(|name| std::fs::read_to_string(dir.join(name)).ok()).collect();
+    let mut text: String = [ANON_OLD, ANON]
+        .iter()
+        .filter_map(|name| std::fs::read_to_string(dir.join(name)).ok())
+        .collect();
     for home in homes.iter().filter(|h| h.len() > 1) {
         // Paths are logged quoted too, where each \ of a Windows folder is doubled.
-        text = text.replace(&home.replace('\\', "\\\\"), "~").replace(home, "~");
+        text = text
+            .replace(&home.replace('\\', "\\\\"), "~")
+            .replace(home, "~");
     }
     text
 }
@@ -141,12 +160,20 @@ impl std::io::Write for Writer {
 }
 
 fn open(path: &Path) -> Option<File> {
-    std::fs::OpenOptions::new().create(true).append(true).open(path).ok()
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .ok()
 }
 
 /// The fmt layer of the log, writing to `writer` and dropping the lines that are not `SAFE`
 /// while `safe_only` is set.
-fn layer<S, W>(writer: W, ansi: bool, safe_only: &'static AtomicBool) -> impl tracing_subscriber::Layer<S>
+fn layer<S, W>(
+    writer: W,
+    ansi: bool,
+    safe_only: &'static AtomicBool,
+) -> impl tracing_subscriber::Layer<S>
 where
     S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
     W: for<'w> tracing_subscriber::fmt::MakeWriter<'w> + 'static,
@@ -173,9 +200,15 @@ pub fn init(data_dir: Option<&Path>, app: bool) {
     };
     let ansi = file.is_none();
     *FILE.lock().unwrap() = file;
-    *ANON_FILE.lock().unwrap() =
-        data_dir.and_then(|dir| std::fs::create_dir_all(dir).ok().and_then(|_| Anon::open(dir, ANON_MAX)));
-    tracing_subscriber::registry().with(layer(|| Writer, ansi, &SAFE_ONLY)).with(anon_layer(|| AnonWriter)).init();
+    *ANON_FILE.lock().unwrap() = data_dir.and_then(|dir| {
+        std::fs::create_dir_all(dir)
+            .ok()
+            .and_then(|_| Anon::open(dir, ANON_MAX))
+    });
+    tracing_subscriber::registry()
+        .with(layer(|| Writer, ansi, &SAFE_ONLY))
+        .with(anon_layer(|| AnonWriter))
+        .init();
 }
 
 fn set(flag: &AtomicBool, safe_only: bool) {
@@ -199,10 +232,12 @@ pub fn keep_safe_and_forget(dirs: &[PathBuf]) -> std::io::Result<()> {
     set(&SAFE_ONLY, true);
     // Closed before it is deleted: Windows deletes no open file.
     let path = file.take().map(|(path, _)| path);
-    let removed = dirs.iter().try_for_each(|dir| match std::fs::remove_file(dir.join(NAME)) {
-        Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
-        _ => Ok(()),
-    });
+    let removed = dirs
+        .iter()
+        .try_for_each(|dir| match std::fs::remove_file(dir.join(NAME)) {
+            Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
+            _ => Ok(()),
+        });
     *file = path.and_then(|path| open(&path).map(|f| (path, f)));
     removed
 }
@@ -233,14 +268,15 @@ mod tests {
     fn logged(safe_only: &'static AtomicBool) -> String {
         let buffer = Buffer::default();
         let writer = buffer.clone();
-        let subscriber = tracing_subscriber::registry().with(layer(move || writer.clone(), false, safe_only));
+        let subscriber =
+            tracing_subscriber::registry().with(layer(move || writer.clone(), false, safe_only));
         tracing::subscriber::with_default(subscriber, || {
             tracing::info!(target: SAFE, "cabeceras sincronizadas hasta 900000");
             tracing::info!("rellenando las alturas 840000 a 840100");
             tracing::debug!(target: SAFE, "cabeceras: detalle");
             tracing::info!(target: RPC, "getscanstatus -> ok");
         });
-        
+
         String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap()
     }
 
@@ -248,10 +284,16 @@ mod tests {
     fn with_the_wallets_encrypted_only_the_safe_lines_are_logged() {
         static SAFE_ONLY: AtomicBool = AtomicBool::new(true);
         let out = logged(&SAFE_ONLY);
-        assert!(out.contains("cabeceras sincronizadas hasta 900000"), "{out}");
+        assert!(
+            out.contains("cabeceras sincronizadas hasta 900000"),
+            "{out}"
+        );
         assert!(!out.contains("840000"), "{out}");
         assert!(!out.contains("nido::safe"), "no targets in the log: {out}");
-        assert!(out.contains("getscanstatus -> ok"), "the RPC calls stay in nido.log: {out}");
+        assert!(
+            out.contains("getscanstatus -> ok"),
+            "the RPC calls stay in nido.log: {out}"
+        );
     }
 
     fn wallet_line() {
@@ -263,8 +305,14 @@ mod tests {
         static SAFE_ONLY: AtomicBool = AtomicBool::new(false);
         let buffer = Buffer::default();
         let writer = buffer.clone();
-        let subscriber = tracing_subscriber::registry().with(layer(move || writer.clone(), false, &SAFE_ONLY));
-        let count = || String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap().matches("840000").count();
+        let subscriber =
+            tracing_subscriber::registry().with(layer(move || writer.clone(), false, &SAFE_ONLY));
+        let count = || {
+            String::from_utf8(buffer.0.lock().unwrap().clone())
+                .unwrap()
+                .matches("840000")
+                .count()
+        };
         tracing::subscriber::with_default(subscriber, || {
             wallet_line();
             assert_eq!(count(), 1);
@@ -289,8 +337,14 @@ mod tests {
             tracing::info!(target: RPC, "sendrawtransaction -> ok");
         });
         let out = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
-        assert!(out.contains("cabeceras sincronizadas hasta 900000"), "{out}");
-        assert!(!out.contains("840000") && !out.contains("detalle") && !out.contains("nido::safe"), "{out}");
+        assert!(
+            out.contains("cabeceras sincronizadas hasta 900000"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("840000") && !out.contains("detalle") && !out.contains("nido::safe"),
+            "{out}"
+        );
         // When a transaction was sent can be told from when it was relayed: not in a shared log.
         assert!(!out.contains("sendrawtransaction"), "no RPC calls: {out}");
     }
@@ -312,7 +366,11 @@ mod tests {
         anon.write_all(b"tercera 12345\n").unwrap();
         anon.write_all(b"cuarta\n").unwrap();
         // Full at 10 bytes: «primera» fills the first file, «segunda» and «tercera» the second.
-        assert_eq!(anonymous(&dir, &[]), "segunda\ntercera 12345\ncuarta\n", "the oldest file goes, the order stays");
+        assert_eq!(
+            anonymous(&dir, &[]),
+            "segunda\ntercera 12345\ncuarta\n",
+            "the oldest file goes, the order stays"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -331,13 +389,34 @@ mod tests {
     #[test]
     fn the_downloaded_log_names_no_user_folder() {
         let dir = scratch("casa");
-        std::fs::write(dir.join(ANON_OLD), "almacén de filtros en \"C:\\\\Users\\\\ana\\\\Nido\"\n").unwrap();
-        std::fs::write(dir.join(ANON), "no se pudieron guardar los peers en \"/Users/ana/Nido\"\n").unwrap();
-        assert_eq!(anonymous(&dir, &["/Users/ana"]), "almacén de filtros en \"C:\\\\Users\\\\ana\\\\Nido\"\nno se pudieron guardar los peers en \"~/Nido\"\n");
-        assert_eq!(anonymous(&dir, &["C:\\Users\\ana"]), "almacén de filtros en \"~\\\\Nido\"\nno se pudieron guardar los peers en \"/Users/ana/Nido\"\n");
+        std::fs::write(
+            dir.join(ANON_OLD),
+            "almacén de filtros en \"C:\\\\Users\\\\ana\\\\Nido\"\n",
+        )
+        .unwrap();
+        std::fs::write(
+            dir.join(ANON),
+            "no se pudieron guardar los peers en \"/Users/ana/Nido\"\n",
+        )
+        .unwrap();
+        assert_eq!(
+            anonymous(&dir, &["/Users/ana"]),
+            "almacén de filtros en \"C:\\\\Users\\\\ana\\\\Nido\"\nno se pudieron guardar los peers en \"~/Nido\"\n"
+        );
+        assert_eq!(
+            anonymous(&dir, &["C:\\Users\\ana"]),
+            "almacén de filtros en \"~\\\\Nido\"\nno se pudieron guardar los peers en \"/Users/ana/Nido\"\n"
+        );
         // Windows with HOME set too (Git Bash): both folders are written ~.
-        assert_eq!(anonymous(&dir, &["/c/Users/ana", "/Users/ana", "C:\\Users\\ana"]), "almacén de filtros en \"~\\\\Nido\"\nno se pudieron guardar los peers en \"~/Nido\"\n");
-        assert_eq!(anonymous(&scratch("vacia"), &["/Users/ana"]), "", "nothing logged yet");
+        assert_eq!(
+            anonymous(&dir, &["/c/Users/ana", "/Users/ana", "C:\\Users\\ana"]),
+            "almacén de filtros en \"~\\\\Nido\"\nno se pudieron guardar los peers en \"~/Nido\"\n"
+        );
+        assert_eq!(
+            anonymous(&scratch("vacia"), &["/Users/ana"]),
+            "",
+            "nothing logged yet"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -345,8 +424,17 @@ mod tests {
     fn without_a_password_every_line_is_logged_as_before() {
         static SAFE_ONLY: AtomicBool = AtomicBool::new(false);
         let out = logged(&SAFE_ONLY);
-        assert!(out.contains("cabeceras sincronizadas hasta 900000"), "{out}");
-        assert!(out.contains("rellenando las alturas 840000 a 840100"), "{out}");
-        assert!(!out.contains("detalle"), "debug lines stay out, as before: {out}");
+        assert!(
+            out.contains("cabeceras sincronizadas hasta 900000"),
+            "{out}"
+        );
+        assert!(
+            out.contains("rellenando las alturas 840000 a 840100"),
+            "{out}"
+        );
+        assert!(
+            !out.contains("detalle"),
+            "debug lines stay out, as before: {out}"
+        );
     }
 }

@@ -12,7 +12,7 @@ use std::sync::Mutex;
 use std::time::Instant;
 
 use bdk_wallet::bitcoin::Network;
-use serde_json::{json, Value};
+use serde_json::{Value, json};
 use tokio::sync::RwLock;
 
 use crate::engine::Engine;
@@ -115,13 +115,23 @@ impl AppState {
         data_dir: Option<PathBuf>,
         socks5: Option<SocketAddr>,
     ) -> Self {
-        let book = PeerBook::open(data_dir.as_deref().map(|dir| peer_book::path_for(dir, network_kind(network))), peers);
+        let book = PeerBook::open(
+            data_dir
+                .as_deref()
+                .map(|dir| peer_book::path_for(dir, network_kind(network))),
+            peers,
+        );
         Self::with_peer_book(network, user, pass, book, birthday, data_dir, socks5)
     }
 
     pub fn with_peer_book(
-        network: &str, user: &str, pass: &str, book: PeerBook,
-        birthday: Option<(u32, String)>, data_dir: Option<PathBuf>, socks5: Option<SocketAddr>,
+        network: &str,
+        user: &str,
+        pass: &str,
+        book: PeerBook,
+        birthday: Option<(u32, String)>,
+        data_dir: Option<PathBuf>,
+        socks5: Option<SocketAddr>,
     ) -> Self {
         let network_kind = network_kind(network);
         let peer_book = Arc::new(book);
@@ -197,7 +207,12 @@ impl AppState {
     }
 
     pub fn descriptors(&self, name: &str) -> Vec<Value> {
-        self.wallets.lock().unwrap().get(name).cloned().unwrap_or_default()
+        self.wallets
+            .lock()
+            .unwrap()
+            .get(name)
+            .cloned()
+            .unwrap_or_default()
     }
 
     /// Remove the given descriptors (compared as `canonical_desc`) from every Core wallet.
@@ -205,7 +220,11 @@ impl AppState {
         let gone: Vec<String> = descs.iter().map(|d| canonical_desc(d)).collect();
         let mut wallets = self.wallets.lock().unwrap();
         for list in wallets.values_mut() {
-            list.retain(|e| !gone.contains(&canonical_desc(e.get("desc").and_then(Value::as_str).unwrap_or(""))));
+            list.retain(|e| {
+                !gone.contains(&canonical_desc(
+                    e.get("desc").and_then(Value::as_str).unwrap_or(""),
+                ))
+            });
         }
         self.save_wallets(&wallets);
     }
@@ -217,7 +236,9 @@ impl AppState {
         let mut wallets = self.wallets.lock().unwrap();
         let mut changed = Vec::new();
         for entry in wallets.values_mut().flatten() {
-            if wanted.contains(&canonical_desc(entry.get("desc").and_then(Value::as_str).unwrap_or(""))) {
+            if wanted.contains(&canonical_desc(
+                entry.get("desc").and_then(Value::as_str).unwrap_or(""),
+            )) {
                 entry["timestamp"] = json!(timestamp);
                 changed.push(entry.clone());
             }
@@ -228,7 +249,13 @@ impl AppState {
 
     /// The descriptors imported into every Core wallet.
     pub fn all_descriptors(&self) -> Vec<Value> {
-        self.wallets.lock().unwrap().values().flatten().cloned().collect()
+        self.wallets
+            .lock()
+            .unwrap()
+            .values()
+            .flatten()
+            .cloned()
+            .collect()
     }
 
     /// Record imported descriptors. Re-importing a descriptor already present (Sparrow
@@ -246,14 +273,19 @@ impl AppState {
                     // earlier birthday) that another import already asked us to watch.
                     let previous = &list[pos];
                     if (d.get("range").is_some() || previous.get("range").is_some())
-                        && let (Ok(old), Ok(new)) = (DescriptorRange::from_entry(previous), DescriptorRange::from_entry(&d)) {
-                            let covered = old.union(new);
-                            d["range"] = json!([covered.start, covered.end]);
-                        }
+                        && let (Ok(old), Ok(new)) = (
+                            DescriptorRange::from_entry(previous),
+                            DescriptorRange::from_entry(&d),
+                        )
+                    {
+                        let covered = old.union(new);
+                        d["range"] = json!([covered.start, covered.end]);
+                    }
                     if let Some(ts) = previous["timestamp"].as_i64()
-                        && d["timestamp"].as_i64().is_none_or(|t| ts < t) {
-                            d["timestamp"] = json!(ts);
-                        }
+                        && d["timestamp"].as_i64().is_none_or(|t| ts < t)
+                    {
+                        d["timestamp"] = json!(ts);
+                    }
                     list[pos] = d;
                 }
                 None => list.push(d),
@@ -268,8 +300,12 @@ impl AppState {
     /// `import_descriptors` left them before the last stop. Like Core's wallets loaded on
     /// startup, Sparrow finds them loaded when it reconnects.
     pub fn restore_wallets(&self) -> Vec<(String, Vec<Value>)> {
-        let Some(path) = self.wallets_path() else { return Vec::new() };
-        let Ok(json) = crate::vault::read_to_string(&path) else { return Vec::new() };
+        let Some(path) = self.wallets_path() else {
+            return Vec::new();
+        };
+        let Ok(json) = crate::vault::read_to_string(&path) else {
+            return Vec::new();
+        };
         let saved: HashMap<String, Vec<Value>> = match serde_json::from_str(&json) {
             Ok(saved) => saved,
             Err(e) => {
@@ -285,7 +321,9 @@ impl AppState {
     }
 
     fn wallets_path(&self) -> Option<PathBuf> {
-        self.data_dir.as_ref().map(|dir| dir.join("core-wallets.json"))
+        self.data_dir
+            .as_ref()
+            .map(|dir| dir.join("core-wallets.json"))
     }
 
     fn save_wallets(&self, wallets: &HashMap<String, Vec<Value>>) {
@@ -295,7 +333,9 @@ impl AppState {
     }
 
     fn write_wallets(&self, wallets: &HashMap<String, Vec<Value>>) -> std::io::Result<()> {
-        let Some(path) = self.wallets_path() else { return Ok(()) };
+        let Some(path) = self.wallets_path() else {
+            return Ok(());
+        };
         let json = serde_json::to_string(wallets).map_err(std::io::Error::other)?;
         crate::vault::write_atomically(&path.with_extension("json.tmp"), &path, json)
     }
@@ -336,15 +376,23 @@ mod tests {
         vault.set_password(Some("secreta"), None).unwrap();
         let desc = serde_json::json!({"desc": "wpkh(xpub-de-prueba/0/*)", "internal": false});
         AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None)
-            .import_descriptors("cormorant", vec![desc.clone()]).unwrap();
-        let raw = String::from_utf8_lossy(&std::fs::read(dir.join("core-wallets.json")).unwrap()).to_string();
+            .import_descriptors("cormorant", vec![desc.clone()])
+            .unwrap();
+        let raw = String::from_utf8_lossy(&std::fs::read(dir.join("core-wallets.json")).unwrap())
+            .to_string();
         assert!(!raw.contains("xpub-de-prueba") && !raw.contains("cormorant"));
 
         let _locked = crate::vault::Vault::open(dir.clone(), vec![dir.clone()]);
         let again = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
-        assert!(again.restore_wallets().is_empty(), "locked: nothing to restore");
+        assert!(
+            again.restore_wallets().is_empty(),
+            "locked: nothing to restore"
+        );
         vault.unlock("secreta").unwrap();
-        assert_eq!(again.restore_wallets(), vec![("cormorant".to_string(), vec![desc])]);
+        assert_eq!(
+            again.restore_wallets(),
+            vec![("cormorant".to_string(), vec![desc])]
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
@@ -354,22 +402,43 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut before = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
-        before.set_vault(crate::vault::Vault::open(dir.clone(), vec![dir.clone()]), None);
+        before.set_vault(
+            crate::vault::Vault::open(dir.clone(), vec![dir.clone()]),
+            None,
+        );
         before.names.set("aaaaaaaaaaaaaaaa", "Ahorros").unwrap();
-        before.vault.as_ref().unwrap().set_password(Some("secreta"), None).unwrap();
+        before
+            .vault
+            .as_ref()
+            .unwrap()
+            .set_password(Some("secreta"), None)
+            .unwrap();
         before.vault.as_ref().unwrap().hand_over("token").unwrap();
 
         // The Nido that replaces it, as main builds it: a new process, where nothing is open yet.
         let _new_process = crate::vault::Vault::open(dir.clone(), vec![dir.clone()]);
         let mut after = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
-        after.set_vault(crate::vault::Vault::open(dir.clone(), vec![dir.clone()]), Some("token"));
+        after.set_vault(
+            crate::vault::Vault::open(dir.clone(), vec![dir.clone()]),
+            Some("token"),
+        );
         assert!(!after.locked());
-        assert_eq!(after.names.get("aaaaaaaaaaaaaaaa"), Some("Ahorros".to_string()));
+        assert_eq!(
+            after.names.get("aaaaaaaaaaaaaaaa"),
+            Some("Ahorros".to_string())
+        );
         after.names.set("bbbbbbbbbbbbbbbb", "Diario").unwrap();
-        after.set_vault(crate::vault::Vault::open(dir.clone(), vec![dir.clone()]), None);
+        after.set_vault(
+            crate::vault::Vault::open(dir.clone(), vec![dir.clone()]),
+            None,
+        );
         after.vault.as_ref().unwrap().unlock("secreta").unwrap();
         after.names.reload();
-        assert_eq!(after.names.get("aaaaaaaaaaaaaaaa"), Some("Ahorros".to_string()), "a rename keeps the others");
+        assert_eq!(
+            after.names.get("aaaaaaaaaaaaaaaa"),
+            Some("Ahorros".to_string()),
+            "a rename keeps the others"
+        );
         std::fs::remove_dir_all(&dir).unwrap();
     }
 }

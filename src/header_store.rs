@@ -13,11 +13,11 @@ use std::fs::{File, OpenOptions};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use bdk_wallet::bitcoin::block::Header;
 use bdk_wallet::bitcoin::blockdata::constants::genesis_block;
 use bdk_wallet::bitcoin::hashes::Hash;
-use bdk_wallet::bitcoin::{consensus, BlockHash, Network};
+use bdk_wallet::bitcoin::{BlockHash, Network, consensus};
 use bip157::chain::IndexedHeader;
 
 const RECORD: u64 = 80;
@@ -56,14 +56,21 @@ impl HeaderStore {
     /// Open the chain stored at `path` (created if missing), verifying every header
     /// and removing invalid trailing data.
     pub fn open(path: &Path, network: Network) -> Result<HeaderStore> {
-        let file = OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)?;
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(path)?;
         let file_len = file.metadata()?.len();
         let mut store = HeaderStore::new(Records::File(file.try_clone()?), network);
         let mut reader = BufReader::new(file);
         let mut prev = store.genesis.block_hash();
         let mut buf = [0u8; RECORD as usize];
         while reader.read_exact(&mut buf).is_ok() {
-            let Ok(header) = consensus::deserialize::<Header>(&buf) else { break };
+            let Ok(header) = consensus::deserialize::<Header>(&buf) else {
+                break;
+            };
             if header.prev_blockhash != prev || header.validate_pow(header.target()).is_err() {
                 break;
             }
@@ -84,7 +91,15 @@ impl HeaderStore {
         let genesis = genesis_block(network).header;
         let mut by_hash = HashMap::new();
         by_hash.insert(key(&genesis.block_hash()), 0);
-        HeaderStore { records, genesis, tip: 0, by_hash, persisted_tip: 0, pending: VecDeque::new(), needs_truncate: false }
+        HeaderStore {
+            records,
+            genesis,
+            tip: 0,
+            by_hash,
+            persisted_tip: 0,
+            pending: VecDeque::new(),
+            needs_truncate: false,
+        }
     }
 
     pub fn tip(&self) -> u32 {
@@ -101,7 +116,10 @@ impl HeaderStore {
         }
         match &self.records {
             Records::Memory(v) => v.get(height as usize - 1).copied(),
-            Records::File(_) if height > self.persisted_tip => self.pending.get((height - self.persisted_tip - 1) as usize).copied(),
+            Records::File(_) if height > self.persisted_tip => self
+                .pending
+                .get((height - self.persisted_tip - 1) as usize)
+                .copied(),
             Records::File(f) => {
                 let mut buf = [0u8; RECORD as usize];
                 read_at(f, &mut buf, (height as u64 - 1) * RECORD).ok()?;
@@ -125,19 +143,37 @@ impl HeaderStore {
     pub fn snapshot_to(&self, from: u32, to: u32) -> Vec<IndexedHeader> {
         let from = from.min(self.tip);
         (from..=to.clamp(from, self.tip))
-            .filter_map(|height| Some(IndexedHeader { height, header: self.header_at(height)? }))
+            .filter_map(|height| {
+                Some(IndexedHeader {
+                    height,
+                    header: self.header_at(height)?,
+                })
+            })
             .collect()
     }
 
     /// Record a header the chain now holds at `ih.height`, replacing the stored
     /// header at that height and everything above it.
     pub fn stage(&mut self, ih: &IndexedHeader) -> Result<()> {
-        if ih.height == 0 { return Ok(()); }
-        if ih.height > self.tip + 1 || self.header_at(ih.height - 1).is_none_or(|prev| prev.block_hash() != ih.header.prev_blockhash) {
-            return Err(anyhow!("cabecera {} sin enlace con la cadena local", ih.height));
+        if ih.height == 0 {
+            return Ok(());
         }
-        if self.header_at(ih.height) == Some(ih.header) { return Ok(()); }
-        if ih.height <= self.tip { self.truncate(ih.height - 1); }
+        if ih.height > self.tip + 1
+            || self
+                .header_at(ih.height - 1)
+                .is_none_or(|prev| prev.block_hash() != ih.header.prev_blockhash)
+        {
+            return Err(anyhow!(
+                "cabecera {} sin enlace con la cadena local",
+                ih.height
+            ));
+        }
+        if self.header_at(ih.height) == Some(ih.header) {
+            return Ok(());
+        }
+        if ih.height <= self.tip {
+            self.truncate(ih.height - 1);
+        }
         match &mut self.records {
             Records::Memory(v) => v.push(ih.header),
             Records::File(_) => self.pending.push_back(ih.header),
@@ -153,13 +189,19 @@ impl HeaderStore {
 
     /// Repeating a partial write rewrites the complete 80-byte record at the same offset.
     pub fn flush(&mut self) -> Result<()> {
-        let Records::File(file) = &self.records else { return Ok(()) };
+        let Records::File(file) = &self.records else {
+            return Ok(());
+        };
         if self.needs_truncate {
             file.set_len(self.persisted_tip as u64 * RECORD)?;
             self.needs_truncate = false;
         }
         while let Some(header) = self.pending.front() {
-            write_at(file, &consensus::serialize(header), self.persisted_tip as u64 * RECORD)?;
+            write_at(
+                file,
+                &consensus::serialize(header),
+                self.persisted_tip as u64 * RECORD,
+            )?;
             self.persisted_tip += 1;
             self.pending.pop_front();
         }
@@ -176,13 +218,16 @@ impl HeaderStore {
         for h in height + 1..=self.tip {
             if let Some(header) = self.header_at(h) {
                 let k = key(&header.block_hash());
-                if self.by_hash.get(&k) == Some(&h) { self.by_hash.remove(&k); }
+                if self.by_hash.get(&k) == Some(&h) {
+                    self.by_hash.remove(&k);
+                }
             }
         }
         match &mut self.records {
             Records::Memory(v) => v.truncate(height as usize),
             Records::File(_) => {
-                self.pending.truncate(height.saturating_sub(self.persisted_tip) as usize);
+                self.pending
+                    .truncate(height.saturating_sub(self.persisted_tip) as usize);
                 if self.persisted_tip > height {
                     self.persisted_tip = height;
                     self.needs_truncate = true;
@@ -265,7 +310,10 @@ mod tests {
                 header.nonce += 1;
             }
             prev = header.block_hash();
-            out.push(IndexedHeader { height: first_height + i, header });
+            out.push(IndexedHeader {
+                height: first_height + i,
+                header,
+            });
         }
         out
     }
@@ -279,7 +327,8 @@ mod tests {
 
     impl Scratch {
         fn new(name: &str) -> Scratch {
-            let dir = std::env::temp_dir().join(format!("nido-headers-{}-{name}", std::process::id()));
+            let dir =
+                std::env::temp_dir().join(format!("nido-headers-{}-{name}", std::process::id()));
             let _ = std::fs::remove_dir_all(&dir);
             std::fs::create_dir_all(&dir).unwrap();
             Scratch(dir)
@@ -306,11 +355,15 @@ mod tests {
 
     /// (height, hash) of every header above genesis, read back by height.
     fn stored(s: &HeaderStore) -> Vec<(u32, BlockHash)> {
-        (1..=s.tip()).map(|h| (h, s.header_at(h).unwrap().block_hash())).collect()
+        (1..=s.tip())
+            .map(|h| (h, s.header_at(h).unwrap().block_hash()))
+            .collect()
     }
 
     fn heights_and_hashes(v: &[IndexedHeader]) -> Vec<(u32, BlockHash)> {
-        v.iter().map(|ih| (ih.height, ih.header.block_hash())).collect()
+        v.iter()
+            .map(|ih| (ih.height, ih.header.block_hash()))
+            .collect()
     }
 
     #[test]
@@ -321,16 +374,26 @@ mod tests {
         let original = chain_from(genesis_hash(), 1, 5, 1);
         put_all(&mut s, &original[..3]);
         s.records = Records::File(File::open(&path).unwrap()); // read-only handle
-        for ih in &original[3..] { s.stage(ih).unwrap(); }
+        for ih in &original[3..] {
+            s.stage(ih).unwrap();
+        }
         assert!(s.flush().is_err());
         assert_eq!(stored(&s), heights_and_hashes(&original));
         let replacement = chain_from(original[0].header.block_hash(), 2, 4, 2);
-        for ih in &replacement { s.stage(ih).unwrap(); }
+        for ih in &replacement {
+            s.stage(ih).unwrap();
+        }
         assert!(s.flush().is_err());
         assert!(s.pending_writes());
         assert_eq!(s.height_of(original[2].header.block_hash()), None);
         assert_eq!(s.header_at(5), Some(replacement[3].header));
-        s.records = Records::File(OpenOptions::new().read(true).write(true).open(&path).unwrap());
+        s.records = Records::File(
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap(),
+        );
         s.flush().unwrap();
         assert!(!s.pending_writes());
         assert_eq!(stored(&open(&path)), stored(&s));
@@ -381,7 +444,11 @@ mod tests {
         let mut expected = heights_and_hashes(&chain[..25]);
         expected.extend(heights_and_hashes(&fork));
         assert_eq!(stored(&s), expected);
-        assert_eq!(s.height_of(chain[27].header.block_hash()), None, "reorganized away");
+        assert_eq!(
+            s.height_of(chain[27].header.block_hash()),
+            None,
+            "reorganized away"
+        );
         assert_eq!(s.height_of(fork[2].header.block_hash()), Some(28));
         assert_eq!(stored(&open(&dir.path())), expected, "and on disk");
     }
@@ -400,7 +467,11 @@ mod tests {
 
         let s = open(&p);
         assert_eq!(stored(&s), heights_and_hashes(&chain[..30]));
-        assert_eq!(std::fs::metadata(&p).unwrap().len(), 30 * RECORD, "bad tail removed");
+        assert_eq!(
+            std::fs::metadata(&p).unwrap().len(),
+            30 * RECORD,
+            "bad tail removed"
+        );
     }
 
     #[test]
@@ -408,8 +479,14 @@ mod tests {
         let dir = Scratch::new("other");
         let p = dir.path();
         let other = chain_from(BlockHash::all_zeros(), 1, 10, 1);
-        std::fs::write(&p, other.iter().flat_map(|ih| consensus::serialize(&ih.header)).collect::<Vec<_>>())
-            .unwrap();
+        std::fs::write(
+            &p,
+            other
+                .iter()
+                .flat_map(|ih| consensus::serialize(&ih.header))
+                .collect::<Vec<_>>(),
+        )
+        .unwrap();
         assert_eq!(open(&p).tip(), 0);
         assert_eq!(std::fs::metadata(&p).unwrap().len(), 0);
     }
@@ -435,9 +512,20 @@ mod tests {
         put_all(&mut s, &chain);
 
         let snap = s.snapshot_to(15, 17);
-        assert_eq!(heights_and_hashes(&snap), heights_and_hashes(&chain[14..17]));
-        assert_eq!(s.snapshot_to(15, 99).len(), 6, "an end past the tip is the tip");
-        assert_eq!(s.snapshot_to(15, 10).len(), 1, "an end below the root is the root");
+        assert_eq!(
+            heights_and_hashes(&snap),
+            heights_and_hashes(&chain[14..17])
+        );
+        assert_eq!(
+            s.snapshot_to(15, 99).len(),
+            6,
+            "an end past the tip is the tip"
+        );
+        assert_eq!(
+            s.snapshot_to(15, 10).len(),
+            1,
+            "an end below the root is the root"
+        );
     }
 
     #[test]

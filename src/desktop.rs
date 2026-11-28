@@ -45,7 +45,11 @@ pub fn base_dir(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
 /// The user's Downloads folder, where the app saves what the page downloads: the window
 /// downloads nothing by itself. `env` reads an environment variable.
 pub fn downloads_dir(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
-    let home = if cfg!(windows) { env("USERPROFILE") } else { env("HOME") };
+    let home = if cfg!(windows) {
+        env("USERPROFILE")
+    } else {
+        env("HOME")
+    };
     Some(PathBuf::from(home?).join("Downloads"))
 }
 
@@ -73,7 +77,9 @@ pub const ZOOM_RANGE: std::ops::RangeInclusive<f64> = 0.5..=3.0;
 
 /// The size chosen in the app's interface, 1 until one is.
 pub fn saved_zoom(base: &Path) -> f64 {
-    let saved = std::fs::read_to_string(base.join(ZOOM)).ok().and_then(|z| z.trim().parse().ok());
+    let saved = std::fs::read_to_string(base.join(ZOOM))
+        .ok()
+        .and_then(|z| z.trim().parse().ok());
     saved.filter(|z| ZOOM_RANGE.contains(z)).unwrap_or(1.0)
 }
 
@@ -92,7 +98,9 @@ pub const LANGUAGES: [&str; 2] = ["es", "en"];
 /// The language chosen in the app's interface, if one was.
 pub fn saved_language(base: &Path) -> Option<String> {
     let saved = std::fs::read_to_string(base.join(LANGUAGE)).ok()?;
-    LANGUAGES.contains(&saved.trim()).then(|| saved.trim().to_string())
+    LANGUAGES
+        .contains(&saved.trim())
+        .then(|| saved.trim().to_string())
 }
 
 pub fn save_language(base: &Path, language: &str) -> std::io::Result<()> {
@@ -117,7 +125,9 @@ pub fn tor_dir(home: &Path) -> PathBuf {
 
 /// Whether the user ever chose a Tor level in the app: until then, the first start offers it.
 pub fn tor_level_chosen(base: &Path) -> bool {
-    [TOR, TX_TOR, SYSTEM_TOR].iter().any(|f| base.join(f).exists())
+    [TOR, TX_TOR, SYSTEM_TOR]
+        .iter()
+        .any(|f| base.join(f).exists())
 }
 
 pub fn save_tor(base: &Path, on: bool) -> std::io::Result<()> {
@@ -229,20 +239,32 @@ fn copy_tree(from: &Path, to: &Path) -> std::io::Result<()> {
 /// address qubesdb gives (whonix.org/wiki/Stream_Isolation).
 pub fn system_tor(root: &Path) -> Option<SystemTor> {
     if is_tails(root) {
-        return Some(SystemTor { name: "Tails", proxy: SocketAddr::from(([127, 0, 0, 1], 9050)) });
+        return Some(SystemTor {
+            name: "Tails",
+            proxy: SocketAddr::from(([127, 0, 0, 1], 9050)),
+        });
     }
-    if !root.join("usr/share/anon-ws-base-files/workstation").exists() {
+    if !root
+        .join("usr/share/anon-ws-base-files/workstation")
+        .exists()
+    {
         return None;
     }
     let gateway = match root.join("usr/share/qubes/marker-vm").exists() {
         true => qubes_gateway()?,
         false => IpAddr::from([10, 152, 152, 10]),
     };
-    Some(SystemTor { name: "Whonix", proxy: SocketAddr::new(gateway, 9153) })
+    Some(SystemTor {
+        name: "Whonix",
+        proxy: SocketAddr::new(gateway, 9153),
+    })
 }
 
 fn qubes_gateway() -> Option<IpAddr> {
-    let out = Command::new("qubesdb-read").arg("/qubes-gateway").output().ok()?;
+    let out = Command::new("qubesdb-read")
+        .arg("/qubes-gateway")
+        .output()
+        .ok()?;
     String::from_utf8(out.stdout).ok()?.trim().parse().ok()
 }
 
@@ -251,7 +273,11 @@ const SYSTEM_TOR: &str = "tor-sistema";
 
 /// The system's Tor proxy, when the user chose it in the app.
 pub fn saved_system_proxy(base: &Path) -> Option<SocketAddr> {
-    std::fs::read_to_string(base.join(SYSTEM_TOR)).ok()?.trim().parse().ok()
+    std::fs::read_to_string(base.join(SYSTEM_TOR))
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Keep the system's Tor proxy as the app's choice, or forget it with `None`.
@@ -273,7 +299,9 @@ const PASSWORD: &str = "clave";
 
 /// The RPC password set in the app's interface, if any.
 pub fn saved_password(base: &Path) -> Option<String> {
-    std::fs::read_to_string(base.join(PASSWORD)).ok().filter(|p| !p.is_empty())
+    std::fs::read_to_string(base.join(PASSWORD))
+        .ok()
+        .filter(|p| !p.is_empty())
 }
 
 /// Keep the password readable by the user alone, replacing the old one in one step. The
@@ -311,7 +339,10 @@ pub fn first_password(base: &Path) -> Option<String> {
 }
 
 pub fn legacy_password(base: &Path) -> bool {
-    NETWORKS.iter().chain(&["regtest", "testnet"]).any(|network| base.join(network).is_dir())
+    NETWORKS
+        .iter()
+        .chain(&["regtest", "testnet"])
+        .any(|network| base.join(network).is_dir())
 }
 
 /// 24 letters and digits, about 143 bits.
@@ -364,7 +395,9 @@ pub fn open(url: &str) {
     match cmd.spawn() {
         // Reap it so it does not linger as a zombie.
         Ok(mut child) => drop(std::thread::spawn(move || child.wait())),
-        Err(e) => tracing::warn!(target: crate::logs::SAFE, "no se pudo abrir el navegador en {url}: {e}"),
+        Err(e) => {
+            tracing::warn!(target: crate::logs::SAFE, "no se pudo abrir el navegador en {url}: {e}")
+        }
     }
 }
 
@@ -387,13 +420,24 @@ mod tests {
         };
         let dir = data_dir("mainnet", env).unwrap();
         if cfg!(target_os = "macos") {
-            assert_eq!(dir, PathBuf::from("/home/ana/Library/Application Support/Nido/mainnet"));
+            assert_eq!(
+                dir,
+                PathBuf::from("/home/ana/Library/Application Support/Nido/mainnet")
+            );
         } else if cfg!(windows) {
-            assert_eq!(dir, PathBuf::from(r"C:\Users\ana\AppData\Local").join("Nido").join("mainnet"));
+            assert_eq!(
+                dir,
+                PathBuf::from(r"C:\Users\ana\AppData\Local")
+                    .join("Nido")
+                    .join("mainnet")
+            );
         } else {
             assert_eq!(dir, PathBuf::from("/home/ana/.local/share/nido/mainnet"));
             let xdg = |k: &str| (k == "XDG_DATA_HOME").then(|| "/data".to_string());
-            assert_eq!(data_dir("signet", xdg).unwrap(), PathBuf::from("/data/nido/signet"));
+            assert_eq!(
+                data_dir("signet", xdg).unwrap(),
+                PathBuf::from("/data/nido/signet")
+            );
         }
         assert_eq!(data_dir("mainnet", |_| None), None);
     }
@@ -405,7 +449,9 @@ mod tests {
         assert_eq!(default_port("signet"), 38335);
         assert_eq!(default_port("testnet"), 18335);
         assert_eq!(default_port("regtest"), 18445);
-        let core = [8332, 48332, 38332, 18332, 18443, 8333, 48333, 38333, 18333, 18444];
+        let core = [
+            8332, 48332, 38332, 18332, 18443, 8333, 48333, 38333, 18333, 18444,
+        ];
         for net in ["mainnet", "testnet4", "signet", "testnet", "regtest"] {
             assert!(!core.contains(&default_port(net)), "{net}");
         }
@@ -419,14 +465,21 @@ mod tests {
         save_network(&base, "signet").unwrap();
         assert_eq!(saved_network(&base).as_deref(), Some("signet"));
         std::fs::write(base.join("red"), "regtest\n").unwrap();
-        assert_eq!(saved_network(&base), None, "only the app's networks are taken");
+        assert_eq!(
+            saved_network(&base),
+            None,
+            "only the app's networks are taken"
+        );
         std::fs::remove_dir_all(&base).unwrap();
     }
 
     #[test]
     fn downloads_go_in_the_users_downloads_folder() {
         let home = |k: &str| (k == "HOME" || k == "USERPROFILE").then(|| "/home/ana".to_string());
-        assert_eq!(downloads_dir(home), Some(PathBuf::from("/home/ana/Downloads")));
+        assert_eq!(
+            downloads_dir(home),
+            Some(PathBuf::from("/home/ana/Downloads"))
+        );
         assert_eq!(downloads_dir(|_| None), None);
     }
 
@@ -434,7 +487,10 @@ mod tests {
     fn tors_folder_and_the_choice_to_use_it_live_side_by_side() {
         let base = std::env::temp_dir().join(format!("nido-tor-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&base);
-        assert!(saved_tor(&base), "nothing chosen: blocks and transactions through Tor");
+        assert!(
+            saved_tor(&base),
+            "nothing chosen: blocks and transactions through Tor"
+        );
         save_tor(&base, true).unwrap();
         std::fs::create_dir_all(tor_dir(&base)).expect("Tor's folder, with the choice saved");
         assert!(saved_tor(&base));
@@ -450,7 +506,10 @@ mod tests {
         std::fs::create_dir_all(&base).unwrap();
         assert!(!tor_level_chosen(&base), "a new install has not chosen");
         save_tx_tor(&base, true).unwrap();
-        assert!(tor_level_chosen(&base), "transactions through Tor, blocks in the clear");
+        assert!(
+            tor_level_chosen(&base),
+            "transactions through Tor, blocks in the clear"
+        );
         std::fs::remove_file(base.join(TX_TOR)).unwrap();
         save_tor(&base, false).unwrap();
         assert!(tor_level_chosen(&base));
@@ -474,16 +533,28 @@ mod tests {
 
     #[test]
     fn tails_is_found_by_its_os_release_and_uses_its_tor_on_9050() {
-        let root = root_with("tails", &[("etc/os-release", "NAME=\"Tails\"\nTAILS_PRODUCT_NAME=\"Tails\"\n")]);
+        let root = root_with(
+            "tails",
+            &[(
+                "etc/os-release",
+                "NAME=\"Tails\"\nTAILS_PRODUCT_NAME=\"Tails\"\n",
+            )],
+        );
         let found = system_tor(&root).expect("Tails");
-        assert_eq!((found.name, found.proxy), ("Tails", "127.0.0.1:9050".parse().unwrap()));
+        assert_eq!(
+            (found.name, found.proxy),
+            ("Tails", "127.0.0.1:9050".parse().unwrap())
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
     // A Tails root and its home: with the Persistent Storage unlocked and the Persistent
     // Folder on when `persistent`.
     fn tails_with(name: &str, persistent: bool) -> (PathBuf, PathBuf) {
-        let root = root_with(name, &[("etc/os-release", "TAILS_PRODUCT_NAME=\"Tails\"\n")]);
+        let root = root_with(
+            name,
+            &[("etc/os-release", "TAILS_PRODUCT_NAME=\"Tails\"\n")],
+        );
         let home = root.join("home/amnesia");
         std::fs::create_dir_all(&home).unwrap();
         if persistent {
@@ -499,7 +570,10 @@ mod tests {
         let env = |k: &str| (k == "HOME").then(|| home.to_string_lossy().into_owned());
         let ram = home.join(".local/share/nido");
         assert_eq!(persistent_base(&root, env), None, "not moved yet");
-        assert_eq!(tails_storage(&root, &home, &ram), Some(TailsStorage::Available(home.join("Persistent"))));
+        assert_eq!(
+            tails_storage(&root, &home, &ram),
+            Some(TailsStorage::Available(home.join("Persistent")))
+        );
 
         std::fs::create_dir_all(ram.join("mainnet/tor")).unwrap();
         std::fs::write(ram.join("rpc-password"), "secreto\n").unwrap();
@@ -507,30 +581,54 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(ram.join("mainnet/tor"), std::fs::Permissions::from_mode(0o700)).unwrap();
+            std::fs::set_permissions(
+                ram.join("mainnet/tor"),
+                std::fs::Permissions::from_mode(0o700),
+            )
+            .unwrap();
         }
         std::fs::create_dir_all(home.join("Persistent/nido.partial/viejo")).unwrap();
         let moved = move_into(&ram, &home.join("Persistent")).unwrap();
 
         assert_eq!(moved, home.join("Persistent/nido"));
-        assert_eq!(std::fs::read_to_string(moved.join("rpc-password")).unwrap(), "secreto\n", "Sparrow's password goes too");
-        assert_eq!(std::fs::read(moved.join("mainnet/headers")).unwrap(), vec![7u8; 80]);
-        assert!(!moved.join("viejo").exists(), "a copy cut halfway before is not mixed in");
+        assert_eq!(
+            std::fs::read_to_string(moved.join("rpc-password")).unwrap(),
+            "secreto\n",
+            "Sparrow's password goes too"
+        );
+        assert_eq!(
+            std::fs::read(moved.join("mainnet/headers")).unwrap(),
+            vec![7u8; 80]
+        );
+        assert!(
+            !moved.join("viejo").exists(),
+            "a copy cut halfway before is not mixed in"
+        );
         assert!(!home.join("Persistent/nido.partial").exists());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(moved.join("mainnet/tor")).unwrap().permissions().mode();
+            let mode = std::fs::metadata(moved.join("mainnet/tor"))
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o700, "Tor's folder stays private");
         }
         assert_eq!(persistent_base(&root, env), Some(moved.clone()));
-        assert_eq!(tails_storage(&root, &home, &moved), Some(TailsStorage::Persistent));
+        assert_eq!(
+            tails_storage(&root, &home, &moved),
+            Some(TailsStorage::Persistent)
+        );
         let elsewhere = |k: &str| match k {
             "HOME" => Some(home.to_string_lossy().into_owned()),
             "XDG_DATA_HOME" => Some("/media/usb".to_string()),
             _ => None,
         };
-        assert_eq!(persistent_base(&root, elsewhere), None, "a folder chosen by hand wins");
+        assert_eq!(
+            persistent_base(&root, elsewhere),
+            None,
+            "a folder chosen by hand wins"
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -541,7 +639,10 @@ mod tests {
         std::fs::create_dir_all(home.join("Persistent/nido")).unwrap();
         let env = |k: &str| (k == "HOME").then(|| home.to_string_lossy().into_owned());
         assert_eq!(persistent_base(&root, env), None);
-        assert_eq!(tails_storage(&root, &home, &home.join(".local/share/nido")), Some(TailsStorage::Missing));
+        assert_eq!(
+            tails_storage(&root, &home, &home.join(".local/share/nido")),
+            Some(TailsStorage::Missing)
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
@@ -553,21 +654,33 @@ mod tests {
         std::fs::create_dir_all(root.join("live/persistence/TailsData_unlocked")).unwrap();
         let env = |k: &str| (k == "HOME").then(|| home.to_string_lossy().into_owned());
         assert_eq!(persistent_base(&root, env), None);
-        assert_eq!(tails_storage(&root, &home, &home.join(".local/share/nido")), None);
+        assert_eq!(
+            tails_storage(&root, &home, &home.join(".local/share/nido")),
+            None
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn a_whonix_workstation_is_found_by_its_marker_and_uses_the_gateways_port_for_apps() {
-        let root = root_with("whonix", &[("usr/share/anon-ws-base-files/workstation", "")]);
+        let root = root_with(
+            "whonix",
+            &[("usr/share/anon-ws-base-files/workstation", "")],
+        );
         let found = system_tor(&root).expect("Whonix");
-        assert_eq!((found.name, found.proxy), ("Whonix", "10.152.152.10:9153".parse().unwrap()));
+        assert_eq!(
+            (found.name, found.proxy),
+            ("Whonix", "10.152.152.10:9153".parse().unwrap())
+        );
         std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]
     fn any_other_system_has_no_tor_of_its_own() {
-        let root = root_with("debian", &[("etc/os-release", "NAME=\"Debian GNU/Linux\"\nID=debian\n")]);
+        let root = root_with(
+            "debian",
+            &[("etc/os-release", "NAME=\"Debian GNU/Linux\"\nID=debian\n")],
+        );
         assert!(system_tor(&root).is_none());
         std::fs::remove_dir_all(&root).unwrap();
     }
@@ -608,7 +721,11 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            std::fs::set_permissions(base.join("clave.nueva"), std::fs::Permissions::from_mode(0o644)).unwrap();
+            std::fs::set_permissions(
+                base.join("clave.nueva"),
+                std::fs::Permissions::from_mode(0o644),
+            )
+            .unwrap();
         }
         save_password(&base, "otra clave").unwrap();
         assert_eq!(saved_password(&base).as_deref(), Some("otra clave"));
@@ -616,7 +733,10 @@ mod tests {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            let mode = std::fs::metadata(base.join("clave")).unwrap().permissions().mode();
+            let mode = std::fs::metadata(base.join("clave"))
+                .unwrap()
+                .permissions()
+                .mode();
             assert_eq!(mode & 0o777, 0o600);
         }
         // A failed save leaves nothing behind and keeps the old one.

@@ -4,7 +4,7 @@
 
 use std::env;
 
-use anyhow::{anyhow, Result};
+use anyhow::{Result, anyhow};
 use bdk_wallet::chain::ChainPosition;
 use bdk_wallet::{ChangeSet, KeychainKind, Wallet};
 
@@ -13,8 +13,18 @@ fn main() -> Result<()> {
     let file = args
         .get(1)
         .ok_or_else(|| anyhow!("uso: dump_utxos <changeset.json> <ext> <chg>"))?;
-    let ext: &'static str = Box::leak(args.get(2).ok_or_else(|| anyhow!("falta ext"))?.clone().into_boxed_str());
-    let chg: &'static str = Box::leak(args.get(3).ok_or_else(|| anyhow!("falta chg"))?.clone().into_boxed_str());
+    let ext: &'static str = Box::leak(
+        args.get(2)
+            .ok_or_else(|| anyhow!("falta ext"))?
+            .clone()
+            .into_boxed_str(),
+    );
+    let chg: &'static str = Box::leak(
+        args.get(3)
+            .ok_or_else(|| anyhow!("falta chg"))?
+            .clone()
+            .into_boxed_str(),
+    );
 
     let json = std::fs::read_to_string(file)?;
     let cs: ChangeSet = serde_json::from_str(&json)?;

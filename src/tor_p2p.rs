@@ -44,7 +44,15 @@ const UNREACHABLE_FOR: Duration = Duration::from_secs(60 * 60);
 /// Bitcoin Core's limit for one message; a block at the weight limit fits.
 const MAX_PAYLOAD: usize = 4_000_000;
 /// The messages this side acts on; any other is skipped.
-const ACTED_ON: [&[u8]; 7] = [b"version", b"verack", b"ping", b"pong", b"block", b"notfound", b"tx"];
+const ACTED_ON: [&[u8]; 7] = [
+    b"version",
+    b"verack",
+    b"ping",
+    b"pong",
+    b"block",
+    b"notfound",
+    b"tx",
+];
 
 /// Asks peers for blocks and sends them transactions through Nido's Tor proxy.
 pub struct TorP2p {
@@ -58,13 +66,22 @@ pub struct TorP2p {
 
 impl TorP2p {
     pub fn new(proxy: SocketAddr, network: Network, peer_book: Arc<PeerBook>) -> TorP2p {
-        TorP2p { proxy, network, peer_book, max_delay_ms: MAX_DELAY_MS, unreachable: Mutex::new(HashMap::new()) }
+        TorP2p {
+            proxy,
+            network,
+            peer_book,
+            max_delay_ms: MAX_DELAY_MS,
+            unreachable: Mutex::new(HashMap::new()),
+        }
     }
 
     /// The block `hash`, checked against its merkle root and witness commitment, from the
     /// first of `ATTEMPTS` peers that sends it; none if none does.
     pub async fn block(&self, hash: BlockHash) -> Option<Block> {
-        tokio::time::sleep(Duration::from_millis(tor::random_below(self.max_delay_ms + 1))).await;
+        tokio::time::sleep(Duration::from_millis(tor::random_below(
+            self.max_delay_ms + 1,
+        )))
+        .await;
         for peer in self.peers(ATTEMPTS) {
             match self.block_from(&peer, hash).await {
                 Ok(block) => return Some(block),
@@ -77,18 +94,23 @@ impl TorP2p {
 
     async fn block_from(&self, peer: &Target, hash: BlockHash) -> io::Result<Block> {
         let mut conn = self.connect(peer, ServiceFlags::NETWORK, false).await?;
-        conn.send(NetworkMessage::GetData(vec![Inventory::WitnessBlock(hash)])).await?;
+        conn.send(NetworkMessage::GetData(vec![Inventory::WitnessBlock(hash)]))
+            .await?;
         let reply = async {
             loop {
                 match conn.receive().await? {
                     NetworkMessage::Block(block) => return checked(block, hash),
-                    NetworkMessage::NotFound(_) => return Err(io::Error::other("no tiene el bloque")),
+                    NetworkMessage::NotFound(_) => {
+                        return Err(io::Error::other("no tiene el bloque"));
+                    }
                     NetworkMessage::Ping(nonce) => conn.send(NetworkMessage::Pong(nonce)).await?,
                     _ => {}
                 }
             }
         };
-        tokio::time::timeout(BLOCK_TIMEOUT, reply).await.map_err(|_| timed_out())?
+        tokio::time::timeout(BLOCK_TIMEOUT, reply)
+            .await
+            .map_err(|_| timed_out())?
     }
 
     /// Send `tx` to `SEND_TO` peers, each through its own circuit; done once one has it.
@@ -104,11 +126,7 @@ impl TorP2p {
                 break;
             }
         }
-        if sent > 0 {
-            Ok(())
-        } else {
-            Err(last)
-        }
+        if sent > 0 { Ok(()) } else { Err(last) }
     }
 
     async fn send_to(&self, peer: &Target, tx: &Transaction) -> io::Result<()> {
@@ -126,17 +144,27 @@ impl TorP2p {
                 }
             }
         };
-        tokio::time::timeout(CONNECT_TIMEOUT, pong).await.map_err(|_| timed_out())?
+        tokio::time::timeout(CONNECT_TIMEOUT, pong)
+            .await
+            .map_err(|_| timed_out())?
     }
 
     /// Up to `n` peers, the book's and Core's onion ones alternating, a book peer first: it
     /// is more likely to be up, and through an exit relay it answers in a third of the time an
     /// onion takes (mainnet A/B, 2026-11-10); an onion peer is reached without an exit relay.
     fn peers(&self, n: usize) -> Vec<Target> {
-        let onions = reachable(tor::onion_names(self.network), &self.unreachable.lock().unwrap(), Instant::now());
+        let onions = reachable(
+            tor::onion_names(self.network),
+            &self.unreachable.lock().unwrap(),
+            Instant::now(),
+        );
         let onions = tor::pick(onions, n);
         let port = p2p_port(self.network);
-        let ips = self.peer_book.block_peers(n).into_iter().map(|ip: IpAddr| Target::Ip(SocketAddr::new(ip, port)));
+        let ips = self
+            .peer_book
+            .block_peers(n)
+            .into_iter()
+            .map(|ip: IpAddr| Target::Ip(SocketAddr::new(ip, port)));
         let mut out = Vec::with_capacity(2 * n);
         let mut ips = ips.peekable();
         for onion in onions {
@@ -150,12 +178,21 @@ impl TorP2p {
 
     /// A connection to `peer` through the proxy, past the version handshake, to a peer that
     /// offers `services`.
-    async fn connect(&self, peer: &Target, services: ServiceFlags, relay: bool) -> io::Result<Conn> {
+    async fn connect(
+        &self,
+        peer: &Target,
+        services: ServiceFlags,
+        relay: bool,
+    ) -> io::Result<Conn> {
         let open = async {
             let mut stream = TcpStream::connect(self.proxy).await?;
             socks_connect(&mut stream, peer).await?;
-            let mut conn = Conn { stream, magic: Magic::from(self.network) };
-            conn.send(NetworkMessage::Version(our_version(relay))).await?;
+            let mut conn = Conn {
+                stream,
+                magic: Magic::from(self.network),
+            };
+            conn.send(NetworkMessage::Version(our_version(relay)))
+                .await?;
             let (mut theirs, mut acked) = (false, false);
             while !(theirs && acked) {
                 match conn.receive().await? {
@@ -173,7 +210,10 @@ impl TorP2p {
             }
             Ok(conn)
         };
-        let conn = tokio::time::timeout(CONNECT_TIMEOUT, open).await.map_err(|_| timed_out()).and_then(|c| c);
+        let conn = tokio::time::timeout(CONNECT_TIMEOUT, open)
+            .await
+            .map_err(|_| timed_out())
+            .and_then(|c| c);
         self.reached(peer, conn.is_ok());
         conn
     }
@@ -194,8 +234,16 @@ impl TorP2p {
 
 /// Of `all`, the peers not found unreachable in the last [`UNREACHABLE_FOR`]; all of them if
 /// none is left, rather than no onion at all.
-fn reachable(all: Vec<Target>, unreachable: &HashMap<Target, Instant>, now: Instant) -> Vec<Target> {
-    let fresh = |t: &Target| unreachable.get(t).is_none_or(|at| now.duration_since(*at) >= UNREACHABLE_FOR);
+fn reachable(
+    all: Vec<Target>,
+    unreachable: &HashMap<Target, Instant>,
+    now: Instant,
+) -> Vec<Target> {
+    let fresh = |t: &Target| {
+        unreachable
+            .get(t)
+            .is_none_or(|at| now.duration_since(*at) >= UNREACHABLE_FOR)
+    };
     if all.iter().any(fresh) {
         all.into_iter().filter(|t| fresh(t)).collect()
     } else {
@@ -210,7 +258,9 @@ struct Conn {
 
 impl Conn {
     async fn send(&mut self, message: NetworkMessage) -> io::Result<()> {
-        self.stream.write_all(&serialize(&RawNetworkMessage::new(self.magic, message))).await
+        self.stream
+            .write_all(&serialize(&RawNetworkMessage::new(self.magic, message)))
+            .await
     }
 
     /// The next message this side acts on. The others are skipped unread: newer peers add
@@ -240,7 +290,8 @@ impl Conn {
     }
 
     fn decode(&self, message: &[u8]) -> io::Result<NetworkMessage> {
-        let (raw, _) = deserialize_partial::<RawNetworkMessage>(message).map_err(io::Error::other)?;
+        let (raw, _) =
+            deserialize_partial::<RawNetworkMessage>(message).map_err(io::Error::other)?;
         if *raw.magic() != self.magic {
             return Err(io::Error::other("mensaje de otra red"));
         }
@@ -294,12 +345,17 @@ fn timed_out() -> io::Error {
 }
 
 /// Ask the SOCKS5 proxy on `stream` to connect to `target`.
-pub async fn socks_connect<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, target: &Target) -> io::Result<()> {
+pub async fn socks_connect<S: AsyncRead + AsyncWrite + Unpin>(
+    stream: &mut S,
+    target: &Target,
+) -> io::Result<()> {
     stream.write_all(&[5, 1, 0]).await?;
     let mut choice = [0u8; 2];
     stream.read_exact(&mut choice).await?;
     if choice != [5, 0] {
-        return Err(io::Error::other("el proxy no acepta conexiones sin contraseña"));
+        return Err(io::Error::other(
+            "el proxy no acepta conexiones sin contraseña",
+        ));
     }
     let mut request = vec![5, 1, 0];
     match target {
@@ -324,7 +380,10 @@ pub async fn socks_connect<S: AsyncRead + AsyncWrite + Unpin>(stream: &mut S, ta
     let mut head = [0u8; 4];
     stream.read_exact(&mut head).await?;
     if head[1] != 0 {
-        return Err(io::Error::other(format!("Tor no llegó al nodo (respuesta SOCKS {})", head[1])));
+        return Err(io::Error::other(format!(
+            "Tor no llegó al nodo (respuesta SOCKS {})",
+            head[1]
+        )));
     }
     let address = match head[3] {
         1 => 4,
@@ -349,7 +408,7 @@ mod tests {
     use bip157::AddrV2;
     use tokio::net::TcpListener;
 
-    use crate::tor::{serve, Exit, Opened};
+    use crate::tor::{Exit, Opened, serve};
 
     /// A Tor that reaches every target at one local peer, recording what it was asked; or,
     /// when `down`, reaches nothing.
@@ -384,10 +443,15 @@ mod tests {
             while let Ok((stream, _)) = listener.accept().await {
                 let (block, kept) = (block.clone(), kept.clone());
                 tokio::spawn(async move {
-                    let mut conn = Conn { stream, magic: Magic::from(Network::Regtest) };
+                    let mut conn = Conn {
+                        stream,
+                        magic: Magic::from(Network::Regtest),
+                    };
                     // A peer reads every message.
                     while let Ok(frame) = conn.read_frame().await {
-                        let Ok(message) = conn.decode(&frame) else { continue };
+                        let Ok(message) = conn.decode(&frame) else {
+                            continue;
+                        };
                         let reply = match message {
                             NetworkMessage::Version(_) => {
                                 let mut ours = our_version(false);
@@ -395,7 +459,10 @@ mod tests {
                                 conn.send(NetworkMessage::Version(ours)).await.ok();
                                 // As newer peers do: a message with more than an older
                                 // decoder expects, here a sendcmpct with a byte too many.
-                                conn.stream.write_all(&raw_message(b"sendcmpct", &[0; 10])).await.ok();
+                                conn.stream
+                                    .write_all(&raw_message(b"sendcmpct", &[0; 10]))
+                                    .await
+                                    .ok();
                                 NetworkMessage::Verack
                             }
                             NetworkMessage::GetData(_) => NetworkMessage::Block(block.clone()),
@@ -426,11 +493,14 @@ mod tests {
         if let Some(IpAddr::V4(filter_peer)) = ips.first() {
             book.set_connected(0, &[AddrV2::Ipv4(*filter_peer)]);
         }
-        TorP2p { max_delay_ms: 0, ..TorP2p::new(proxy, Network::Regtest, book) }
+        TorP2p {
+            max_delay_ms: 0,
+            ..TorP2p::new(proxy, Network::Regtest, book)
+        }
     }
 
     fn raw_message(command: &[u8], payload: &[u8]) -> Vec<u8> {
-        use bdk_wallet::bitcoin::hashes::{sha256d, Hash};
+        use bdk_wallet::bitcoin::hashes::{Hash, sha256d};
         let mut out = Magic::from(Network::Regtest).to_bytes().to_vec();
         let mut name = [0u8; 12];
         name[..command.len()].copy_from_slice(command);
@@ -442,7 +512,11 @@ mod tests {
     }
 
     fn exit(peer: SocketAddr, down: bool) -> Arc<ToPeer> {
-        Arc::new(ToPeer { peer, asked: Mutex::new(Vec::new()), down })
+        Arc::new(ToPeer {
+            peer,
+            asked: Mutex::new(Vec::new()),
+            down,
+        })
     }
 
     fn a_transaction() -> Transaction {
@@ -458,7 +532,10 @@ mod tests {
         unreachable.insert(onion(2), now - Duration::from_secs(60));
         // Failed a while ago, past the pause: tried again.
         unreachable.insert(onion(3), now - UNREACHABLE_FOR - Duration::from_secs(1));
-        assert_eq!(reachable(all.clone(), &unreachable, now), vec![onion(1), onion(3)]);
+        assert_eq!(
+            reachable(all.clone(), &unreachable, now),
+            vec![onion(1), onion(3)]
+        );
         // None left: all of them, rather than no onion at all.
         let every = all.iter().map(|o| (o.clone(), now)).collect();
         assert_eq!(reachable(all.clone(), &every, now), all);
@@ -469,14 +546,27 @@ mod tests {
         let book = PeerBook::open(None, vec![]);
         book.record_speed(AddrV2::Ipv4([1, 2, 3, 4].into()), 1);
         book.record_speed(AddrV2::Ipv4([5, 6, 7, 8].into()), 1);
-        let tor = TorP2p::new("127.0.0.1:9".parse().unwrap(), Network::Bitcoin, Arc::new(book));
-        let kinds: Vec<bool> = tor.peers(4).iter().map(|t| matches!(t, Target::Ip(_))).collect();
+        let tor = TorP2p::new(
+            "127.0.0.1:9".parse().unwrap(),
+            Network::Bitcoin,
+            Arc::new(book),
+        );
+        let kinds: Vec<bool> = tor
+            .peers(4)
+            .iter()
+            .map(|t| matches!(t, Target::Ip(_)))
+            .collect();
         assert_eq!(kinds, vec![true, false, true, false]);
     }
 
     #[tokio::test]
-    async fn an_onion_peer_is_marked_unreachable_when_tor_cannot_reach_it_and_cleared_when_it_answers() {
-        let tor = TorP2p::new("127.0.0.1:9".parse().unwrap(), Network::Regtest, Arc::new(PeerBook::open(None, vec![])));
+    async fn an_onion_peer_is_marked_unreachable_when_tor_cannot_reach_it_and_cleared_when_it_answers()
+     {
+        let tor = TorP2p::new(
+            "127.0.0.1:9".parse().unwrap(),
+            Network::Regtest,
+            Arc::new(PeerBook::open(None, vec![])),
+        );
         let onion = Target::Name("x.onion".into(), 8333);
         tor.reached(&onion, false);
         assert!(tor.unreachable.lock().unwrap().contains_key(&onion));
@@ -495,7 +585,11 @@ mod tests {
         let tor = through(exit.clone(), &["198.51.100.1", "203.0.113.2"]).await;
         assert_eq!(tor.block(genesis.block_hash()).await, Some(genesis));
         let asked = exit.asked.lock().unwrap().clone();
-        assert_eq!(asked, vec![Target::Ip("203.0.113.2:18444".parse().unwrap())], "never the filter peer");
+        assert_eq!(
+            asked,
+            vec![Target::Ip("203.0.113.2:18444".parse().unwrap())],
+            "never the filter peer"
+        );
     }
 
     #[tokio::test]
@@ -503,17 +597,32 @@ mod tests {
         let (addr, _) = peer(genesis_block(Network::Bitcoin)).await;
         let exit = exit(addr, false);
         let tor = through(exit.clone(), &["198.51.100.1", "203.0.113.2", "192.0.2.3"]).await;
-        assert_eq!(tor.block(genesis_block(Network::Regtest).block_hash()).await, None);
-        assert_eq!(exit.asked.lock().unwrap().len(), 2, "every peer but the filter peer was tried");
+        assert_eq!(
+            tor.block(genesis_block(Network::Regtest).block_hash())
+                .await,
+            None
+        );
+        assert_eq!(
+            exit.asked.lock().unwrap().len(),
+            2,
+            "every peer but the filter peer was tried"
+        );
     }
 
     #[tokio::test]
     async fn a_transaction_goes_out_through_tor_to_two_peers() {
         let (addr, received) = peer(genesis_block(Network::Regtest)).await;
         let exit = exit(addr, false);
-        let tor = through(exit.clone(), &["198.51.100.1", "203.0.113.2", "192.0.2.3", "100.64.0.4"]).await;
+        let tor = through(
+            exit.clone(),
+            &["198.51.100.1", "203.0.113.2", "192.0.2.3", "100.64.0.4"],
+        )
+        .await;
         tor.send(&a_transaction()).await.unwrap();
-        assert_eq!(*received.lock().unwrap(), vec![a_transaction(), a_transaction()]);
+        assert_eq!(
+            *received.lock().unwrap(),
+            vec![a_transaction(), a_transaction()]
+        );
         let asked = exit.asked.lock().unwrap().clone();
         assert_eq!(asked.len(), 2, "one circuit per peer");
         assert!(!asked.contains(&Target::Ip("198.51.100.1:18444".parse().unwrap())));
@@ -522,10 +631,17 @@ mod tests {
     #[tokio::test]
     async fn without_tor_no_block_is_asked_for_and_no_transaction_goes_out() {
         let (addr, received) = peer(genesis_block(Network::Regtest)).await;
-        let tor = through(exit(addr, true), &["198.51.100.1", "203.0.113.2", "192.0.2.3"]).await;
-        assert_eq!(tor.block(genesis_block(Network::Regtest).block_hash()).await, None);
+        let tor = through(
+            exit(addr, true),
+            &["198.51.100.1", "203.0.113.2", "192.0.2.3"],
+        )
+        .await;
+        assert_eq!(
+            tor.block(genesis_block(Network::Regtest).block_hash())
+                .await,
+            None
+        );
         assert!(tor.send(&a_transaction()).await.is_err());
         assert!(received.lock().unwrap().is_empty());
     }
 }
-

@@ -15,23 +15,46 @@ impl Drop for Server {
 }
 
 fn start(dir: &Path) -> Server {
-    Server(Command::new(env!("CARGO_BIN_EXE_neutrino"))
-        .args(["--network", "regtest", "--listen-port", "0", "--no-browser", "--data-dir"])
-        .arg(dir)
-        .env("NIDO_RPC_PASSWORD", "local-test")
-        .stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped())
-        .spawn().unwrap())
+    Server(
+        Command::new(env!("CARGO_BIN_EXE_neutrino"))
+            .args([
+                "--network",
+                "regtest",
+                "--listen-port",
+                "0",
+                "--no-browser",
+                "--data-dir",
+            ])
+            .arg(dir)
+            .env("NIDO_RPC_PASSWORD", "local-test")
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap(),
+    )
 }
 
 fn wait_for_lock(dir: &Path, server: &mut Server) {
     let until = Instant::now() + Duration::from_secs(10);
     loop {
-        assert!(server.0.try_wait().unwrap().is_none(), "server exited before locking");
-        if File::options().read(true).write(true).open(dir.join(".nido.lock"))
-            .is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock))) {
+        assert!(
+            server.0.try_wait().unwrap().is_none(),
+            "server exited before locking"
+        );
+        if File::options()
+            .read(true)
+            .write(true)
+            .open(dir.join(".nido.lock"))
+            .is_ok_and(|f| matches!(f.try_lock(), Err(std::fs::TryLockError::WouldBlock)))
+        {
             return;
         }
-        assert!(Instant::now() < until, "server never locked {}", dir.display());
+        assert!(
+            Instant::now() < until,
+            "server never locked {}",
+            dir.display()
+        );
         std::thread::sleep(Duration::from_millis(25));
     }
 }

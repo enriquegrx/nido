@@ -13,12 +13,12 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::RwLock;
 
-use anyhow::{anyhow, bail, Context, Result};
+use anyhow::{Context, Result, anyhow, bail};
 use argon2::{Algorithm, Argon2, Params, Version};
 use base64::Engine as _;
-use bdk_wallet::bitcoin::hashes::{sha256, Hash};
-use chacha20poly1305::aead::{Aead, KeyInit};
+use bdk_wallet::bitcoin::hashes::{Hash, sha256};
 use chacha20poly1305::XChaCha20Poly1305;
+use chacha20poly1305::aead::{Aead, KeyInit};
 use serde::{Deserialize, Serialize};
 use zeroize::Zeroizing;
 
@@ -87,7 +87,10 @@ impl std::fmt::Display for WrongPassword {
 impl std::error::Error for WrongPassword {}
 
 fn locked() -> io::Error {
-    io::Error::new(io::ErrorKind::PermissionDenied, "Nido is locked: its password is needed")
+    io::Error::new(
+        io::ErrorKind::PermissionDenied,
+        "Nido is locked: its password is needed",
+    )
 }
 
 /// A data dir's file, decrypted when it is encrypted.
@@ -216,13 +219,18 @@ const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STA
 /// Whether a data dir's file speaks of the wallets, a leftover of a half-done write included.
 fn is_wallet_file(mut name: &str) -> bool {
     // Converting a temporary wallet file can itself be interrupted.
-    while let Some(base) = name.strip_suffix(".tmp").or_else(|| name.strip_suffix(".nuevo")) {
+    while let Some(base) = name
+        .strip_suffix(".tmp")
+        .or_else(|| name.strip_suffix(".nuevo"))
+    {
         name = base;
     }
     if matches!(name, "core-wallets.json" | "wallet-names.json") {
         return true;
     }
-    let id = name.strip_suffix(".meta.json").or_else(|| name.strip_suffix(".json"));
+    let id = name
+        .strip_suffix(".meta.json")
+        .or_else(|| name.strip_suffix(".json"));
     id.is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
@@ -308,7 +316,8 @@ impl Vault {
         tokio::task::spawn_blocking(move || {
             let _permit = permit;
             operation(vault)
-        }).await?
+        })
+        .await?
     }
 
     /// The vault of `dirs`, shut when its wallets are encrypted.
@@ -345,13 +354,19 @@ impl Vault {
 
     /// Not encrypted, with wallet files already written in plain text.
     pub fn plain_wallets(&self) -> bool {
-        !self.has_password() && self.dirs.iter().any(|dir| wallet_files(dir).is_ok_and(|files| !files.is_empty()))
+        !self.has_password()
+            && self
+                .dirs
+                .iter()
+                .any(|dir| wallet_files(dir).is_ok_and(|files| !files.is_empty()))
     }
 
     /// Encrypted and still waiting for the password.
     pub fn locked(&self) -> bool {
         let locks = LOCKS.read().unwrap();
-        self.dirs.iter().any(|dir| matches!(locks.get(dir), Some(Lock::Shut)))
+        self.dirs
+            .iter()
+            .any(|dir| matches!(locks.get(dir), Some(Lock::Shut)))
     }
 
     fn set(&self, lock: Option<Lock>) {
@@ -380,7 +395,8 @@ impl Vault {
     }
 
     fn checks(config: &Config, key: &Key) -> bool {
-        B64.decode(&config.check).is_ok_and(|check| open(key, &check).is_ok_and(|c| c == CHECK))
+        B64.decode(&config.check)
+            .is_ok_and(|check| open(key, &check).is_ok_and(|c| c == CHECK))
     }
 
     fn wrapped_config(password: &str, key: &Key, pending: bool) -> Result<Config> {
@@ -401,7 +417,10 @@ impl Vault {
 
     fn write_config(&self, config: &Config) -> Result<()> {
         std::fs::create_dir_all(&self.home)?;
-        replace(&self.home.join(CONFIG), serde_json::to_string_pretty(config)?.as_bytes())?;
+        replace(
+            &self.home.join(CONFIG),
+            serde_json::to_string_pretty(config)?.as_bytes(),
+        )?;
         Ok(())
     }
 
@@ -425,7 +444,12 @@ impl Vault {
         Ok(())
     }
 
-    fn unlock_with(&self, locks: &mut BTreeMap<PathBuf, Lock>, mut config: Config, key: Key) -> Result<()> {
+    fn unlock_with(
+        &self,
+        locks: &mut BTreeMap<PathBuf, Lock>,
+        mut config: Config,
+        key: Key,
+    ) -> Result<()> {
         self.finish_encryption(&mut config, &key)?;
         for dir in &self.dirs {
             locks.insert(dir.clone(), Lock::Open(key.clone()));
@@ -436,7 +460,9 @@ impl Vault {
     /// Open the wallets with the user's password. Wrong is an error.
     pub fn unlock(&self, password: &str) -> Result<()> {
         let mut locks = LOCKS.write().unwrap();
-        let Some(config) = self.config()? else { return Ok(()) };
+        let Some(config) = self.config()? else {
+            return Ok(());
+        };
         let key = Self::data_key(&config, password)?
             .filter(|k| Self::checks(&config, k))
             .ok_or(WrongPassword)?;
@@ -459,7 +485,11 @@ impl Vault {
             }
             return self.finish_encryption(&mut config, &key);
         };
-        if self.dirs.iter().any(|dir| matches!(locks.get(dir), Some(Lock::Shut))) {
+        if self
+            .dirs
+            .iter()
+            .any(|dir| matches!(locks.get(dir), Some(Lock::Shut)))
+        {
             bail!("Nido is locked: unlock it first");
         }
         let key = Self::data_key(&config, current.unwrap_or_default())?
@@ -517,7 +547,10 @@ impl Vault {
         let Some(Lock::Open(key)) = self.dirs.first().and_then(|dir| locks.get(dir)) else {
             return Ok(());
         };
-        replace(&self.home.join(SESSION), &seal(&session_key(secret), &key[..]))?;
+        replace(
+            &self.home.join(SESSION),
+            &seal(&session_key(secret), &key[..]),
+        )?;
         Ok(())
     }
 
@@ -526,10 +559,16 @@ impl Vault {
     pub fn take_over(&self, secret: Option<&str>) -> bool {
         let mut locks = LOCKS.write().unwrap();
         let path = self.home.join(SESSION);
-        let Ok(data) = std::fs::read(&path) else { return false };
+        let Ok(data) = std::fs::read(&path) else {
+            return false;
+        };
         let _ = std::fs::remove_file(&path);
-        let Some(secret) = secret.filter(|s| !s.is_empty()) else { return false };
-        let Ok(Some(config)) = self.config() else { return false };
+        let Some(secret) = secret.filter(|s| !s.is_empty()) else {
+            return false;
+        };
+        let Ok(Some(config)) = self.config() else {
+            return false;
+        };
         match open_key(&session_key(secret), &data).filter(|k| Self::checks(&config, k)) {
             Some(key) => {
                 if let Err(e) = self.unlock_with(&mut locks, config, key) {
@@ -566,32 +605,51 @@ mod tests {
     fn dir() -> Home {
         let mut name = [0u8; 8];
         getrandom::fill(&mut name).unwrap();
-        let dir = std::env::temp_dir().join(format!("nido-vault-{}", B64.encode(name).replace(['/', '+', '='], "")));
+        let dir = std::env::temp_dir().join(format!(
+            "nido-vault-{}",
+            B64.encode(name).replace(['/', '+', '='], "")
+        ));
         std::fs::create_dir_all(dir.join("mainnet")).unwrap();
         std::fs::create_dir_all(dir.join("signet")).unwrap();
         Home(dir)
     }
 
     fn vault(home: &Path) -> Vault {
-        Vault::open(home.to_path_buf(), vec![home.join("mainnet"), home.join("signet")])
+        Vault::open(
+            home.to_path_buf(),
+            vec![home.join("mainnet"), home.join("signet")],
+        )
     }
 
     const DESC: &str = "wpkh([d34db33f/84h/0h/0h]xpub-de-prueba/0/*)";
 
     fn has_plain(home: &Path, needle: &str) -> bool {
-        ["mainnet", "signet"].iter().flat_map(|n| wallet_files(&home.join(n)).unwrap()).any(|p| {
-            String::from_utf8_lossy(&std::fs::read(p).unwrap()).contains(needle)
-        })
+        ["mainnet", "signet"]
+            .iter()
+            .flat_map(|n| wallet_files(&home.join(n)).unwrap())
+            .any(|p| String::from_utf8_lossy(&std::fs::read(p).unwrap()).contains(needle))
     }
 
     #[test]
     fn a_password_encrypts_every_wallet_file_and_leaves_the_rest() {
         let home = dir();
         let wallets = home.join("mainnet/core-wallets.json");
-        std::fs::write(&wallets, format!("{{\"cormorant\":[{{\"desc\":\"{DESC}\"}}]}}")).unwrap();
+        std::fs::write(
+            &wallets,
+            format!("{{\"cormorant\":[{{\"desc\":\"{DESC}\"}}]}}"),
+        )
+        .unwrap();
         std::fs::write(home.join("signet/0123456789abcdef.json"), DESC).unwrap();
-        std::fs::write(home.join("signet/0123456789abcdef.meta.json"), "{\"start_height\":840000}").unwrap();
-        std::fs::write(home.join("mainnet/wallet-names.json"), "{\"a\":\"ahorros\"}").unwrap();
+        std::fs::write(
+            home.join("signet/0123456789abcdef.meta.json"),
+            "{\"start_height\":840000}",
+        )
+        .unwrap();
+        std::fs::write(
+            home.join("mainnet/wallet-names.json"),
+            "{\"a\":\"ahorros\"}",
+        )
+        .unwrap();
         std::fs::write(home.join("mainnet/headers-bitcoin.dat"), "cabeceras").unwrap();
 
         let v = vault(&home);
@@ -601,10 +659,21 @@ mod tests {
         #[cfg(unix)]
         for file in [home.join(CONFIG), wallets.clone()] {
             use std::os::unix::fs::PermissionsExt;
-            assert_eq!(std::fs::metadata(&file).unwrap().permissions().mode() & 0o777, 0o600, "{file:?}");
+            assert_eq!(
+                std::fs::metadata(&file).unwrap().permissions().mode() & 0o777,
+                0o600,
+                "{file:?}"
+            );
         }
-        assert!(!has_plain(&home, "xpub-de-prueba") && !has_plain(&home, "840000") && !has_plain(&home, "ahorros"));
-        assert_eq!(std::fs::read_to_string(home.join("mainnet/headers-bitcoin.dat")).unwrap(), "cabeceras");
+        assert!(
+            !has_plain(&home, "xpub-de-prueba")
+                && !has_plain(&home, "840000")
+                && !has_plain(&home, "ahorros")
+        );
+        assert_eq!(
+            std::fs::read_to_string(home.join("mainnet/headers-bitcoin.dat")).unwrap(),
+            "cabeceras"
+        );
         // Unlocked, Nido still reads them, and what it writes is encrypted.
         assert!(read_to_string(&wallets).unwrap().contains(DESC));
         write(&wallets, "{\"otra\":[]}").unwrap();
@@ -621,8 +690,15 @@ mod tests {
 
         let v = vault(&home);
         assert!(v.locked());
-        assert_eq!(read(&wallets).unwrap_err().kind(), io::ErrorKind::PermissionDenied);
-        assert_eq!(write(&wallets, "x").unwrap_err().kind(), io::ErrorKind::PermissionDenied, "nothing written plain");
+        assert_eq!(
+            read(&wallets).unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied
+        );
+        assert_eq!(
+            write(&wallets, "x").unwrap_err().kind(),
+            io::ErrorKind::PermissionDenied,
+            "nothing written plain"
+        );
         assert!(v.unlock("otra").is_err());
         assert!(v.locked());
         v.unlock("secreta").unwrap();
@@ -638,9 +714,16 @@ mod tests {
         let v = vault(&home);
         v.set_password(Some("vieja"), None).unwrap();
         let before = std::fs::read(&wallets).unwrap();
-        assert!(v.set_password(Some("nueva"), Some("mala")).is_err(), "the current one is needed");
+        assert!(
+            v.set_password(Some("nueva"), Some("mala")).is_err(),
+            "the current one is needed"
+        );
         v.set_password(Some("nueva"), Some("vieja")).unwrap();
-        assert_eq!(std::fs::read(&wallets).unwrap(), before, "only cifrado.json changes");
+        assert_eq!(
+            std::fs::read(&wallets).unwrap(),
+            before,
+            "only cifrado.json changes"
+        );
 
         let v = vault(&home);
         assert!(v.unlock("vieja").is_err());
@@ -672,10 +755,19 @@ mod tests {
         let v = vault(&home);
         v.forget().unwrap();
         assert!(!v.has_password() && !v.locked());
-        assert!(wallet_files(&home.join("mainnet")).unwrap().is_empty() && wallet_files(&home.join("signet")).unwrap().is_empty());
-        assert!(home.join("mainnet/peers-bitcoin.txt").exists(), "public data stays");
+        assert!(
+            wallet_files(&home.join("mainnet")).unwrap().is_empty()
+                && wallet_files(&home.join("signet")).unwrap().is_empty()
+        );
+        assert!(
+            home.join("mainnet/peers-bitcoin.txt").exists(),
+            "public data stays"
+        );
         write(&home.join("mainnet/core-wallets.json"), "{}").unwrap();
-        assert_eq!(std::fs::read_to_string(home.join("mainnet/core-wallets.json")).unwrap(), "{}");
+        assert_eq!(
+            std::fs::read_to_string(home.join("mainnet/core-wallets.json")).unwrap(),
+            "{}"
+        );
     }
 
     #[test]
@@ -695,7 +787,10 @@ mod tests {
 
         let vault = vault(&home);
         vault.unlock("nido-fixture-compatibility").unwrap();
-        assert_eq!(read_to_string(&wallet).unwrap(), r#"{"legacy-watch-only":[]}"#);
+        assert_eq!(
+            read_to_string(&wallet).unwrap(),
+            r#"{"legacy-watch-only":[]}"#
+        );
         assert_eq!(std::fs::read(wallet).unwrap(), data);
     }
 
@@ -705,7 +800,8 @@ mod tests {
         let wallets = home.join("signet/core-wallets.json");
         let path = home.join(CONFIG);
         vault(&home).set_password(Some("secreta"), None).unwrap();
-        let mut old: serde_json::Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        let mut old: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
         old.as_object_mut().unwrap().remove("pending");
         std::fs::write(&path, serde_json::to_vec(&old).unwrap()).unwrap();
         std::fs::write(&wallets, DESC).unwrap();
@@ -746,7 +842,10 @@ mod tests {
         let next = vault(&home);
         assert!(!next.take_over(Some("otro-token")));
         assert!(next.locked());
-        assert!(!home.join(SESSION).exists(), "a wrong secret uses it up too");
+        assert!(
+            !home.join(SESSION).exists(),
+            "a wrong secret uses it up too"
+        );
 
         v.unlock("secreta").unwrap();
         v.hand_over("token-de-la-ventana").unwrap();
@@ -770,7 +869,15 @@ mod tests {
         ] {
             assert!(is_wallet_file(name), "{name}");
         }
-        for name in ["headers-bitcoin.dat", "peers-bitcoin.txt", "nido.log", "filtros", "clave", "meta.json", "0123.json"] {
+        for name in [
+            "headers-bitcoin.dat",
+            "peers-bitcoin.txt",
+            "nido.log",
+            "filtros",
+            "clave",
+            "meta.json",
+            "0123.json",
+        ] {
             assert!(!is_wallet_file(name), "{name}");
         }
     }

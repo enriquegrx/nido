@@ -3,7 +3,6 @@ use std::io::{self, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
 
-
 use bdk_wallet::bitcoin::Network;
 use serde::{Deserialize, Serialize};
 
@@ -25,7 +24,10 @@ impl OwnNode {
                         && !part.ends_with('-')
                         && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
                 }));
-        if !valid_host || self.port == 0 || (self.is_onion() && self.host.parse::<tor_hscrypto::pk::HsId>().is_err()) {
+        if !valid_host
+            || self.port == 0
+            || (self.is_onion() && self.host.parse::<tor_hscrypto::pk::HsId>().is_err())
+        {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Introduce una IP o un nombre de red local y un puerto P2P entre 1 y 65535",
@@ -47,7 +49,11 @@ impl OwnNode {
 
     pub fn peer(&self) -> bip157::TrustedPeer {
         if let Ok(onion) = self.host.parse::<tor_hscrypto::pk::HsId>() {
-            return bip157::TrustedPeer::new(bip157::AddrV2::TorV3(*onion.as_ref()), Some(self.port), bip157::ServiceFlags::NONE);
+            return bip157::TrustedPeer::new(
+                bip157::AddrV2::TorV3(*onion.as_ref()),
+                Some(self.port),
+                bip157::ServiceFlags::NONE,
+            );
         }
         match self.target() {
             crate::tor::Target::Ip(addr) => bip157::TrustedPeer::from_socket_addr(addr),
@@ -79,9 +85,17 @@ pub struct Settings {
 impl Settings {
     pub fn validate(&self) -> io::Result<()> {
         if self.exclusive.is_some() && self.preferred.is_some() || self.saved.len() > 64 {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Selección de nodos no válida"));
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Selección de nodos no válida",
+            ));
         }
-        for node in self.exclusive.iter().chain(&self.preferred).chain(&self.saved) {
+        for node in self
+            .exclusive
+            .iter()
+            .chain(&self.preferred)
+            .chain(&self.saved)
+        {
             node.validate()?;
         }
         Ok(())
@@ -95,10 +109,16 @@ pub fn load(dir: &Path) -> io::Result<Settings> {
     };
     #[derive(Deserialize)]
     #[serde(untagged)]
-    enum Stored { Current(Settings), Legacy(Option<OwnNode>) }
+    enum Stored {
+        Current(Settings),
+        Legacy(Option<OwnNode>),
+    }
     let settings = match serde_json::from_slice(&bytes)? {
         Stored::Current(settings) => settings,
-        Stored::Legacy(exclusive) => Settings { exclusive, ..Default::default() },
+        Stored::Legacy(exclusive) => Settings {
+            exclusive,
+            ..Default::default()
+        },
     };
     settings.validate()?;
     Ok(settings)
@@ -134,7 +154,11 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join(FILE), serde_json::to_vec(&node).unwrap()).unwrap();
         assert_eq!(load(&dir).unwrap().exclusive.as_ref(), Some(&node));
-        let settings = Settings { preferred: Some(node.clone()), saved: vec![node.clone()], ..Default::default() };
+        let settings = Settings {
+            preferred: Some(node.clone()),
+            saved: vec![node.clone()],
+            ..Default::default()
+        };
         save(&dir, &settings).unwrap();
         assert_eq!(load(&dir).unwrap(), settings);
         assert_eq!(node.peer().port(), Some(28333));

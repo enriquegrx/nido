@@ -20,10 +20,15 @@ pub struct DescriptorRange {
 }
 
 impl DescriptorRange {
-    pub const DEFAULT: Self = Self { start: 0, end: 1000 };
+    pub const DEFAULT: Self = Self {
+        start: 0,
+        end: 1000,
+    };
 
     pub fn from_entry(entry: &serde_json::Value) -> Result<Self, &'static str> {
-        let Some(value) = entry.get("range") else { return Ok(Self::DEFAULT) };
+        let Some(value) = entry.get("range") else {
+            return Ok(Self::DEFAULT);
+        };
         let number = |n: &serde_json::Value| n.as_u64().and_then(|v| u32::try_from(v).ok());
         let (start, end) = match value.as_array().map(Vec::as_slice) {
             Some([a, b]) => (number(a), number(b)),
@@ -34,7 +39,9 @@ impl DescriptorRange {
         // even for a narrow requested range starting at a very high child index.
         match (start, end) {
             (Some(start), Some(end)) if start <= end && end < 1_000_000 => Ok(Self { start, end }),
-            _ => Err("range must be an end index or [start, end], with 0 <= start <= end < 1000000"),
+            _ => {
+                Err("range must be an end index or [start, end], with 0 <= start <= end < 1000000")
+            }
         }
     }
 
@@ -43,7 +50,10 @@ impl DescriptorRange {
     }
 
     pub fn union(self, other: Self) -> Self {
-        Self { start: self.start.min(other.start), end: self.end.max(other.end) }
+        Self {
+            start: self.start.min(other.start),
+            end: self.end.max(other.end),
+        }
     }
 }
 
@@ -81,15 +91,27 @@ impl WalletScan {
 
     /// Reveal outputs announced by gossip in the already watched range. Keep the
     /// in-flight filter scan and the live wallet on the same derivation indices.
-    pub fn gossip_indices(&mut self, tx: &bdk_wallet::bitcoin::Transaction) -> BTreeMap<KeychainKind, u32> {
+    pub fn gossip_indices(
+        &mut self,
+        tx: &bdk_wallet::bitcoin::Transaction,
+    ) -> BTreeMap<KeychainKind, u32> {
         let mut hits = BTreeMap::<KeychainKind, u32>::new();
         for out in &tx.output {
-            if !self.scripts.contains(&out.script_pubkey) { continue; }
+            if !self.scripts.contains(&out.script_pubkey) {
+                continue;
+            }
             if let Some(&(kc, child)) = self.graph.index.index_of_spk(out.script_pubkey.clone()) {
-                hits.entry(kc).and_modify(|i| *i = (*i).max(child)).or_insert(child);
+                hits.entry(kc)
+                    .and_modify(|i| *i = (*i).max(child))
+                    .or_insert(child);
             }
         }
-        if hits.iter().any(|(kc, child)| self.graph.index.last_revealed_index(*kc).is_none_or(|i| i < *child)) {
+        if hits.iter().any(|(kc, child)| {
+            self.graph
+                .index
+                .last_revealed_index(*kc)
+                .is_none_or(|i| i < *child)
+        }) {
             let _ = self.graph.index.reveal_to_target_multi(&hits);
             self.refresh_scripts();
         }
@@ -105,11 +127,20 @@ impl WalletScan {
     pub fn apply_chain_event(&mut self, event: &BlockHeaderChanges) {
         match event {
             BlockHeaderChanges::Connected(at) => {
-                self.insert_blocks(&[BlockId { hash: at.block_hash(), height: at.height }]);
+                self.insert_blocks(&[BlockId {
+                    hash: at.block_hash(),
+                    height: at.height,
+                }]);
             }
-            BlockHeaderChanges::Reorganized { accepted, reorganized: _ } => {
+            BlockHeaderChanges::Reorganized {
+                accepted,
+                reorganized: _,
+            } => {
                 for header in accepted {
-                    self.insert_blocks(&[BlockId { hash: header.block_hash(), height: header.height }]);
+                    self.insert_blocks(&[BlockId {
+                        hash: header.block_hash(),
+                        height: header.height,
+                    }]);
                 }
             }
             _ => (),
@@ -125,8 +156,16 @@ impl WalletScan {
         let block = &block.block;
         // The update must hold every block a transaction is anchored to, also when the node
         // reported no header as connected (a node started from a snapshot of headers).
-        self.insert_blocks(&[BlockId { height, hash: block.block_hash() }]);
-        !self.graph.apply_block_relevant(block, height).tx_graph.txs.is_empty()
+        self.insert_blocks(&[BlockId {
+            height,
+            hash: block.block_hash(),
+        }]);
+        !self
+            .graph
+            .apply_block_relevant(block, height)
+            .tx_graph
+            .txs
+            .is_empty()
     }
 
     /// Record the tip and recent headers of a finished sync.
@@ -134,8 +173,14 @@ impl WalletScan {
         let synced: Vec<BlockId> = update
             .recent_history
             .iter()
-            .map(|(height, header)| BlockId { height: *height, hash: header.block_hash() })
-            .chain(std::iter::once(BlockId { height: update.tip.height, hash: update.tip.hash }))
+            .map(|(height, header)| BlockId {
+                height: *height,
+                hash: header.block_hash(),
+            })
+            .chain(std::iter::once(BlockId {
+                height: update.tip.height,
+                hash: update.tip.hash,
+            }))
             .collect();
         self.insert_blocks(&synced);
     }
@@ -148,7 +193,11 @@ impl WalletScan {
         let last_active_indices = graph.index.last_used_indices();
         self.graph = IndexedTxGraph::new(graph.index);
         self.refresh_scripts();
-        Update { tx_update, last_active_indices, chain: Some(self.cp.clone()) }
+        Update {
+            tx_update,
+            last_active_indices,
+            chain: Some(self.cp.clone()),
+        }
     }
 
     /// What the scan applied so far, as an update, leaving the scan as it is: what a
@@ -171,27 +220,34 @@ impl WalletScan {
     // matching block, or the transaction can be dropped even when its filter matched.
     fn refresh_scripts(&mut self) {
         let index = &mut self.graph.index;
-        for (keychain, range) in [KeychainKind::External, KeychainKind::Internal].into_iter().zip(self.ranges) {
+        for (keychain, range) in [KeychainKind::External, KeychainKind::Internal]
+            .into_iter()
+            .zip(self.ranges)
+        {
             let mut end = range.end;
             if let Some(last) = index.last_revealed_index(keychain) {
                 end = end.max(last.saturating_add(index.lookahead()).min(0x7fff_ffff));
             }
             let _ = index.lookahead_to_target(keychain, end);
-            self.scripts.extend((range.start..=end).filter_map(|i| index.spk_at_index(keychain, i)));
+            self.scripts
+                .extend((range.start..=end).filter_map(|i| index.spk_at_index(keychain, i)));
         }
     }
 }
 
 #[cfg(test)]
 mod tests {
+    use bdk_wallet::bitcoin::Network;
     use bdk_wallet::bitcoin::bip32::{Xpriv, Xpub};
     use bdk_wallet::bitcoin::secp256k1::Secp256k1;
-    use bdk_wallet::bitcoin::Network;
 
     use super::*;
 
     fn wallet(lookahead: u32) -> Wallet {
-        let xpub = Xpub::from_priv(&Secp256k1::new(), &Xpriv::new_master(Network::Regtest, &[3; 32]).unwrap());
+        let xpub = Xpub::from_priv(
+            &Secp256k1::new(),
+            &Xpriv::new_master(Network::Regtest, &[3; 32]).unwrap(),
+        );
         Wallet::create(format!("wpkh({xpub}/0/*)"), format!("wpkh({xpub}/1/*)"))
             .network(Network::Regtest)
             .lookahead(lookahead)
@@ -202,8 +258,20 @@ mod tests {
     #[test]
     fn a_scan_derives_the_entire_imported_range_into_its_index() {
         let w = wallet(25);
-        assert_eq!(WalletScan::new(&w, [DescriptorRange { start: 0, end: 99 }; 2]).scripts().len(), 200, "100 per keychain");
-        assert_eq!(WalletScan::new(&w, [DescriptorRange { start: 0, end: 24 }; 2]).scripts().len(), 50, "25 per keychain");
+        assert_eq!(
+            WalletScan::new(&w, [DescriptorRange { start: 0, end: 99 }; 2])
+                .scripts()
+                .len(),
+            200,
+            "100 per keychain"
+        );
+        assert_eq!(
+            WalletScan::new(&w, [DescriptorRange { start: 0, end: 24 }; 2])
+                .scripts()
+                .len(),
+            50,
+            "25 per keychain"
+        );
         // The recovery range is derived into the index, so its matches are not dropped.
         let scan = WalletScan::new(&w, [DescriptorRange { start: 0, end: 99 }; 2]);
         let last = w.peek_address(KeychainKind::External, 99).script_pubkey();
@@ -212,16 +280,22 @@ mod tests {
     }
 
     fn block_paying(script: ScriptBuf) -> IndexedBlock {
-        use bdk_wallet::bitcoin::{
-            absolute, block, transaction, Amount, Block, BlockHash, CompactTarget, OutPoint, Transaction,
-            TxIn, TxMerkleNode, TxOut,
-        };
         use bdk_wallet::bitcoin::hashes::Hash;
+        use bdk_wallet::bitcoin::{
+            Amount, Block, BlockHash, CompactTarget, OutPoint, Transaction, TxIn, TxMerkleNode,
+            TxOut, absolute, block, transaction,
+        };
         let tx = Transaction {
             version: transaction::Version::TWO,
             lock_time: absolute::LockTime::ZERO,
-            input: vec![TxIn { previous_output: OutPoint::null(), ..Default::default() }],
-            output: vec![TxOut { value: Amount::from_sat(5_000), script_pubkey: script }],
+            input: vec![TxIn {
+                previous_output: OutPoint::null(),
+                ..Default::default()
+            }],
+            output: vec![TxOut {
+                value: Amount::from_sat(5_000),
+                script_pubkey: script,
+            }],
         };
         let header = block::Header {
             version: block::Version::TWO,
@@ -231,13 +305,22 @@ mod tests {
             bits: CompactTarget::from_consensus(0x207fffff),
             nonce: 0,
         };
-        IndexedBlock { height: 1, block: Block { header, txdata: vec![tx] } }
+        IndexedBlock {
+            height: 1,
+            block: Block {
+                header,
+                txdata: vec![tx],
+            },
+        }
     }
 
     #[test]
     fn payment_at_the_last_imported_child_is_kept_by_the_wallet() {
         let mut w = wallet(25);
-        let receive = DescriptorRange { start: 1499, end: 1500 };
+        let receive = DescriptorRange {
+            start: 1499,
+            end: 1500,
+        };
         let change = DescriptorRange { start: 8, end: 8 };
         let mut scan = WalletScan::new(&w, [receive, change]);
         assert_eq!(scan.scripts().len(), 3);
@@ -254,10 +337,16 @@ mod tests {
         let w = wallet(25);
         let mut scan = WalletScan::new(&w, [DescriptorRange { start: 0, end: 24 }; 2]);
         let mine = w.peek_address(KeychainKind::External, 3).script_pubkey();
-        assert!(scan.apply_block(&block_paying(mine)), "a payment to the wallet");
+        assert!(
+            scan.apply_block(&block_paying(mine)),
+            "a payment to the wallet"
+        );
         let mut scan = WalletScan::new(&w, [DescriptorRange { start: 0, end: 24 }; 2]);
         let theirs = ScriptBuf::new_op_return([7u8; 20]);
-        assert!(!scan.apply_block(&block_paying(theirs)), "a false positive of the filter");
+        assert!(
+            !scan.apply_block(&block_paying(theirs)),
+            "a false positive of the filter"
+        );
     }
 
     #[test]
@@ -265,7 +354,10 @@ mod tests {
         let w = wallet(25);
         let mut scan = WalletScan::new(&w, [DescriptorRange { start: 0, end: 24 }; 2]);
         let update = scan.finish();
-        assert_eq!(update.chain.map(|cp| cp.height()), Some(w.latest_checkpoint().height()));
+        assert_eq!(
+            update.chain.map(|cp| cp.height()),
+            Some(w.latest_checkpoint().height())
+        );
         assert!(update.tx_update.txs.is_empty());
         assert_eq!(scan.scripts().len(), 50);
     }
