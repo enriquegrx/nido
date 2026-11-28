@@ -37,16 +37,18 @@ El servidor se escribe en Rust 2024. La interfaz es HTML, CSS y JavaScript embeb
 |---|---|---|
 | Bitcoin Core en el entorno de pruebas | 31.1 en los scripts | CI configurada con 31.1 y 32.1, descargas verificadas por SHA-256. Regtest local con 31.0 y 32.1. |
 | BDK Wallet | 3.2.0 | 3.2.1. Las pruebas de transacciones sin confirmar firman sus inputs de regtest. |
-| Kyoto / adaptador BDK | fork bip157 0.8.1 / bdk_kyoto 0.18.1 | Fork revisado fijado a `797d5fe`, adaptador fijado a `669aedc`. Se preservan las extensiones de Semilla. |
+| Kyoto / adaptador BDK | fork bip157 0.8.1 / bdk_kyoto 0.18.1 | Fork revisado fijado a `797d5fe`, adaptador fijado a `669aedc`. La pareja publicada bip157 0.9.0 / bdk_kyoto 0.19.0 se probó en una copia separada. Al compilar se obtuvieron diez errores, incluidos la falta del quórum configurable, la consulta de cabeceras de filtro y el reintento de peers. Migrar esas extensiones es un cambio independiente. |
 | Escritorio | Tauri 2.12.5 y tauri-build 2.7.4 | Tauri 2.13.0 y tauri-build 2.8.0 |
 | Cifrado de cartera | Argon2 0.5.3 y chacha20poly1305 0.10.1 | Argon2 0.6.0 y chacha20poly1305 0.11.0, conservando el formato, los parámetros y el algoritmo XChaCha20-Poly1305 |
 | Red y ejecución | Axum 0.8.9, Tokio 1.54.1, Arti 0.48.0, Rustls 0.23.46 | Mismas versiones, con configuración y pruebas revisadas |
 | CLI | Clap 4.6.7 | Clap 4.6.10 |
 
-Core 32.1 es la versión estable publicada por el proyecto el día de esta revisión, 28 de noviembre de 2026. Las pruebas locales usaron directorios temporales y fondos ficticios de regtest. [Descarga oficial](https://bitcoincore.org/en/download/) · [Versión en GitHub](https://github.com/bitcoin/bitcoin/releases/tag/v32.1)
+El 28 de noviembre de 2026 la página oficial de Bitcoin Core identificaba 32.1 como la última versión estable. Las pruebas locales usaron directorios temporales y fondos ficticios de regtest. [Descarga oficial](https://bitcoincore.org/en/download/) · [Versión en GitHub](https://github.com/bitcoin/bitcoin/releases/tag/v32.1)
 
 - **Sparrow 2.5.7 con Core 32.1**. Pasaron pagos en vivo, ampliación del límite de direcciones, recuperación de cartera cifrada y cuatro tipos de dirección. Para los cuatro tipos se compararon ocho operaciones y 186.000.000 sat con Core, incluido Taproot.
 - **Kyoto**. Pasaron 85 pruebas unitarias, cuatro de documentación y 16 de integración con Core 31.0. Una unitaria y una de integración ya estaban marcadas para omitir. GitHub Actions completó sus diez trabajos, incluidos Windows, Linux y macOS. [Ejecución de Kyoto](https://github.com/enriquegrx/kyoto/actions/runs/46150971277)
+- **Nodo exclusivo**. Con un proxy SOCKS de prueba se verificaron el rechazo de una red equivocada, la detección de un peer sin filtros, la persistencia del destino, la reconexión y la ausencia de conexiones a otros peers durante la caída.
+- **Paquete Debian**. La instalación, el arranque y la retirada del paquete de servicio pasaron en el runner Linux con el puerto 8332 previamente ocupado. [Prueba de instalación](https://github.com/enriquegrx/nido/actions/runs/46151371939)
 - **Cifrado de escritorio**. Una cartera ficticia creada con el formato anterior se abrió con la versión actualizada y se comprobó también el sentido inverso. En Sparrow se verificaron el estado bloqueado, la contraseña incorrecta, el desbloqueo y la recuperación posterior del historial.
 - **Auditoría continua**. El lock de la app registra cero coincidencias de vulnerabilidad y un aviso de mantenimiento. El servicio mantiene tres coincidencias, dos en dependencias activas de Arti. La comprobación de RustSec falla mientras estén presentes. [Análisis por dependencia](dependencias-rustsec.md)
 
