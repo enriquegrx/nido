@@ -1,0 +1,34 @@
+name: RustSec
+
+on:
+  push:
+  pull_request:
+  schedule:
+    - cron: "19 6 * * 1"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  audit:
+    name: Audit Rust dependencies
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install cargo-audit
+        run: cargo install cargo-audit --version 0.23.0 --locked
+      - name: Fetch current RustSec advisories
+        run: cargo audit update-db
+      - name: Check both shipped lockfiles
+        shell: bash
+        run: |
+          status=0
+          for lock in Cargo.lock app/Cargo.lock; do
+            echo "::group::$lock"
+            cargo audit --no-fetch --deny yanked --file "$lock" || status=1
+            echo "::endgroup::"
+          done
+          exit "$status"
