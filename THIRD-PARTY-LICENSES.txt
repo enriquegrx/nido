@@ -1506,7 +1506,7 @@ Creative Commons Zero v1.0 Universal (CC0-1.0)
 Used by:
 - hex-conservative 0.2.3 <https://github.com/rust-bitcoin/hex-conservative>
 - hex-conservative 0.3.2 <https://github.com/rust-bitcoin/hex-conservative>
-- miniscript 12.3.7 <https://github.com/rust-bitcoin/rust-miniscript/>
+- miniscript 12.3.8 <https://github.com/rust-bitcoin/rust-miniscript/>
 - secp256k1-sys 0.10.1 <https://github.com/rust-bitcoin/rust-secp256k1/>
 - secp256k1 0.29.1 <https://github.com/rust-bitcoin/rust-secp256k1/>
 
@@ -6005,9 +6005,9 @@ Used by:
 - anstyle-query 1.1.5 <https://github.com/rust-cli/anstyle.git>
 - anstyle-wincon 3.0.11 <https://github.com/rust-cli/anstyle.git>
 - anstyle 1.0.14 <https://github.com/rust-cli/anstyle.git>
-- clap 4.6.7 <https://github.com/clap-rs/clap>
-- clap_builder 4.6.7 <https://github.com/clap-rs/clap>
-- clap_derive 4.6.7 <https://github.com/clap-rs/clap>
+- clap 4.6.10 <https://github.com/clap-rs/clap>
+- clap_builder 4.6.10 <https://github.com/clap-rs/clap>
+- clap_derive 4.6.9 <https://github.com/clap-rs/clap>
 - clap_lex 1.1.1 <https://github.com/clap-rs/clap>
 - colorchoice 1.0.5 <https://github.com/rust-cli/anstyle.git>
 - is_terminal_polyfill 1.70.2 <https://github.com/polyfill-rs/is_terminal_polyfill>
@@ -7563,7 +7563,7 @@ Used by:
 - serde_path_to_error 0.1.20 <https://github.com/dtolnay/path-to-error>
 - syn 1.0.109 <https://github.com/dtolnay/syn>
 - syn 2.0.119 <https://github.com/dtolnay/syn>
-- syn 3.0.9 <https://github.com/dtolnay/syn>
+- syn 3.0.10 <https://github.com/dtolnay/syn>
 - thiserror-impl 1.0.69 <https://github.com/dtolnay/thiserror>
 - thiserror-impl 2.0.21 <https://github.com/dtolnay/thiserror>
 - thiserror 1.0.69 <https://github.com/dtolnay/thiserror>
@@ -7700,7 +7700,7 @@ CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- bdk_wallet 3.2.0 <https://github.com/bitcoindevkit/bdk_wallet>
+- bdk_wallet 3.2.1 <https://github.com/bitcoindevkit/bdk_wallet>
 - bitcoin-address-book 0.2.2 <https://github.com/2140-dev/bitcoin-address-book>
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of

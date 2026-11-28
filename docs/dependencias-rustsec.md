@@ -8,6 +8,11 @@ Revisión del 28 de noviembre de 2026 con `cargo-audit 0.23.0` y la revisión [3
 | `app/Cargo.lock` de Tauri | 402 | 0 | 1 de mantenimiento |
 | Resolución independiente de Kyoto auditada | 115 | 0 | 0 |
 
+SHA-256 de los locks de la rama integrada en esta revisión
+
+- `Cargo.lock` · `e524e7e4283d28ff43b03c9dea76eca609e07ad4435cd1840fe1111a0f91efb3`
+- `app/Cargo.lock` · `d7849c3ecece856f6552c80aab963d8addcaf651f137a4b9b48745a16eb3f749`
+
 La tercera fila corresponde al lock generado para revisar la biblioteca Kyoto, con SHA-256 `33da999ed9103c55e8ce27d54247d9dc5686b47d17ac64f0c249c53ec46fed4e`. La compilación de Nido usa su propio lock, incluido el commit de Kyoto que fija el proyecto.
 
 ## Parches aplicados
