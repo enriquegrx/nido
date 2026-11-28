@@ -10,7 +10,7 @@ app = []
 
 [dependencies]
 anyhow = "1.0.104"
-argon2 = "0.5.3"
+argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 arti-client = { version = "0.48.0", default-features = false, features = ["tokio", "rustls", "compression", "onion-service-client", "static-sqlite"] }
 # Arti's compression: xz built in, never a system liblzma (on macOS, Homebrew's is found
 # and a signed app refuses to load it; elsewhere it may be missing).
@@ -24,7 +24,7 @@ base64 = "0.23.1"
 bdk_kyoto = { git = "https://github.com/bitcoindevkit/bdk-kyoto", rev = "669aedc45676e2268f87e57b4a2fd2c6385c85a6" }
 bdk_wallet = "3.2.1"
 bip157 = "0.8.1"
-chacha20poly1305 = "0.10.1"
+chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 futures = "0.3.34"
 getrandom = "0.3.4"

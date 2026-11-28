@@ -4,7 +4,7 @@ Revisión del 28 de noviembre de 2026 con `cargo-audit 0.23.0` y la revisión [3
 
 | Lock revisado | Paquetes | Coincidencias de vulnerabilidad | Otros avisos |
 | --- | ---: | ---: | --- |
-| `Cargo.lock` del nodo | 571 | 3 | 4 de mantenimiento |
+| `Cargo.lock` del nodo | 569 | 3 | 4 de mantenimiento |
 | `app/Cargo.lock` de Tauri | 402 | 0 | 1 de mantenimiento |
 | Resolución independiente de Kyoto auditada | 115 | 0 | 0 |
 
@@ -16,6 +16,7 @@ La tercera fila corresponde al lock generado para revisar la biblioteca Kyoto, c
 - La app incorpora `cookie 0.18.3`. Se verificó que el árbol de Tauri activa únicamente su característica `default` en los destinos examinados. [Aviso RUSTSEC-2026-0594](https://rustsec.org/advisories/RUSTSEC-2026-0594.html)
 
 - El paso coordinado a `tauri 2.13.0` y `tauri-build 2.8.0` actualiza GTK a `0.19.0`, WebKitGTK a `3.0.0` (crate) y GLib a `0.22.11` en Linux. La versión corregida de GLib supera el mínimo `0.20.0` del aviso sobre `VariantStrIter`. El árbol actualizado también elimina `proc-macro-error 1.0.4`. Tauri requiere Rust 1.92 o posterior. [Aviso de GLib](https://rustsec.org/advisories/RUSTSEC-2024-0429.html) · [Tauri 2.13.0](https://docs.rs/crate/tauri/2.13.0)
+- El nodo usa `argon2 0.6.0` y `chacha20poly1305 0.11.0` con borrado de material criptográfico. Nido conserva el formato v1, la derivación Argon2id v1.3, sus parámetros y los nonces XChaCha de 24 bytes. La suite abre una cartera sintética cifrada por el código 0.1.3-beta con sus costes de producción. [Argon2](https://docs.rs/crate/argon2/0.6.0) · [XChaCha20-Poly1305](https://docs.rs/crate/chacha20poly1305/0.11.0)
 
 ## Pendientes por dependencia
 
