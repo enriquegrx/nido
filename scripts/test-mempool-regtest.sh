@@ -18,7 +18,7 @@ cd "$ROOT"
 BITCOIN_BIN="${BITCOIN_BIN:-bin/bitcoin-31.1/bin}"
 BD="$BITCOIN_BIN/bitcoind"
 BCLI_BIN="$BITCOIN_BIN/bitcoin-cli"
-NEUTRINO="target/debug/neutrino"
+NEUTRINO="${NEUTRINO_BIN:-target/debug/neutrino}"
 TDIR="$ROOT/test-regtest"
 SRV_PORT=18558
 RPC_USER=test RPC_PASS=test
@@ -28,7 +28,7 @@ DESC_EXT="wpkh([a59e0e76/84h/1h/0h]${TPUB}/0/*)"
 DESC_INT="wpkh([a59e0e76/84h/1h/0h]${TPUB}/1/*)"
 UNCONF_BTC="0.42000000"
 
-BCLI(){ $BCLI_BIN -datadir="$TDIR" "$@"; }
+BCLI(){ "$BCLI_BIN" -datadir="$TDIR" "$@"; }
 SRV(){ curl -s --max-time 10 --user "$RPC_USER:$RPC_PASS" -H Content-Type:application/json \
   --data-binary "$2" "http://127.0.0.1:$SRV_PORT$1"; }
 
@@ -59,7 +59,7 @@ rpcport=18443
 rpcuser=$RPC_USER
 rpcpassword=$RPC_PASS
 CONF
-$BD -datadir="$TDIR" -daemon >/dev/null 2>&1
+"$BD" -datadir="$TDIR" -daemon >/dev/null 2>&1
 for i in $(seq 1 30); do BCLI getblockchaininfo >/dev/null 2>&1 && break; sleep 1; done
 BCLI getblockchaininfo >/dev/null 2>&1 || fail "bitcoind no arrancó"
 
@@ -74,7 +74,7 @@ BCLI -rpcwallet=miner sendtoaddress "$ADDR0" 0.5 >/dev/null
 BCLI generatetoaddress 6 "$MADDR" >/dev/null
 
 echo "### 3. servidor neutrino (regtest, peer 127.0.0.1)"
-$NEUTRINO --listen-port $SRV_PORT --rpc-user "$RPC_USER" --rpc-password "$RPC_PASS" \
+"$NEUTRINO" --listen-port $SRV_PORT --rpc-user "$RPC_USER" --rpc-password "$RPC_PASS" \
   --network regtest --peers 127.0.0.1 >/dev/null 2>&1 &
 SRV_PID=$!
 for i in $(seq 1 20); do
