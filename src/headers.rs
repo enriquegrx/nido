@@ -105,10 +105,13 @@ where
 /// many puts the start where the header times would on a chain whose times only go up.
 const MEDIAN_LAG: u32 = 5;
 
-#[derive(Debug, Clone, Copy, PartialEq)]
-enum SyncState {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum SyncState {
     Syncing,
     Synced,
+    Stale,
+    Offline,
     Failed,
 }
 
@@ -215,7 +218,7 @@ impl HeaderChain {
         let mut state = self.state.clone();
         let ready = state.wait_for(|s| *s != SyncState::Syncing).await.map(|s| *s);
         let fallback = floor_checkpoint(desc, self.network);
-        if !matches!(ready, Ok(SyncState::Synced)) {
+        if !matches!(ready, Ok(SyncState::Synced)) || !self.is_synced() {
             tracing::warn!("sin cadena de cabeceras; recupero desde la altura {}", fallback.height);
             return fallback;
         }
@@ -233,7 +236,7 @@ impl HeaderChain {
     /// periods, so the engine checks the bits of every header above the tip (see
     /// `snapshot_root`). Empty while the headers are still downloading.
     pub async fn snapshot_from(&self, height: u32) -> Vec<IndexedHeader> {
-        if *self.state.borrow() != SyncState::Synced {
+        if !self.is_synced() {
             return Vec::new();
         }
         let store = self.read();
@@ -244,7 +247,17 @@ impl HeaderChain {
     /// Whether the chain reached the tip: only then does a node started from it hold its
     /// headers (`snapshot_from`).
     pub fn is_synced(&self) -> bool {
-        *self.state.borrow() == SyncState::Synced
+        self.status() == SyncState::Synced
+    }
+
+    fn status(&self) -> SyncState {
+        if self.state.has_changed().is_err() { return SyncState::Failed; }
+        let state = *self.state.borrow();
+        if state == SyncState::Synced && !store_tip_is_fresh(&self.store, self.network) {
+            SyncState::Stale
+        } else {
+            state
+        }
     }
 
     pub fn pending_writes(&self) -> bool {
@@ -264,13 +277,14 @@ impl HeaderChain {
     }
 
     /// Height and hash of the tip, and whether the headers are still downloading.
-    pub async fn tip(&self) -> (u32, BlockHash, bool) {
+    pub async fn tip(&self) -> (u32, BlockHash, SyncState) {
+        let status = self.status();
         let store = self.read();
         let tip = store.tip();
         // header_at(0) is the genesis header, which is always present.
         let header = store.header_at(tip).or_else(|| store.header_at(0)).expect("genesis header");
         let hash = header.block_hash();
-        (tip, hash, *self.state.borrow() == SyncState::Syncing)
+        (tip, hash, status)
     }
 
     /// Time and median time past (median of the last 11 block times, as Core
@@ -339,20 +353,8 @@ async fn follow(
         tokio::spawn(async move { while info_rx.recv().await.is_some() {} });
         // A branch refused for its difficulty on a test network is the reorg Kyoto cannot
         // follow from its tip: replace the node, which starts `REFETCH_DEPTH` lower.
-        let refused = Arc::new(tokio::sync::Notify::new());
         let min_difficulty = network.params().allow_min_difficulty_blocks;
-        tokio::spawn({
-            let refused = refused.clone();
-            async move {
-                while let Some(w) = warn_rx.recv().await {
-                    tracing::debug!(target: crate::logs::SAFE, "cabeceras: {w}");
-                    if min_difficulty && w.to_string().contains(BRANCH_REFUSED) {
-                        refused.notify_one();
-                    }
-                }
-            }
-        });
-
+        let dialing_since = tokio::time::Instant::now();
         let mut retry_disk = tokio::time::interval(RESTART_DELAY);
         retry_disk.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
         let mut disk_failed = read(&store).pending_writes();
@@ -373,13 +375,22 @@ async fn follow(
                     if s.flush().is_ok() { disk_failed = false; }
                     continue;
                 }
-                _ = refused.notified() => {
-                    tracing::warn!(target: crate::logs::SAFE,
-                        "un peer trae una rama que el nodo no sigue desde su punta; lo reinicio {REFETCH_DEPTH} cabeceras más abajo"
-                    );
-                    replace = true;
-                    let _ = requester.shutdown();
-                    break;
+                Some(w) = warn_rx.recv() => {
+                    tracing::debug!(target: crate::logs::SAFE, "cabeceras: {w}");
+                    if let bip157::Warning::NeedConnections { connected, .. } = w {
+                        let previous = *tx.borrow();
+                        if connected == 0 && (previous == SyncState::Synced || dialing_since.elapsed() >= RESTART_DELAY) {
+                            tx.send_replace(SyncState::Offline);
+                        } else if connected > 0 && previous == SyncState::Offline {
+                            tx.send_replace(SyncState::Syncing);
+                        }
+                    }
+                    if min_difficulty && w.to_string().contains(BRANCH_REFUSED) {
+                        replace = true;
+                        let _ = requester.shutdown();
+                        break;
+                    }
+                    continue;
                 }
                 _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {
                     stale_since = None;
@@ -393,12 +404,8 @@ async fn follow(
                         let _ = requester.shutdown();
                         break;
                     }
-                    tracing::warn!(target: crate::logs::SAFE, "ningún peer trae cabeceras más recientes; acepto la punta {}", read(&store).tip());
-                    if mark_synced(&store, &tx, tip) {
-                        replace = true;
-                        let _ = requester.shutdown();
-                        break;
-                    }
+                    tx.send_replace(SyncState::Stale);
+                    tracing::warn!(target: crate::logs::SAFE, "ningún peer trae cabeceras más recientes; sigo esperando");
                     continue;
                 }
             };
@@ -426,7 +433,7 @@ async fn follow(
                             }
                         }
                     }
-                    if stale_since.is_some() {
+                    if stale_since.is_some() || *tx.borrow() == SyncState::Stale {
                         if store_tip_is_fresh(&store, network) {
                             stale_since = None;
                             if mark_synced(&store, &tx, tip) {
@@ -454,6 +461,7 @@ async fn follow(
                             s.tip(),
                             age / 3600
                         );
+                        tx.send_replace(SyncState::Stale);
                         stale_since = Some(tokio::time::Instant::now());
                     }
                 }
@@ -462,22 +470,17 @@ async fn follow(
         }
         match running.await {
             Ok(Ok(())) if replace => {
+                tx.send_replace(SyncState::Syncing);
                 crate::mem::release_freed();
                 continue;
             }
-            Ok(Err(e)) => tracing::warn!(target: crate::logs::SAFE, "nodo de cabeceras detenido: {e:?}"),
-            _ => {}
-        }
-        // The stored chain stays valid: once synced, keep following it with a new node.
-        if *tx.borrow() == SyncState::Synced {
-            tracing::info!(target: crate::logs::SAFE, "reinicio el nodo de cabeceras en {} s", RESTART_DELAY.as_secs());
-            tokio::time::sleep(RESTART_DELAY).await;
-            continue;
-        }
-        // Not synced yet (no peer reachable, say): the wallets waiting for the chain go on
-        // without it, from where their address type begins, and a new node keeps trying.
-        if *tx.borrow() != SyncState::Failed {
-            let _ = tx.send(SyncState::Failed);
+            Ok(Err(bip157::error::NodeError::NoReachablePeers)) | Ok(Ok(())) => {
+                tx.send_replace(SyncState::Offline);
+            }
+            result => {
+                tracing::warn!(target: crate::logs::SAFE, "nodo de cabeceras detenido: {result:?}");
+                tx.send_replace(SyncState::Failed);
+            }
         }
         tracing::warn!(target: crate::logs::SAFE, "la cadena de cabeceras no se sincronizó; lo intento de nuevo en {} s", RESTART_DELAY.as_secs());
         tokio::time::sleep(RESTART_DELAY).await;
@@ -639,6 +642,18 @@ mod tests {
         assert_eq!(floor_checkpoint("tr(xpub/0/*)", Network::Bitcoin), HashCheckpoint::taproot_activation());
         assert_eq!(floor_checkpoint("pkh(xpub/0/*)", Network::Bitcoin), HashCheckpoint::from_genesis(Network::Bitcoin));
         assert_eq!(floor_checkpoint("tr(tpub/0/*)", Network::Signet), HashCheckpoint::from_genesis(Network::Signet));
+    }
+
+    #[tokio::test]
+    async fn stale_and_disconnected_header_tasks_are_not_synced() {
+        let (tx, state) = watch::channel(SyncState::Synced);
+        let chain = HeaderChain { store: Arc::new(RwLock::new(HeaderStore::in_memory(Network::Bitcoin))), network: Network::Bitcoin, state };
+        assert_eq!(chain.tip().await.2, SyncState::Stale);
+        assert!(!chain.is_synced());
+        tx.send_replace(SyncState::Offline);
+        assert_eq!(chain.tip().await.2, SyncState::Offline);
+        drop(tx);
+        assert_eq!(chain.tip().await.2, SyncState::Failed);
     }
 
     #[tokio::test]

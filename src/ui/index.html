@@ -584,6 +584,10 @@ const EN = {
   "No se pudo copiar": "Could not copy",
   "hace un momento": "a moment ago",
   "hace {d}": "{d} ago",
+  "Sin conexión con los nodos de cabeceras": "Header peers disconnected",
+  "La última cabecera es antigua": "The latest header is stale",
+  "Error al sincronizar cabeceras": "Header synchronization failed",
+  "Cabeceras pendientes de guardar en disco": "Header changes are waiting to be written to disk",
   "al día": "up to date",
   "Al día": "Up to date",
   "hasta el bloque {n}": "up to block {n}",
@@ -1285,6 +1289,16 @@ function startEdit(w) {
   input.onblur = () => finish(true);
 }
 
+function headerIssue(chain) {
+  if (chain.header_writes_pending) return t("Cabeceras pendientes de guardar en disco");
+  switch (chain.header_status) {
+    case "offline": return t("Sin conexión con los nodos de cabeceras");
+    case "stale": return t("La última cabecera es antigua");
+    case "failed": return t("Error al sincronizar cabeceras");
+    default: return "";
+  }
+}
+
 function overall() {
   const { chain, wallets } = view;
   if (!chain) return { cls: "bad", label: t("sin conexión"), text: t("No se puede hablar con Nido.") };
@@ -1299,7 +1313,9 @@ function overall() {
     return { cls: "warn", label: t("arrancando Tor"), text: t("Tor está arrancando ({pct} %): los bloques de tus wallets y las transacciones saldrán solo por él.", { pct: Math.round((tor.progress || 0) * 100) }) };
   }
   const busy = wallets.filter((w) => w.state !== "synced");
-  if (chain.headers === 0 || (chain.initialblockdownload && !wallets.length)) {
+  const issue = headerIssue(chain);
+  if (issue) return { cls: "warn", label: t("cabeceras"), text: issue };
+  if (chain.header_status === "syncing" || (chain.initialblockdownload && !wallets.length)) {
     return { cls: "warn", label: t("cabeceras"), text: t("Descargando las cabeceras de la cadena. Después Nido podrá buscar las transacciones de tus wallets.") };
   }
   // Still looking for a filter peer is slow, not broken: say so, or it looks hung.
@@ -1360,8 +1376,8 @@ function renderNode() {
       el("span", "", t("bloque")), el("span", "", num(c.blocks)),
       el("span", "", t("último")), el("span", "", c.time ? t("hace {d}", { d: duration(Date.now() / 1000 - c.time) }) : "—"),
       el("span", "", "hash"), el("code", "", c.bestblockhash || "—"),
-      el("span", "", t("estado")), el("span", waiting || c.initialblockdownload ? "warn" : "ok",
-        waiting ? t("Esperando a mi nodo") : c.initialblockdownload ? t("sincronizando") : t("al día")),
+      el("span", "", t("estado")), el("span", waiting || headerIssue(c) || c.initialblockdownload ? "warn" : "ok",
+        waiting ? t("Esperando a mi nodo") : headerIssue(c) || (c.initialblockdownload ? t("sincronizando") : t("al día"))),
     );
   }
   $("chain").replaceChildren(chain);

@@ -15,7 +15,7 @@ use bdk_wallet::bitcoin::{block::Header, blockdata::constants::genesis_block, co
 use serde_json::{json, Value};
 
 use crate::engine::{Engine, ScanState, TxInfo};
-use crate::headers::Birthday;
+use crate::headers::{Birthday, SyncState};
 use crate::state::{canonical_desc, AppState};
 use crate::wallet_scan::DescriptorRange;
 
@@ -744,62 +744,52 @@ pub async fn dispatch(
         }
         "getblockchaininfo" => {
             let engs = engines(state).await;
-            if let (true, Some(headers)) = (engs.is_empty(), &state.headers) {
-                // No wallet engine yet: report the header chain, like a node whose
-                // blocks are its headers, still in initial download while they arrive.
-                let (h, hash, downloading) = headers.tip().await;
-                let (time, mediantime) = headers.times(h).await.unwrap_or((0, 0));
-                let genesis_time = headers.times(0).await.map_or(0, |(t, _)| t);
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs());
-                return Ok(json!({
-                    "chain": state.network, "blocks": h, "headers": h,
-                    "bestblockhash": hash.to_string(), "difficulty": 1,
-                    "time": time, "mediantime": mediantime,
-                    "verificationprogress": if downloading { chain_progress(time, genesis_time, now) } else { 1.0 },
-                    "initialblockdownload": downloading, "pruned": false,
-                    "size_on_disk": 0, "warnings": [],
-                }));
-            }
-            if engs.is_empty() {
-                let (h, hash) = reported_tip(state, &engs).await;
-                return Ok(json!({
-                    "chain": state.network, "blocks": h, "headers": h, "bestblockhash": hash,
-                    "difficulty": 4.656542373906925e-10, "time": 1296688602, "mediantime": 1296688602,
-                    "verificationprogress": 1.0, "initialblockdownload": false, "pruned": false,
-                    "size_on_disk": 0, "warnings": [],
-                }));
-            }
             let (best_h, best_hash) = reported_tip(state, &engs).await;
-            let mut all_synced = true;
-            let mut min_prog = 100.0_f64;
-            for e in &engs {
-                if !e.is_synced() {
-                    all_synced = false;
-                    min_prog = min_prog.min(e.progress());
+            let genesis = genesis_block(state.network_kind).header;
+            let (header_height, status, pending) = match &state.headers {
+                Some(headers) => {
+                    let (height, _, status) = headers.tip().await;
+                    (height, status, headers.pending_writes())
+                }
+                None => (0, SyncState::Offline, false),
+            };
+            let times = match &state.headers {
+                Some(headers) => headers.times(best_h).await,
+                None if best_h == 0 => Some((genesis.time, genesis.time)),
+                None => None,
+            };
+            let mut ready = status == SyncState::Synced && header_height >= best_h;
+            let mut progress = if ready { 1.0 } else {
+                chain_progress(times.map_or(genesis.time, |t| t.0), genesis.time, now_secs())
+            };
+            for wallet in &engs {
+                if !wallet.is_synced() {
+                    ready = false;
+                    progress = progress.min(wallet.progress() / 100.0);
                 }
             }
-            // Real block times from the header chain; the stub value only without it.
-            let (time, mediantime) = match &state.headers {
-                Some(headers) => headers.times(best_h).await,
-                None => None,
+            let mut warnings = Vec::new();
+            match status {
+                SyncState::Stale => warnings.push("Last verified header is stale"),
+                SyncState::Offline => warnings.push("Header peers disconnected"),
+                SyncState::Failed => warnings.push("Header synchronization failed"),
+                _ => {}
             }
-            .unwrap_or((1296688602, 1296688602));
-            Ok(json!({
-                "chain": state.network,
-                "blocks": best_h,
-                "headers": best_h,
-                "bestblockhash": best_hash.to_string(),
-                "difficulty": 1,
-                "time": time,
-                "mediantime": mediantime,
-                "verificationprogress": if all_synced { 1.0 } else { min_prog / 100.0 },
-                "initialblockdownload": !all_synced,
-                "pruned": false,
-                "size_on_disk": 0,
-                "warnings": [],
-            }))
+            if pending { warnings.push("Header changes are in memory pending a disk write"); }
+            let mut info = json!({
+                "chain": state.network, "blocks": best_h, "headers": header_height.max(best_h),
+                "bestblockhash": best_hash, "header_status": status, "header_writes_pending": pending,
+                "verificationprogress": if ready { 1.0 } else { progress.min(0.999) },
+                "initialblockdownload": !ready, "pruned": false, "warnings": warnings,
+            });
+            if let Some((time, median)) = times {
+                info["time"] = json!(time);
+                info["mediantime"] = json!(median);
+            }
+            if let Ok((_, header, _)) = lookup_header(state, best_hash).await {
+                info["difficulty"] = json!(header.target().difficulty_float());
+            }
+            Ok(info)
         }
         // Nido's own: where the scan of each wallet stands, for a graphical client.
         "getscanstatus" => {
@@ -2187,6 +2177,15 @@ mod tests {
         ];
         let pairs = descriptor_pairs(&entries);
         assert_eq!(pairs, vec![vec![entries[0].clone(), entries[1].clone()], vec![entries[3].clone(), entries[4].clone()]]);
+    }
+
+    #[tokio::test]
+    async fn offline_chain_does_not_advertise_a_complete_sync() {
+        let info = dispatch(&state(), None, "getblockchaininfo", &json!([])).await.unwrap();
+        assert_eq!(info["initialblockdownload"], true);
+        assert_eq!(info["header_status"], "offline");
+        assert!(info["verificationprogress"].as_f64().unwrap() < 1.0);
+        assert!(!info["warnings"].as_array().unwrap().is_empty());
     }
 
     #[tokio::test]
