@@ -1,6 +1,6 @@
 # Dependencias de Nido y la aplicación
 
-Revisión del 28 de noviembre de 2026 con `cargo-audit 0.23.0` y la revisión [3eebb90 de RustSec](https://github.com/RustSec/advisory-db/commit/3eebb903ba6c43f60c57dc0e15fa61eef06231d1). Se comprobaron también las retiradas en el índice de crates.io.
+Revisión del 28 de noviembre de 2026 con `cargo-audit 0.23.0` y la revisión [3eebb90 de RustSec](https://github.com/RustSec/advisory-db/commit/3eebb903ba6c43f60c57dc0e15fa61eef06231d1). Las 566 entradas de crates.io del lock del nodo y las 401 del lock de escritorio figuraban activas en el índice consultado.
 
 | Lock revisado | Paquetes | Coincidencias de vulnerabilidad | Otros avisos |
 | --- | ---: | ---: | --- |
@@ -10,13 +10,14 @@ Revisión del 28 de noviembre de 2026 con `cargo-audit 0.23.0` y la revisión [3
 
 SHA-256 de los locks de la rama integrada en esta revisión
 
-- `Cargo.lock` · `e524e7e4283d28ff43b03c9dea76eca609e07ad4435cd1840fe1111a0f91efb3`
-- `app/Cargo.lock` · `d7849c3ecece856f6552c80aab963d8addcaf651f137a4b9b48745a16eb3f749`
+- `Cargo.lock` · `f25f91318584f69efa45848611e2b1d66d948e9a80a05232696cfe359b2eb15a`
+- `app/Cargo.lock` · `d6391d42673baf12b167cfad58e47bef21ab8286853ff8a4864215702f52c75f`
 
 La tercera fila corresponde al lock generado para revisar la biblioteca Kyoto, con SHA-256 `33da999ed9103c55e8ce27d54247d9dc5686b47d17ac64f0c249c53ec46fed4e`. La compilación de Nido usa su propio lock, incluido el commit de Kyoto que fija el proyecto.
 
 ## Parches aplicados
 
+- Ambos ejecutables pasan a usar `getrandom 0.4.3` como dependencia directa. Otras dependencias del nodo todavía resuelven las series 0.2 y 0.3, y la app de escritorio conserva una dependencia transitiva en la serie 0.3.
 - Los dos locks incorporan `url 2.5.9` y el `form_urlencoded 1.2.3` que requiere. [Aviso RUSTSEC-2026-0592](https://rustsec.org/advisories/RUSTSEC-2026-0592.html)
 - La app incorpora `cookie 0.18.3`. Se verificó que el árbol de Tauri activa únicamente su característica `default` en los destinos examinados. [Aviso RUSTSEC-2026-0594](https://rustsec.org/advisories/RUSTSEC-2026-0594.html)
 
