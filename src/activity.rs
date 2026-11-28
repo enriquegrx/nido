@@ -1,6 +1,9 @@
 //! Read-only activity for this network and process. RPC submission never waits on
 //! a UI client, a network lookup, disk I/O or transaction analysis.
-use std::collections::{HashMap, VecDeque};
+use std::collections::{BTreeMap, HashMap, VecDeque};
+
+#[path = "activity_watch.rs"]
+pub(crate) mod watches;
 use std::sync::{Arc, Mutex};
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -58,6 +61,7 @@ struct Journal {
     sequence: u64,
     bytes: usize,
     events: VecDeque<Event>,
+    watches: BTreeMap<Txid, watches::Watch>,
 }
 
 impl Journal {
@@ -73,9 +77,16 @@ impl Journal {
 }
 
 #[derive(Default)]
-pub struct Activity(Mutex<Journal>);
+pub struct Activity {
+    journal: Mutex<Journal>,
+    watch_changed: tokio::sync::Notify,
+}
 
 impl Activity {
+    fn journal(&self) -> std::sync::MutexGuard<'_, Journal> {
+        self.journal.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn begin(&self, tx: Arc<Transaction>, origin: Origin) -> Ticket {
         let txid = tx.compute_txid();
         let bytes = tx.total_size();
@@ -83,7 +94,7 @@ impl Activity {
             .duration_since(UNIX_EPOCH)
             .unwrap_or_default()
             .as_secs();
-        let mut journal = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut journal = self.journal();
         journal.sequence = journal.sequence.wrapping_add(1);
         let attempt = Attempt {
             id: journal.sequence,
@@ -127,7 +138,7 @@ impl Activity {
     }
 
     fn finish(&self, ticket: Ticket, success: bool) {
-        let mut journal = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut journal = self.journal();
         if journal.epoch != ticket.epoch {
             return;
         }
@@ -156,19 +167,20 @@ impl Activity {
     }
 
     pub fn clear(&self) {
-        let mut journal = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut journal = self.journal();
         journal.epoch = journal.epoch.wrapping_add(1);
         journal.events.clear();
+        journal.watches.clear();
         journal.bytes = 0;
     }
 
     fn snapshot(&self) -> (u64, Vec<Event>) {
-        let journal = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let journal = self.journal();
         (journal.epoch, journal.events.iter().cloned().collect())
     }
 
     fn ensure_access(&self, state: &AppState, epoch: u64) -> Result<(), RpcError> {
-        if state.locked() || self.0.lock().unwrap_or_else(|e| e.into_inner()).epoch != epoch {
+        if state.locked() || self.journal().epoch != epoch {
             return Err(RpcError::new(-28, "Wallet activity is unavailable"));
         }
         Ok(())

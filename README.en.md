@@ -98,7 +98,7 @@ the Bitcoin accounts you pair with Nido. Electrum holds the private keys and sig
 2. In Electrum, open **Wallet → Information**. Copy the account’s **master public key** and
    paste it into Nido. Use the address type shown by Electrum. With automatic selection Nido
    recognizes SegWit keys by their prefix and uses Legacy for `xpub` and `tpub`.
-3. Select **Pair account**. Nido scans both the receiving and change branches. You can follow
+3. Select **Preview first address**. In Electrum’s **Addresses** tab, compare receiving address 0 of that account. If it matches, select **Pair account**. Nido scans both the receiving and change branches. You can follow
    progress on desktop **1 → Wallets**. For an existing account, let the historical scan finish.
 4. In Electrum, open **Tools → Network → Server**, choose **Connect only to a single server**
    and enter the address displayed by Nido, for example `127.0.0.1:50001:t` on mainnet.
@@ -127,6 +127,14 @@ retry has a different origin or result, its time and status also appear in the d
 values are available only when Nido knows the previous outputs. **Hide activity** or
 the **O** key enables private view. This tab is read-only.
 
+Each row displays the known confirmation count. Open a payment, enter a confirmation target
+and choose **Save alert**. The alert stays active while Nido runs on this network, including
+when you use another window. Once it reaches its target, a generic alert appears in the top bar.
+The desktop app also requests the operating system’s attention. You can dismiss alerts from Activity.
+Closing the service or removing a wallet clears the alerts. If a payment is replaced, its alert
+changes to **Payment replaced**. Open **Replaced by** to follow the new spend and set its own
+alert, or **Replaces** to view a previous payment.
+
 ## Connect your Bitcoin node
 
 On desktop 2, open **Peers**, choose **Only my node** and enter the host or IP address
@@ -134,6 +142,17 @@ of your node and its P2P port (8333 on mainnet). Choose **Test connection** to c
 network and compact filter support. Saving restarts Nido. Headers, filters, blocks and
 transactions now use that node. If the node disconnects, Nido waits and retries. Each
 Bitcoin network keeps its own setting. **Prefer my node** tries that destination first for headers and filters and allows public peers. The same panel lets you add, edit and remove saved destinations.
+
+### Fee estimates from your Bitcoin Core node
+
+On **2 → Peers**, enable RPC fee estimates for the selected network. Enter the loopback address
+and RPC port of Core (8332 on mainnet) and the absolute path to its `.cookie` file. Alternatively,
+start Nido with `NIDO_CORE_RPC_USER` and `NIDO_CORE_RPC_PASSWORD` and select environment
+credentials. For a remote Core node, use an SSH tunnel with a local endpoint. The panel displays
+sat/vB for targets of 2, 6 and 12 blocks. The Electrum bridge serves the requested target. When
+Core has insufficient observations, the estimate is unavailable. **Only my node** has its own
+P2P settings. The Electrum bridge advertises a fixed relay minimum of 1 sat/vB, so a client
+applying that minimum may choose a higher rate than the estimate from Core.
 
 ## Build
 

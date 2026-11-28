@@ -51,7 +51,7 @@ fn new_token() -> String {
 
 /// Start the bundled nido as the app, on the network chosen in its interface, and wait for
 /// the address it announces once it listens. None when it exits first (its port is taken).
-fn start(nido: &Nido) -> Option<Url> {
+fn start(app: &AppHandle, nido: &Nido) -> Option<Url> {
     let exe = std::env::current_exe().ok()?;
     let mut cmd = Command::new(
         exe.parent()?
@@ -72,10 +72,18 @@ fn start(nido: &Nido) -> Option<Url> {
     *nido.child.lock().unwrap() = Some(child);
 
     let (tx, rx) = mpsc::channel();
+    let app = app.clone();
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             if let Some(url) = line.strip_prefix("NIDO_URL ") {
                 let _ = tx.send(url.trim().to_string());
+            } else if line == "NIDO_CONFIRMATION_NOTICE" {
+                if let Some(window) = app.get_webview_window(WINDOW) {
+                    if !window.is_focused().unwrap_or(true) {
+                        let _ = window
+                            .request_user_attention(Some(tauri::UserAttentionType::Informational));
+                    }
+                }
             }
         }
     });
@@ -195,7 +203,7 @@ fn point_window(app: &AppHandle, url: WebviewUrl) {
 /// with it when it is shut down from its interface.
 fn run_nido(app: AppHandle, nido: Arc<Nido>) {
     loop {
-        let Some(url) = start(&nido) else {
+        let Some(url) = start(&app, &nido) else {
             point_window(&app, WebviewUrl::App("index.html".into()));
             return;
         };

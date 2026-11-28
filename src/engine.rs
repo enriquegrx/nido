@@ -1227,10 +1227,10 @@ fn wallet_conflicts(w: &Wallet, tx: &Transaction) -> Vec<Txid> {
 
 /// For a tx out of the wallet's view: the txs in it that put it out, by spending an input
 /// of it or of one of its ancestors.
-pub(crate) fn replaced_by(
+pub(crate) fn replaced_by<T>(
     graph: &bdk_wallet::chain::TxGraph<ConfirmationBlockTime>,
     tx: &Transaction,
-    canonical: &HashMap<Txid, i64>,
+    canonical: &HashMap<Txid, T>,
 ) -> Vec<Txid> {
     let mut line: Vec<Arc<Transaction>> = vec![Arc::new(tx.clone())];
     line.extend(graph.walk_ancestors(tx.clone(), |_, ancestor| Some(ancestor)));

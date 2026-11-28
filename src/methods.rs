@@ -1018,6 +1018,11 @@ pub async fn dispatch(
             Ok(info)
         }
         // Nido's own: where the scan of each wallet stands, for a graphical client.
+        "getconfirmationwatches" => Ok(crate::activity::watches::list(
+            state,
+            params[0].as_bool().unwrap_or(false),
+        )),
+        "setconfirmationwatch" => crate::activity::watches::set(state, params).await,
         "gettransactionactivity" => crate::activity::list(state).await,
         "gettransactionactivitydetail" => crate::activity::detail(state, params).await,
         "getscanstatus" => {
@@ -1519,6 +1524,7 @@ pub async fn dispatch(
                 .map_err(|e| RpcError::new(-1, e.to_string()))?;
             Ok(state.electrum.info().await)
         }
+        "previewelectrumaccount" => crate::electrum_account::preview(state, params),
         "importelectrumaccount" => crate::electrum_account::import(state, params).await,
         "getappinfo" => {
             let ports: serde_json::Map<String, Value> = crate::desktop::NETWORKS
@@ -1534,6 +1540,7 @@ pub async fn dispatch(
                 // Shown in the top bar, so a screenshot tells which version a tester runs.
                 "version": env!("CARGO_PKG_VERSION"),
                 "switchable": state.desktop.is_some(),
+                "has_confirmation_watches": !state.locked() && crate::activity::watches::active(state),
                 "electrum": state.electrum.info().await,
                 "node_editable": state.node_settings_dir.is_some(),
                 "node": state.peer_book.own_node,
@@ -2094,10 +2101,29 @@ pub async fn dispatch(
         }
 
         // --- mempool / fees (C3: unconfirmed txs tracked via Kyoto gossip) ---
-        "estimatesmartfee" => Ok(json!({
-            "errors": ["Insufficient data or no feerate found"],
-            "blocks": 0,
-        })),
+        "getcorefees" => Ok(state.core_fees.info().await),
+        "setcorefees" => {
+            let config = params
+                .get(0)
+                .ok_or_else(|| RpcError::new(-8, "Expected settings or null to disable"))?;
+            let settings = serde_json::from_value(config.clone()).map_err(|_| {
+                RpcError::new(
+                    -8,
+                    "Expected a loopback IP:port and an optional cookie path",
+                )
+            })?;
+            state
+                .core_fees
+                .configure(settings)
+                .await
+                .map_err(|e| RpcError::new(-8, e))?;
+            Ok(state.core_fees.info().await)
+        }
+        "estimatesmartfee" => {
+            let (target, mode) = crate::core_fees::estimate_params(params)
+                .map_err(|message| RpcError::new(-8, message))?;
+            Ok(state.core_fees.estimate(target, mode).await)
+        }
         "getmempoolinfo" => {
             let mut size = 0u64;
             for e in engines(state).await {
@@ -3875,6 +3901,8 @@ mod tests {
             "getnetworkinfo",
             "gettransactionactivity",
             "gettransactionactivitydetail",
+            "getconfirmationwatches",
+            "setconfirmationwatch",
             "setwalletspassword",
         ] {
             let err = dispatch(&s, None, method, &json!([])).await.unwrap_err();

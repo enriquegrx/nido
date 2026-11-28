@@ -170,6 +170,7 @@ pub async fn detail(
         .map(|op| (op, None))
         .collect();
     let mut known = Observation::Unknown;
+    let mut replacements = Replacements::default();
     for engine in &engines {
         let mut pending = inputs.iter_mut().peekable();
         while pending.peek().is_some() {
@@ -187,6 +188,7 @@ pub async fn detail(
             let history = wallet_history(engine, &HashSet::from([txid])).await;
             if let Some(row) = history.iter().find(|r| r.txid == txid) {
                 known = known.combine(row.observation);
+                replacements.merge(&row.replacements);
             }
         }
     }
@@ -265,7 +267,21 @@ pub async fn detail(
     };
     let mut result = json!({"txid":txid, "network":state.network, "vsize":tx.vsize(),
         "fee_sat":fee_sat, "fee_rate_sat_vb":fee_sat.map(|f| f as f64 / tx.vsize() as f64), "vin":vin, "vout":vout});
-    known.checked(state).await.write(&mut result);
+    let observed = known.checked(state).await;
+    observed.write(&mut result);
+    result["replaced_by"] = if matches!(observed, Observation::Replaced(_)) {
+        json!(replacements.replaced_by)
+    } else {
+        json!([])
+    };
+    result["replaces"] = if matches!(
+        observed,
+        Observation::Confirmed { .. } | Observation::Unconfirmed(_)
+    ) {
+        json!(replacements.replaces)
+    } else {
+        json!([])
+    };
     if state.locked() { Value::Null } else { result }
 }
 
@@ -300,10 +316,24 @@ pub async fn wallet_tx(state: &AppState, txid: Txid) -> Option<Arc<Transaction>>
     None
 }
 
+#[derive(Clone, Default)]
+struct Replacements {
+    replaces: BTreeSet<Txid>,
+    replaced_by: BTreeSet<Txid>,
+}
+
+impl Replacements {
+    fn merge(&mut self, other: &Self) {
+        self.replaces.extend(&other.replaces);
+        self.replaced_by.extend(&other.replaced_by);
+    }
+}
+
 #[derive(Clone)]
 pub(crate) struct Recent {
     txid: Txid,
     observation: Observation,
+    replacements: Replacements,
     spent: BTreeMap<OutPoint, u64>,
     received: BTreeMap<OutPoint, u64>,
     input_count: usize,
@@ -336,6 +366,7 @@ impl Recent {
         Self {
             txid,
             observation,
+            replacements: Replacements::default(),
             spent,
             received,
             input_count: tx.input.len(),
@@ -348,6 +379,7 @@ impl Recent {
         self.spent.extend(&other.spent);
         self.received.extend(&other.received);
         self.wallets.extend(other.wallets.iter().cloned());
+        self.replacements.merge(&other.replacements);
         self.observation = self.observation.combine(other.observation);
     }
 
@@ -516,21 +548,37 @@ impl HistoryView {
             }
         };
         for t in graph.list_canonical_txs(&chain, chain.tip().block_id(), Default::default()) {
-            canonical.insert(t.tx_node.txid, 0);
+            let observed = Observation::from_position(&t.chain_position, tip);
+            canonical.insert(t.tx_node.txid, observed);
             if self.relevant.contains(&t.tx_node.txid) {
-                retain(
-                    t.tx_node.txid,
-                    t.tx_node.tx,
-                    Observation::from_position(&t.chain_position, tip),
-                );
+                retain(t.tx_node.txid, t.tx_node.tx, observed);
             }
         }
+        let mut links = HashMap::<Txid, Replacements>::new();
         for t in graph.full_txs() {
-            if let Some(seen) = t.last_seen
-                && self.relevant.contains(&t.txid)
-                && !canonical.contains_key(&t.txid)
-                && !replaced_by(&graph, &t.tx, &canonical).is_empty()
-            {
+            let Some(seen) = t.last_seen else { continue };
+            if !self.relevant.contains(&t.txid) || canonical.contains_key(&t.txid) {
+                continue;
+            }
+            // A direct replacement consumes an identical outpoint. A child removed
+            // because its parent lost a conflict is not a fee replacement for the child.
+            let mut direct = false;
+            for (vin, winner) in graph.direct_conflicts(&t.tx) {
+                if t.tx.input[vin].previous_output.is_null()
+                    || !matches!(
+                        canonical.get(&winner),
+                        Some(Observation::Confirmed { .. } | Observation::Unconfirmed(_))
+                    )
+                {
+                    continue;
+                }
+                direct = true;
+                if self.relevant.contains(&winner) {
+                    links.entry(t.txid).or_default().replaced_by.insert(winner);
+                    links.entry(winner).or_default().replaces.insert(t.txid);
+                }
+            }
+            if direct || !replaced_by(&graph, &t.tx, &canonical).is_empty() {
                 retain(t.txid, t.tx, Observation::Replaced(seen));
             }
         }
@@ -539,7 +587,13 @@ impl HistoryView {
         }
         requested
             .into_iter()
-            .map(|(txid, (tx, obs))| Recent::from_coins(&self.coins, id, txid, &tx, obs))
+            .map(|(txid, (tx, obs))| {
+                let mut row = Recent::from_coins(&self.coins, id, txid, &tx, obs);
+                if let Some(relations) = links.remove(&txid) {
+                    row.replacements = relations;
+                }
+                row
+            })
             .collect()
     }
 }
@@ -750,6 +804,81 @@ mod tests {
         assert_eq!(row["direction"], "received");
         assert!(row["net_sat"].as_i64().unwrap() > 0);
         assert_eq!(recent(&state, 0, &extra).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn replacement_links_follow_current_direct_spenders_in_both_directions() {
+        let state = empty_state();
+        let engine = Arc::new(rbf_support::engine());
+        state.engines.write().await.push(engine.clone());
+        let prev = rbf_support::fund(&engine, 10).await;
+        let original = rbf_support::spend(&engine, prev, 1_000).await;
+        let a = original.compute_txid();
+        engine.track_unconfirmed(original.clone()).await;
+        let parents = HashMap::new();
+        let initial = detail(&state, &original, &parents).await;
+        assert_eq!(initial["replaced_by"], json!([]));
+        assert_eq!(initial["replaces"], json!([]));
+
+        let child = rbf_support::spend(&engine, OutPoint::new(a, 1), 500).await;
+        engine.track_unconfirmed(child.clone()).await;
+        let b_tx = rbf_support::spend(&engine, prev, 2_000).await;
+        let b = b_tx.compute_txid();
+        engine.track_unconfirmed(b_tx.clone()).await;
+        let old = detail(&state, &original, &parents).await;
+        let active = detail(&state, &b_tx, &parents).await;
+        assert_eq!(old["replaced_by"], json!([b]));
+        assert_eq!(old["replaces"], json!([]));
+        assert_eq!(active["replaces"], json!([a]));
+        assert_eq!(active["replaced_by"], json!([]));
+        for id in [a, b] {
+            assert_eq!(wallet_tx(&state, id).await.unwrap().compute_txid(), id);
+        }
+        let invalidated_child = detail(&state, &child, &parents).await;
+        assert_eq!(invalidated_child["status"], "replaced");
+        assert_eq!(invalidated_child["replaced_by"], json!([]));
+
+        let c_tx = rbf_support::spend(&engine, prev, 4_000).await;
+        let c = c_tx.compute_txid();
+        engine.track_unconfirmed(c_tx.clone()).await;
+        let replaced = [a, b].into_iter().collect::<BTreeSet<_>>();
+        assert_eq!(
+            detail(&state, &original, &parents).await["replaced_by"],
+            json!([c])
+        );
+        assert_eq!(
+            detail(&state, &b_tx, &parents).await["replaced_by"],
+            json!([c])
+        );
+        assert_eq!(
+            detail(&state, &c_tx, &parents).await["replaces"],
+            json!(replaced)
+        );
+
+        let mined = rbf_support::block_id(11);
+        let anchor = ConfirmationBlockTime {
+            block_id: mined,
+            confirmation_time: 10,
+        };
+        let cp = engine.read_wallet().await.latest_checkpoint().insert(mined);
+        let mut tx_update = TxUpdate::default();
+        tx_update.anchors.insert((anchor, c));
+        tx_update.txs.push(Arc::new(c_tx.clone()));
+        engine
+            .apply_update(bdk_wallet::Update {
+                tx_update,
+                chain: Some(cp),
+                ..Default::default()
+            })
+            .await
+            .unwrap();
+        let confirmed = detail(&state, &c_tx, &parents).await;
+        assert_eq!(confirmed["status"], "confirmed");
+        assert_eq!(confirmed["replaces"], json!(replaced));
+        assert_eq!(
+            detail(&state, &original, &parents).await["replaced_by"],
+            json!([c])
+        );
     }
 
     #[tokio::test]

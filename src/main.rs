@@ -11,6 +11,7 @@
 mod activity;
 mod activity_detail;
 mod cbf_probe;
+mod core_fees;
 mod data_lock;
 mod desktop;
 mod electrum;
@@ -505,6 +506,7 @@ async fn main() {
         state.electrum.port = port;
     }
     let state = Arc::new(state);
+    tokio::spawn(activity::watches::monitor(state.clone()));
     if let Err(err) = state
         .electrum
         .startup(&state, args.electrum_port.is_some())

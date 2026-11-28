@@ -299,7 +299,18 @@ impl Session {
                 "server_version":concat!("Nido ",env!("CARGO_PKG_VERSION")), "pruning":Value::Null
             })),
             "blockchain.relayfee" => Ok(json!(0.00001)),
-            "blockchain.estimatefee" => Ok(json!(-1)),
+            "blockchain.estimatefee" => {
+                let target = args
+                    .get(0)
+                    .and_then(crate::core_fees::target)
+                    .filter(|_| args.as_array().is_some_and(|p| p.len() == 1))
+                    .context("Expected one confirmation target between 1 and 1008 blocks")?;
+                let quote = state
+                    .core_fees
+                    .estimate(target, crate::core_fees::Mode::Economical)
+                    .await;
+                Ok(quote.get("feerate").cloned().unwrap_or(json!(-1)))
+            }
             "blockchain.headers.subscribe" => {
                 let tip = electrum_chain::tip(state).await?;
                 self.header = Some(tip.clone());
@@ -581,6 +592,9 @@ async fn session(stream: TcpStream, state: &AppState, proofs: &Proofs) -> Result
         }
     }
 }
+
+#[cfg(test)]
+mod fee_tests;
 
 #[cfg(test)]
 mod tests {

@@ -136,6 +136,10 @@ def run(root, electrum_bin):
             print("PASS Electrum generated a native SegWit wallet and Core mined a payment before pairing", flush=True)
             with launch(nido_cmd, root / "nido.log", env) as nido:
                 wait("Nido RPC", lambda: server("getblockchaininfo"), process=nido)
+                preview = server("previewelectrumaccount", [master, "p2wpkh"])
+                assert preview == {"address": receive, "network": "regtest", "type": "p2wpkh", "index": 0}
+                assert server("listwallets") == [] and server("getscanstatus") == []
+                print("PASS first receiving address matches Electrum before any wallet is paired", flush=True)
                 server("importelectrumaccount", [master, "p2wpkh"])
                 wait("Nido watch-only recovery", lambda: any(w["state"] == "synced" for w in server("getscanstatus")), process=nido)
                 wait("historical transaction confirmed by Electrum SPV", lambda: confirm(first), process=electrum)
@@ -158,6 +162,15 @@ def run(root, electrum_bin):
                 raw = wallet("payto", destination=payee, amount="0.01", fee="0.00001")
                 outgoing = client("broadcast", {"tx": raw})
                 wait("Electrum spend in Core mempool", lambda: outgoing in core.cli("getrawmempool"), process=bitcoind)
+
+                def outgoing_watches():
+                    data = server("getconfirmationwatches")
+                    assert data["network"] == "regtest"
+                    return [watch for watch in data["watches"] if watch["txid"] == outgoing]
+
+                server("setconfirmationwatch", [outgoing, 2])
+                pending, = outgoing_watches()
+                assert pending["target"] == 2 and pending["status"] == "pending"
                 submitted, = activity_rows(outgoing)
                 assert submitted["origin"] == "electrum"
                 expense = server("gettransactionactivitydetail", [outgoing])
@@ -172,9 +185,21 @@ def run(root, electrum_bin):
                 assert balance() == 13_999_000
                 print("PASS live notification, signed spend, Core relay and verified change balance 13999000 sat", flush=True)
                 wait("activity confirmed", lambda: activity_rows(outgoing)[0]["state"] == "confirmed", process=nido)
+                assert server("gettransactionactivitydetail", [outgoing])["confirmations"] == 1
+                # Give the five-second monitor a full cycle at exactly one confirmation.
+                time.sleep(6)
+                assert outgoing_watches() == [pending]
+                core.mine(1)
+                wait("exactly two Electrum confirmations",
+                     lambda: wallet("get_tx_status", txid=outgoing)["confirmations"] == 2, process=electrum)
+                reached = {**pending, "status": "reached"}
+                wait("two-confirmation alert", lambda: outgoing_watches() == [reached], process=nido)
+                server("setconfirmationwatch", [outgoing, None])
+                assert outgoing_watches() == []
+                print("PASS confirmation alert stayed pending at one block, reached two and was dismissed", flush=True)
                 # Exercise the same authenticated Bitcoin Core RPC used by Sparrow. The
                 # synthetic miner signs a transaction not belonging to any Nido wallet.
-                core.mine(2)
+                core.mine(1)
                 to_miner = core.cli("getnewaddress", wallet="miner")
                 # Select a mature coinbase never paid to Electrum. Otherwise Core may
                 # spend the just-received payment, whose prevout Nido DOES know.
