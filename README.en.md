@@ -11,6 +11,8 @@
 
 ---
 
+[Audit findings and changes on this branch (Spanish)](docs/revision-mejoras.md)
+
 Without a node of its own, Sparrow asks public servers and shows them your addresses and your
 transactions. Nido avoids that: it runs on your computer, Sparrow connects to it as if it were
 Bitcoin Core, and Nido finds your transactions on the Bitcoin network without telling anyone

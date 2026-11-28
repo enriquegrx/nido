@@ -11,6 +11,8 @@
 
 ---
 
+[Hallazgos y cambios de esta rama](docs/revision-mejoras.md)
+
 Sin un nodo propio, Sparrow consulta servidores públicos y les enseña tus direcciones y tus
 transacciones. Nido lo evita: corre en tu ordenador, Sparrow se conecta a él como si fuera un
 Bitcoin Core, y Nido busca tus transacciones en la red de Bitcoin sin decirle a nadie cuáles
