@@ -16,6 +16,7 @@ on:
       - "packaging/windows/**"
       - "build.rs"
       - "src/**"
+      - "vendor/**"
       - "Cargo.toml"
       - "Cargo.lock"
 

@@ -8,7 +8,7 @@ on:
   push:
     # Also when the packaging changes on a branch: workflow_dispatch only runs from main.
     branches: ["**"]
-    paths: ["packaging/**", ".github/workflows/deb.yml"]
+    paths: ["packaging/**", "vendor/**", "Cargo.toml", "Cargo.lock", ".github/workflows/deb.yml"]
 
 permissions:
   contents: read
