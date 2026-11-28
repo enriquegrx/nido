@@ -656,10 +656,7 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) -> Result<(), R
             let eng = Arc::new(eng);
             guard.push(eng.clone());
             state.scanner.join(eng, state.headers.clone());
-            tracing::info!(
-                "motor Kyoto arrancado ({} en total) external={external}",
-                guard.len()
-            );
+            tracing::info!("motor Kyoto arrancado ({} en total)", guard.len());
             Ok(())
         }
         Err(e) => Err(RpcError::new(
@@ -1006,6 +1003,11 @@ pub async fn dispatch(
                 v["wallet"] = json!(id);
                 v["fingerprint"] = json!(fingerprint_of(e.external()));
                 v["start"] = json!(e.start_height());
+                let [receive, change] = e.ranges();
+                v["ranges"] = json!({ "receive": receive, "change": change });
+                let [receive, change] = e.watched_ranges().await;
+                v["watched_ranges"] = json!({ "receive": receive, "change": change });
+                v["range_max"] = json!(DescriptorRange::MAX_INDEX);
                 v["full_from"] = json!(full_scan_from(e.external(), state.network_kind).0);
                 // Imported with "now" (Sparrow had no birth date for it): Nido looks only for
                 // new payments, and the page says so in case the wallet already had funds.
@@ -1056,6 +1058,40 @@ pub async fn dispatch(
                 .set(id, name)
                 .map_err(|e| RpcError::new(-8, e.to_string()))?;
             Ok(json!({ "wallet": id, "name": kept }))
+        }
+        // Widen the existing watch-only pair and replay its history through the same
+        // path as a Sparrow re-import. Keep the birthday, previous transactions and id.
+        "expandwalletranges" => {
+            let id = param_str(params, 0);
+            let engine = engines(state)
+                .await
+                .into_iter()
+                .find(|e| e.id() == id)
+                .ok_or_else(|| {
+                    RpcError::new(-18, "Unknown wallet: use an id from getscanstatus")
+                })?;
+            let range =
+                |i: usize| DescriptorRange::parse(&params[i]).map_err(|e| RpcError::new(-8, e));
+            let requested = [range(1)?, range(2)?];
+            let old = engine.ranges();
+            if requested == old || !requested.iter().zip(old).all(|(new, old)| new.covers(old)) {
+                return Err(RpcError::new(
+                    -8,
+                    "Expand at least one range and keep both existing intervals",
+                ));
+            }
+            let entries = state
+                .expand_ranges(engine.external(), requested)
+                .map_err(|e| {
+                    let code = match e.kind() {
+                        std::io::ErrorKind::InvalidInput => -8,
+                        std::io::ErrorKind::NotFound => -18,
+                        _ => -4,
+                    };
+                    RpcError::new(code, e.to_string())
+                })?;
+            maybe_start_engine(state, &entries).await?;
+            Ok(json!({ "wallet": id }))
         }
         // Nido's own: scan a wallet (by its id in getscanstatus) again from where its address
         // type starts, as Sparrow's re-import with an earlier birthday does. Its descriptors
@@ -3146,6 +3182,84 @@ mod tests {
             (0, 0),
             "other chains: from their start"
         );
+    }
+
+    #[tokio::test]
+    async fn gui_range_expansion_replays_from_the_birthday_and_survives_restart() {
+        let dir = vault_dir("gui-range");
+        let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        let mut pair = account(9, 0, json!(12345));
+        pair[0]["range"] = json!([4, 10]);
+        pair[1]["range"] = json!([3, 8]);
+        for owner in ["first", "second"] {
+            s.create_wallet(owner);
+            dispatch(&s, Some(owner), "importdescriptors", &json!([pair]))
+                .await
+                .unwrap();
+        }
+        let engine = engines(&s).await[0].clone();
+        let id = engine.id();
+        let status = dispatch(&s, None, "getscanstatus", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            status[0]["ranges"]["receive"],
+            json!({"start": 4, "end": 10})
+        );
+        assert_eq!(status[0]["ranges"]["change"], json!({"start": 3, "end": 8}));
+        assert_eq!(status[0]["watched_ranges"], status[0]["ranges"]);
+        assert_eq!(status[0]["range_max"], 999_999);
+        assert!(!status.to_string().contains("tpub"));
+
+        for invalid in [
+            json!([id, [5, 15], [3, 8]]),
+            json!([id, [0, 15], [3, 7]]),
+            json!([id, [4, 10], [3, 8]]),
+            json!([id, 1_000_000, [3, 9]]),
+            json!([id, null, [3, 9]]),
+        ] {
+            assert_eq!(
+                dispatch(&s, None, "expandwalletranges", &invalid)
+                    .await
+                    .unwrap_err()
+                    .code,
+                -8
+            );
+            assert_eq!(s.descriptors("first"), pair);
+            assert!(Arc::ptr_eq(&engine, &engines(&s).await[0]));
+        }
+
+        let result = dispatch(
+            &s,
+            None,
+            "expandwalletranges",
+            &json!([id, [0, 15], [3, 8]]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, json!({"wallet": id}));
+        let expanded = engines(&s).await[0].clone();
+        assert!(!Arc::ptr_eq(&engine, &expanded));
+        assert_eq!(expanded.scan_from().height, engine.start_height());
+        assert!(expanded.is_recovering());
+        pair[0]["range"] = json!([0, 15]);
+        for owner in ["first", "second"] {
+            assert_eq!(s.descriptors(owner), pair);
+        }
+        drop(s);
+        let reopened = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        restore_wallets(&reopened).await;
+        let status = dispatch(&reopened, None, "getscanstatus", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(status[0]["wallet"], id);
+        assert_eq!(status[0]["start"], engine.start_height());
+        assert_eq!(
+            status[0]["ranges"]["receive"],
+            json!({"start": 0, "end": 15})
+        );
+        assert_eq!(status[0]["ranges"]["change"], json!({"start": 3, "end": 8}));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]

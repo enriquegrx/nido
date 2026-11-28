@@ -529,6 +529,16 @@ impl Engine {
         self.ranges
     }
 
+    /// The current filter subscription may extend beyond the imported history interval.
+    pub async fn watched_ranges(&self) -> ScanRanges {
+        let wallet = self.wallet.lock().await;
+        let index = wallet.spk_index();
+        [KeychainKind::External, KeychainKind::Internal].map(|k| {
+            let range = self.ranges[usize::from(k == KeychainKind::Internal)];
+            range.watched(index.last_revealed_index(k), index.lookahead())
+        })
+    }
+
     /// Watch the imported interval during the first scan and on every subsequent sync.
     pub async fn scan(&self) -> WalletScan {
         let w = self.wallet.lock().await;
@@ -1816,6 +1826,9 @@ mod tests {
             };
             let point = OutPoint::new(tx.compute_txid(), 0);
             e.track_gossip(tx.clone(), scan.gossip_indices(&tx)).await;
+            let [receive, change] = e.watched_ranges().await;
+            assert!(receive.end > i);
+            assert_eq!(change, e.ranges()[1], "only the receive subscription grew");
             assert!(e.gossip_outpoints().await.contains(&point));
             assert!(e.mempool_entry(point.txid).await.is_some());
         }

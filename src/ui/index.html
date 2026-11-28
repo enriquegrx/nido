@@ -122,11 +122,14 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 .choices .key { font-size: 12px; padding: 2px 8px; }
 #node-form fieldset { margin: 0; border: 0; padding: 0; min-width: 0; }
 #node-form label { display: block; margin: 6px 0; }
-#node-form select, #node-host, #node-port {
+#node-form select, #node-host, #node-port, .range-form input {
   max-width: 100%; padding: 2px 6px; background: var(--bg-dark); color: var(--fg-bright);
   border: 1px solid var(--muted); font: inherit;
 }
 #node-host { width: 25ch; } #node-port { width: 9ch; }
+.range-form fieldset { margin: 8px 0; border: 1px solid var(--muted); }
+.range-form label { display: inline-block; margin: 3px 8px 3px 0; }
+.range-form input { width: 9ch; }
 #node-form button:disabled { opacity: .55; cursor: default; }
 #node-result:empty { display: none; }
 .level { margin-top: 12px; }
@@ -572,6 +575,21 @@ const EN = {
   "la contraseña otra vez": "the password again",
   "cifrar": "encrypt",
   "ahora no": "not now",
+  "Altura inicial": "Starting height",
+  "Recepción": "Receive",
+  "Cambio": "Change",
+  "Rango de recepción": "Receive range",
+  "Rango de cambio": "Change range",
+  "{range} · vigilancia actual {watched}": "{range} · currently watching {watched}",
+  "Ampliar rangos": "Expand ranges",
+  "Indica los índices que quieres revisar desde la altura inicial. Ambos extremos están incluidos.": "Enter the indices to scan from the starting height. Both endpoints are included.",
+  "Desde": "From",
+  "Hasta": "Through",
+  "Revisar": "Review",
+  "Amplía al menos uno de los dos rangos.": "Expand at least one of the two ranges.",
+  "Nido volverá a escanear {name} desde el bloque {height} con estos rangos de índices: recepción {receive} y cambio {change}.": "Nido will rescan {name} from block {height} with these index ranges: receive {receive} and change {change}.",
+  "Ampliar y reescanear": "Expand and rescan",
+  "Rangos ampliados. Reescaneo solicitado.": "Ranges expanded. Rescan requested.",
   "confirmar": "confirm",
   "cancelar": "cancel",
   "Bloques y transacciones solo por Tor": "Blocks and transactions only through Tor",
@@ -1173,7 +1191,7 @@ function renderDetail() {
   line.append(el("span", d.cls || "", d.what));
   scan.append(el("div", "section", t("## escaneo")), line, meter(d.pct, d.kind), el("div", "label", d.when));
   // Where it starts tells the wallet's age: not in the private view.
-  if (w.start != null && !view.private) scan.append(el("div", "label", t("escanea desde {since}", { since: scanStart(w) })));
+  if (w.start != null && !view.private && !w.ranges) scan.append(el("div", "label", t("escanea desde {since}", { since: scanStart(w) })));
   // The blocks the filters matched: while the filters go on, they are applied as they come
   // and only the queue is shown, since more can still match; then how many are in.
   if (w.blocks_pending > 0 && w.state !== "synced") {
@@ -1213,6 +1231,22 @@ function renderDetail() {
   } else addr.textContent = "—";
   info.append(el("span", "", t("tipo")), el("span", "", w.type), el("span", "", t("1ª dirección")), addr,
     el("span", "", t("huella")), el("span", "", w.fingerprint ? secret(w.fingerprint) : "—"));
+
+  if (w.ranges && !view.private) {
+    info.append(el("span", "", t("Altura inicial")), el("span", "", num(w.start)));
+    for (const [side, title] of [["receive", "Rango de recepción"], ["change", "Rango de cambio"]]) {
+      const range = w.ranges[side];
+      const watched = w.watched_ranges?.[side];
+      const text = watched && watched.end > range.end
+        ? t("{range} · vigilancia actual {watched}", { range: formatRange(range), watched: formatRange(watched) })
+        : formatRange(range);
+      info.append(el("span", "", t(title)), el("span", "", text));
+    }
+    const expand = el("button", "key", t("Ampliar rangos"));
+    expand.disabled = Object.values(w.ranges).every((r) => r.start === 0 && r.end === w.range_max);
+    expand.onclick = () => expandWalletRanges(w);
+    info.append(el("span"), expand);
+  }
 
   const parts = [nameRow, big, sats, el("div", "hr"), scan, el("div", "hr"), el("div", "section", "## wallet"), info];
   // Sparrow imported it with "now": a wallet that already had funds shows none until scanned.
@@ -2129,6 +2163,52 @@ function scanStart(w) {
   return w.start === w.full_from ? since(w.start) : t("el bloque {n}", { n: num(w.start) });
 }
 
+function formatRange(range) {
+  return `${num(range.start)}–${num(range.end)}`;
+}
+
+async function expandWalletRanges(w) {
+  const form = el("form", "range-form");
+  form.onsubmit = (e) => e.preventDefault();
+  const fields = ["receive", "change"].map((side) => {
+    const { start, end } = w.ranges[side];
+    const group = el("fieldset");
+    group.append(el("legend", "", t(side === "receive" ? "Recepción" : "Cambio")));
+    const field = (labelText, value, min, max) => {
+      const label = el("label", "", t(labelText) + " ");
+      const input = el("input");
+      Object.assign(input, { type: "number", min, max, step: 1, value, defaultValue: value, required: true, readOnly: min === max });
+      label.append(input);
+      group.append(label);
+      return input;
+    };
+    const inputs = [field("Desde", start, 0, start), field("Hasta", end, end, w.range_max)];
+    form.append(group);
+    return inputs;
+  });
+  const editable = form.querySelector("input:not([readonly])");
+  const check = () => {
+    const changed = fields.some((pair) => pair.some((f) => f.valueAsNumber !== Number(f.defaultValue)));
+    editable.setCustomValidity(changed ? "" : t("Amplía al menos uno de los dos rangos."));
+  };
+  form.oninput = check;
+  check();
+  if (!await ask(t("Indica los índices que quieres revisar desde la altura inicial. Ambos extremos están incluidos."), t("Revisar"), false, form)) return;
+  const [receive, change] = fields.map((pair) => pair.map((f) => f.valueAsNumber));
+  const interval = ([start, end]) => formatRange({ start, end });
+  const summary = t("Nido volverá a escanear {name} desde el bloque {height} con estos rangos de índices: recepción {receive} y cambio {change}.", {
+    name: walletName(w, t("esta wallet")), height: num(w.start), receive: interval(receive), change: interval(change),
+  });
+  if (!await ask(summary, t("Ampliar y reescanear"))) return;
+  try {
+    await rpc("expandwalletranges", [w.wallet, receive, change]);
+    toast(t("Rangos ampliados. Reescaneo solicitado."));
+  } catch (e) {
+    toast(e.message, true);
+  }
+  refresh();
+}
+
 async function scanAll(w) {
   const name = w.name ? `«${walletName(w)}»` : t("esta wallet");
   // Already from there: scanned again from scratch, after a plainer warning.
@@ -2172,22 +2252,25 @@ $("lock-input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.
 // Asks inside the page: the app's window (macOS WKWebView) answers confirm() and prompt()
 // with "no" without showing anything. Enter accepts, Esc or a click outside cancels. With
 // `input`, it asks for a text too and answers it (null when cancelled).
-function ask(text, yes, input = false) {
+function ask(text, yes, input = false, form = null) {
   return new Promise((resolve) => {
     const box = $("ask");
     const field = $("ask-input");
     $("ask-text").textContent = text;
     $("ask-yes").textContent = yes;
+    if (form) $("ask-text").after(form);
     field.hidden = !input;
     field.value = "";
     const onKey = (e) => {
       if (e.key === "Escape" || e.key === "Enter") {
         e.preventDefault();
         e.stopPropagation();
-        done(e.key === "Enter");
+        done(e.key === "Enter" && document.activeElement !== $("ask-no"));
       }
     };
     const done = (answer) => {
+      if (answer && form && !form.reportValidity()) return;
+      form?.remove();
       box.classList.remove("on");
       view.asking = false;
       document.removeEventListener("keydown", onKey, true);
@@ -2200,7 +2283,7 @@ function ask(text, yes, input = false) {
     document.addEventListener("keydown", onKey, true);
     view.asking = true;
     box.classList.add("on");
-    (input ? field : $("ask-yes")).focus();
+    (form?.querySelector("input:not([readonly])") || (input ? field : $("ask-yes"))).focus();
   });
 }
 

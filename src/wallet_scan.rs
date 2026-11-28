@@ -20,6 +20,7 @@ pub struct DescriptorRange {
 }
 
 impl DescriptorRange {
+    pub const MAX_INDEX: u32 = 999_999;
     pub const DEFAULT: Self = Self {
         start: 0,
         end: 1000,
@@ -29,6 +30,10 @@ impl DescriptorRange {
         let Some(value) = entry.get("range") else {
             return Ok(Self::DEFAULT);
         };
+        Self::parse(value)
+    }
+
+    pub fn parse(value: &serde_json::Value) -> Result<Self, &'static str> {
         let number = |n: &serde_json::Value| n.as_u64().and_then(|v| u32::try_from(v).ok());
         let (start, end) = match value.as_array().map(Vec::as_slice) {
             Some([a, b]) => (number(a), number(b)),
@@ -38,11 +43,20 @@ impl DescriptorRange {
         // BDK derives a contiguous index through the upper bound. Limit that allocation
         // even for a narrow requested range starting at a very high child index.
         match (start, end) {
-            (Some(start), Some(end)) if start <= end && end < 1_000_000 => Ok(Self { start, end }),
+            (Some(start), Some(end)) if start <= end && end <= Self::MAX_INDEX => {
+                Ok(Self { start, end })
+            }
             _ => {
                 Err("range must be an end index or [start, end], with 0 <= start <= end < 1000000")
             }
         }
+    }
+
+    pub fn watched(self, last_revealed: Option<u32>, lookahead: u32) -> Self {
+        let end = last_revealed.map_or(self.end, |i| {
+            self.end.max(i.saturating_add(lookahead).min(0x7fff_ffff))
+        });
+        Self { end, ..self }
     }
 
     pub fn covers(self, other: Self) -> bool {
@@ -224,10 +238,9 @@ impl WalletScan {
             .into_iter()
             .zip(self.ranges)
         {
-            let mut end = range.end;
-            if let Some(last) = index.last_revealed_index(keychain) {
-                end = end.max(last.saturating_add(index.lookahead()).min(0x7fff_ffff));
-            }
+            let end = range
+                .watched(index.last_revealed_index(keychain), index.lookahead())
+                .end;
             let _ = index.lookahead_to_target(keychain, end);
             self.scripts
                 .extend((range.start..=end).filter_map(|i| index.spk_at_index(keychain, i)));

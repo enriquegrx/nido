@@ -247,6 +247,55 @@ impl AppState {
         changed
     }
 
+    /// Widen a loaded pair in every Core wallet that owns it. Validate all copies
+    /// before publishing any changes so concurrent imports cannot lose coverage.
+    pub fn expand_ranges(
+        &self,
+        external: &str,
+        ranges: crate::wallet_scan::ScanRanges,
+    ) -> std::io::Result<Vec<Value>> {
+        use crate::wallet_scan::DescriptorRange;
+        use std::io::{Error, ErrorKind};
+
+        let change = canonical_desc(&external.replace("/0/*", "/1/*"));
+        let mut wallets = self.wallets.lock().unwrap();
+        let mut next = wallets.clone();
+        let mut entries = Vec::new();
+        let mut found = [false; 2];
+        for e in next.values_mut().flatten() {
+            let Some(desc) = e["desc"].as_str() else {
+                continue;
+            };
+            let side = if e["internal"] != true && desc == external {
+                0
+            } else if e["internal"] == true && canonical_desc(desc) == change {
+                1
+            } else {
+                continue;
+            };
+            let old = DescriptorRange::from_entry(e)
+                .map_err(|reason| Error::new(ErrorKind::InvalidData, reason))?;
+            if !ranges[side].covers(old) {
+                return Err(Error::new(
+                    ErrorKind::InvalidInput,
+                    "An existing range cannot be reduced",
+                ));
+            }
+            found[side] = true;
+            e["range"] = json!([ranges[side].start, ranges[side].end]);
+            entries.push(e.clone());
+        }
+        if !found.into_iter().all(|present| present) {
+            return Err(Error::new(
+                ErrorKind::NotFound,
+                "This wallet is no longer imported",
+            ));
+        }
+        self.write_wallets(&next)?;
+        *wallets = next;
+        Ok(entries)
+    }
+
     /// The descriptors imported into every Core wallet.
     pub fn all_descriptors(&self) -> Vec<Value> {
         self.wallets
