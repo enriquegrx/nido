@@ -2,7 +2,7 @@
 use std::io::{self, Write};
 use std::net::{IpAddr, SocketAddr};
 use std::path::Path;
-use std::sync::Mutex;
+
 
 use bdk_wallet::bitcoin::Network;
 use serde::{Deserialize, Serialize};
@@ -25,13 +25,17 @@ impl OwnNode {
                         && !part.ends_with('-')
                         && part.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
                 }));
-        if !valid_host || self.port == 0 || self.host.to_ascii_lowercase().ends_with(".onion") {
+        if !valid_host || self.port == 0 || (self.is_onion() && self.host.parse::<tor_hscrypto::pk::HsId>().is_err()) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "Introduce una IP o un nombre de red local y un puerto P2P entre 1 y 65535",
             ));
         }
         Ok(())
+    }
+
+    pub fn is_onion(&self) -> bool {
+        self.host.to_ascii_lowercase().ends_with(".onion")
     }
 
     pub fn target(&self) -> crate::tor::Target {
@@ -42,6 +46,9 @@ impl OwnNode {
     }
 
     pub fn peer(&self) -> bip157::TrustedPeer {
+        if let Ok(onion) = self.host.parse::<tor_hscrypto::pk::HsId>() {
+            return bip157::TrustedPeer::new(bip157::AddrV2::TorV3(*onion.as_ref()), Some(self.port), bip157::ServiceFlags::NONE);
+        }
         match self.target() {
             crate::tor::Target::Ip(addr) => bip157::TrustedPeer::from_socket_addr(addr),
             crate::tor::Target::Name(host, port) => bip157::TrustedPeer::from_hostname(host, port),
@@ -61,28 +68,49 @@ pub fn default_port(network: Network) -> u16 {
 
 const FILE: &str = "nodo-propio.json";
 
-pub fn load(dir: &Path) -> io::Result<Option<OwnNode>> {
-    let bytes = match std::fs::read(dir.join(FILE)) {
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-        other => other?,
-    };
-    let node: Option<OwnNode> = serde_json::from_slice(&bytes)?;
-    if let Some(n) = &node {
-        n.validate()?;
-    }
-    Ok(node)
+#[derive(Clone, Default, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub exclusive: Option<OwnNode>,
+    pub preferred: Option<OwnNode>,
+    pub saved: Vec<OwnNode>,
 }
 
-pub fn save(dir: &Path, node: Option<&OwnNode>) -> io::Result<()> {
-    static WRITER: Mutex<()> = Mutex::new(());
-    let _guard = WRITER.lock().unwrap_or_else(|e| e.into_inner());
-    if let Some(n) = node {
-        n.validate()?;
+impl Settings {
+    pub fn validate(&self) -> io::Result<()> {
+        if self.exclusive.is_some() && self.preferred.is_some() || self.saved.len() > 64 {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "Selección de nodos no válida"));
+        }
+        for node in self.exclusive.iter().chain(&self.preferred).chain(&self.saved) {
+            node.validate()?;
+        }
+        Ok(())
     }
+}
+
+pub fn load(dir: &Path) -> io::Result<Settings> {
+    let bytes = match std::fs::read(dir.join(FILE)) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Settings::default()),
+        other => other?,
+    };
+    #[derive(Deserialize)]
+    #[serde(untagged)]
+    enum Stored { Current(Settings), Legacy(Option<OwnNode>) }
+    let settings = match serde_json::from_slice(&bytes)? {
+        Stored::Current(settings) => settings,
+        Stored::Legacy(exclusive) => Settings { exclusive, ..Default::default() },
+    };
+    settings.validate()?;
+    Ok(settings)
+}
+
+// Called while holding the settings mutex and the process owns the data directory.
+pub fn save(dir: &Path, settings: &Settings) -> io::Result<()> {
+    settings.validate()?;
     std::fs::create_dir_all(dir)?;
     let tmp = dir.join(format!("{FILE}.{}.tmp", std::process::id()));
     let mut out = std::fs::File::create(&tmp)?;
-    out.write_all(&serde_json::to_vec(&node)?)?;
+    out.write_all(&serde_json::to_vec(settings)?)?;
     out.sync_all()?;
     drop(out);
     std::fs::rename(tmp, dir.join(FILE))?;
@@ -98,18 +126,22 @@ mod tests {
     #[test]
     fn selection_survives_restart_and_corruption_never_enables_discovery() {
         let dir = std::env::temp_dir().join(format!("nido-node-choice-{}", std::process::id()));
-        assert_eq!(load(&dir).unwrap(), None);
+        assert_eq!(load(&dir).unwrap(), Settings::default());
         let node = OwnNode {
             host: "bitcoin.local".into(),
             port: 28333,
         };
-        save(&dir, Some(&node)).unwrap();
-        assert_eq!(load(&dir).unwrap().as_ref(), Some(&node));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join(FILE), serde_json::to_vec(&node).unwrap()).unwrap();
+        assert_eq!(load(&dir).unwrap().exclusive.as_ref(), Some(&node));
+        let settings = Settings { preferred: Some(node.clone()), saved: vec![node.clone()], ..Default::default() };
+        save(&dir, &settings).unwrap();
+        assert_eq!(load(&dir).unwrap(), settings);
         assert_eq!(node.peer().port(), Some(28333));
         std::fs::write(dir.join(FILE), b"{").unwrap();
         assert!(load(&dir).is_err());
-        save(&dir, None).unwrap();
-        assert_eq!(load(&dir).unwrap(), None);
+        save(&dir, &Settings::default()).unwrap();
+        assert_eq!(load(&dir).unwrap(), Settings::default());
         std::fs::remove_dir_all(dir).unwrap();
     }
 

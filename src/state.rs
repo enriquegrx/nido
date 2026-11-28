@@ -35,6 +35,7 @@ pub struct AppState {
     /// with no password given on the command line or in NIDO_RPC_PASSWORD.
     pub password_dir: Option<PathBuf>,
     pub node_settings_dir: Option<PathBuf>,
+    pub node_settings: Mutex<crate::own_node::Settings>,
     /// Peers to give each Kyoto node: the `--peers` ones first, then a sample of
     /// those that served filters before.
     pub peer_book: Arc<PeerBook>,
@@ -134,6 +135,7 @@ impl AppState {
             rpc_password: std::sync::RwLock::new(pass.to_string()),
             password_dir: None,
             node_settings_dir: None,
+            node_settings: Mutex::default(),
             scanner: Scanner::new(network_kind, peer_book.clone(), socks5),
             filter_store: None,
             shutdown: tokio::sync::Notify::new(),

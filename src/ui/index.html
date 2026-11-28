@@ -301,13 +301,21 @@ a.out:hover { text-decoration: underline; }
             <label>Modo de conexión
               <select id="node-mode">
                 <option value="auto">Automático</option>
+                <option value="preferred">Preferir mi nodo</option>
                 <option value="own">Solo mi nodo</option>
               </select>
             </label>
             <div id="node-fields" hidden>
               <label>IP o nombre del nodo <input id="node-host" type="text" placeholder="192.168.1.10" autocomplete="off" spellcheck="false" pattern=".*\S.*" required></label>
               <label>Puerto P2P <input id="node-port" type="number" min="1" max="65535" step="1" required></label>
-              <p class="label">Nido pedirá bloques y enviará transacciones a este nodo. Si se desconecta, esperará a que vuelva.</p>
+              <label>Nodos guardados <select id="node-book"></select></label>
+              <div class="choices">
+                <button class="key" type="button" id="node-add">Añadir a la lista</button>
+                <button class="key" type="button" id="node-edit">Actualizar en la lista</button>
+                <button class="key" type="button" id="node-remove">Quitar de la lista</button>
+              </div>
+              <p id="node-prefer-help" class="label" hidden>Nido probará primero este nodo para cabeceras y filtros. Puede usar otros peers y conservará tu configuración de Tor.</p>
+              <p id="node-exclusive-help" class="label">Nido pedirá bloques y enviará transacciones a este nodo. Si se desconecta, esperará a que vuelva.</p>
               <button class="key" type="button" id="node-test">Probar conexión</button>
             </div>
             <p class="label" id="node-auto-help">Nido descubrirá y seleccionará los nodos de la red.</p>
@@ -797,6 +805,15 @@ const EN = {
   "Modo de conexión": "Connection mode",
   "Automático": "Automatic",
   "Solo mi nodo": "Only my node",
+  "Preferir mi nodo": "Prefer my node",
+  "Nodos guardados": "Saved nodes",
+  "Elegir nodo guardado": "Choose a saved node",
+  "Añadir a la lista": "Add to list",
+  "Actualizar en la lista": "Update in list",
+  "Quitar de la lista": "Remove from list",
+  "Lista guardada": "List saved",
+  "Nodo preferido · {node}": "Preferred node · {node}",
+  "Nido probará primero este nodo para cabeceras y filtros. Puede usar otros peers y conservará tu configuración de Tor.": "Nido tries this node first for headers and filters. It may use other peers and keeps your Tor settings.",
   "IP o nombre del nodo": "Node IP or hostname",
   "Puerto P2P": "P2P port",
   "Nido pedirá bloques y enviará transacciones a este nodo. Si se desconecta, esperará a que vuelva.": "Nido will request blocks and send transactions to this node. If it disconnects, Nido will wait for it to return.",
@@ -1361,6 +1378,14 @@ function renderNode() {
     peers.append(el("div", "big", num(p.connected)), el("div", "sats", t("peers conectados ahora")), el("div", "hr"), kv,
       el("div", "label", t("conocidos con filtros BIP 157")), meter(p.known ? (100 * p.filter_peers) / p.known : 0));
   }
+  for (const conn of p?.connections || []) {
+    const roles = [conn.headers && t("cabeceras"), conn.filters && t("filtros")].filter(Boolean);
+    const transport = p.proxy ? "SOCKS5" : "TCP";
+    const row = el("div", "kv");
+    row.append(el("code", "", conn.address), el("span", "", [roles.join(" / "), transport,
+      conn.filters_per_second != null && (num(conn.filters_per_second) + " " + t("filtros/s"))].filter(Boolean).join(" · ")));
+    peers.append(row);
+  }
   $("peers").replaceChildren(peers);
   renderOwnNode();
 
@@ -1385,21 +1410,26 @@ function ownNodeStatus(own) {
 let shownNodeConfig, nodeTestId = 0, testingNode = false, savingNode = false;
 
 function chosenNode() {
-  return $("node-mode").value === "own"
+  return $("node-mode").value !== "auto"
     ? { host: $("node-host").value.trim(), port: $("node-port").valueAsNumber }
     : null;
 }
 
 function updateNodeControls() {
   const node = chosenNode();
-  const active = view.app?.node;
+  const active = view.app?.node ?? view.app?.preferred_node;
   const changed = node ? node.host !== active?.host || node.port !== active?.port : !!active;
+  const preferred = $("node-mode").value === "preferred";
+  $("node-prefer-help").hidden = !preferred;
+  $("node-exclusive-help").hidden = preferred;
+  const selected = $("node-book").value;
+  $("node-edit").disabled = $("node-remove").disabled = !selected;
   $("node-fields").hidden = !node;
   $("node-auto-help").hidden = !!node;
   $("node-host").disabled = $("node-port").disabled = !node;
   $("node-controls").disabled = savingNode || !view.app?.node_editable || !view.chain || view.stopped;
   $("node-test").disabled = testingNode;
-  $("node-save").disabled = !changed || testingNode;
+  $("node-save").disabled = (!changed && preferred === !!view.app?.preferred_node) || testingNode;
 }
 
 function nodeFeedback(text, cls = "label") {
@@ -1419,21 +1449,54 @@ function renderOwnNode() {
   $("node-settings").hidden = !app?.node && !app?.node_editable;
   if ($("node-settings").hidden) return;
   $("node-active").textContent = !view.chain ? t("No se puede hablar con Nido.") :
-    app.node ? ownNodeStatus(app.node) : t("Selección automática de nodos");
+    app.node ? ownNodeStatus(app.node) : app.preferred_node ? t("Nodo preferido · {node}", {node: nodeAddress(app.preferred_node)}) : t("Selección automática de nodos");
   $("node-active").className = !view.chain || (app.node && waitingForOwnNode()) ? "warn" : app.node ? "ok" : "label";
   $("node-form").hidden = !app.node_editable;
-  const key = JSON.stringify([app.network, app.node?.host, app.node?.port, app.p2p_port]);
+  const select = $("node-book");
+  const saved = app.saved_nodes || [];
+  const bookKey = JSON.stringify([saved, lang]);
+  if (select.dataset.key !== bookKey) {
+    const previous = select.value;
+    select.replaceChildren(new Option(t("Elegir nodo guardado"), ""));
+    for (const n of saved) select.add(new Option(nodeAddress(n), JSON.stringify(n)));
+    select.value = previous;
+    if (select.selectedIndex < 0) select.selectedIndex = 0;
+    select.dataset.key = bookKey;
+  }
+  const active = app.node ?? app.preferred_node;
+  const key = JSON.stringify([app.network, app.node, app.preferred_node, app.p2p_port]);
   if (shownNodeConfig !== key) {
     shownNodeConfig = key;
-    $("node-mode").value = app.node ? "own" : "auto";
-    $("node-host").value = app.node?.host ?? "";
-    $("node-port").value = app.node?.port ?? app.p2p_port;
+    $("node-mode").value = app.node ? "own" : app.preferred_node ? "preferred" : "auto";
+    $("node-host").value = active?.host ?? "";
+    $("node-port").value = active?.port ?? app.p2p_port;
     nodeEdited();
   } else {
     updateNodeControls();
   }
 }
 
+$("node-book").onchange = () => {
+  if ($("node-book").value) {
+    const saved = JSON.parse($("node-book").value);
+    $("node-host").value = saved.host;
+    $("node-port").value = saved.port;
+  }
+  nodeEdited();
+};
+async function editNodeBook(action) {
+  const selected = $("node-book").value;
+  if (action !== "remove" && !$("node-form").reportValidity()) return;
+  const old = selected ? JSON.parse(selected) : null;
+  try {
+    await rpc("editnodebook", [action === "remove" ? old : chosenNode(), action, old]);
+    await refresh();
+    nodeFeedback(t("Lista guardada"), "ok");
+  } catch (e) { nodeFeedback(e.message, "bad"); }
+}
+$("node-add").onclick = () => editNodeBook("add");
+$("node-edit").onclick = () => editNodeBook("replace");
+$("node-remove").onclick = () => editNodeBook("remove");
 $("node-mode").onchange = nodeEdited;
 $("node-host").oninput = $("node-port").oninput = nodeEdited;
 $("node-test").onclick = async () => {
@@ -1446,7 +1509,7 @@ $("node-test").onclick = async () => {
     const result = await rpc("testownnode", [chosenNode()]);
     if (id !== nodeTestId) return;
     if (result.compatible) {
-      nodeFeedback(t("Conexión correcta. El nodo ofrece filtros compactos. Altura anunciada: {height}.", { height: num(result.height) }), "ok");
+      nodeFeedback(t("Conexión correcta. El nodo ofrece filtros compactos. Altura anunciada: {height}.", { height: num(result.height) }) + " · " + num(result.latency_ms) + " ms", "ok");
     } else {
       nodeFeedback(t("El nodo responde, pero no ofrece los servicios necesarios para sincronizar Nido."), "warn");
     }
@@ -1466,7 +1529,7 @@ $("node-form").onsubmit = async (event) => {
   updateNodeControls();
   nodeFeedback(t("Guardando…"));
   try {
-    const result = await rpc("setownnode", [chosenNode()]);
+    const result = await rpc("setownnode", [chosenNode(), $("node-mode").value]);
     if (result.restarting) showRestarting();
     else {
       nodeFeedback(t("Nodo guardado"), "ok");

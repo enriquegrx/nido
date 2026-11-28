@@ -133,6 +133,7 @@ pub fn onion_peer((key, port): Onion) -> TrustedPeer {
 
 pub struct PeerBook {
     pub own_node: Option<crate::own_node::OwnNode>,
+    pub preferred: Option<crate::own_node::OwnNode>,
     path: Option<PathBuf>,
     /// From `--peers`: always offered first, never stored or sampled.
     configured: Vec<IpAddr>,
@@ -169,7 +170,7 @@ impl PeerBook {
                 }
             }
         }
-        let book = PeerBook { own_node: None, path, configured, inner: Mutex::new(Inner { entries, ..Default::default() }) };
+        let book = PeerBook { own_node: None, preferred: None, path, configured, inner: Mutex::new(Inner { entries, ..Default::default() }) };
         book.lock().trim(now);
         book
     }
@@ -194,6 +195,11 @@ impl PeerBook {
         }
         for onion in &offer.onions {
             builder = builder.add_peer(onion_peer(*onion));
+        }
+        // Kyoto tries the most recently added endpoint first. Discovery, Tor and
+        // agreement with other providers retain the automatic-mode policy.
+        if let Some(node) = &self.preferred {
+            builder = builder.add_peer(node.peer());
         }
         builder
     }
@@ -377,6 +383,28 @@ impl PeerBook {
         let inner = self.lock();
         let all: std::collections::HashSet<&AddrV2> = inner.connected.values().flatten().collect();
         all.len()
+    }
+
+    pub fn connections(&self) -> Vec<serde_json::Value> {
+        let inner = self.lock();
+        use safelog::DisplayRedacted;
+        let mut rows = std::collections::BTreeMap::new();
+        for (node, peers) in &inner.connected {
+            for address in peers {
+                let ip = ip_of(address.clone());
+                let name = match (ip, address) {
+                    (Some(ip), _) => ip.to_string(),
+                    (None, AddrV2::TorV3(key)) => tor_hscrypto::pk::HsId::from(*key).display_unredacted().to_string(),
+                    _ => continue,
+                };
+                let entry = ip.and_then(|ip| inner.entries.get(&ip));
+                let roles = rows.entry(name).or_insert_with(|| (false, false, entry.and_then(|e| e.speed)));
+                if inner.fed.contains_key(node) { roles.1 = true; } else { roles.0 = true; }
+            }
+        }
+        rows.into_iter().map(|(address, (headers, filters, speed))|
+            serde_json::json!({"address":address,"headers":headers,"filters":filters,"filters_per_second":speed})
+        ).collect()
     }
 
     /// Up to `n` peers to ask for blocks through Tor: none a node is connected to or was

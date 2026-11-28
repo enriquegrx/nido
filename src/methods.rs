@@ -927,6 +927,7 @@ pub async fn dispatch(
         "getpeerstatus" => Ok(json!({
             "connected": state.peer_book.connected(),
             "known": state.peer_book.known(),
+            "connections": state.peer_book.connections(),
             "filter_peers": state.peer_book.filter_peers(),
             "onion_filter_peers": state.peer_book.onions(),
             "searching": state.peer_book.searching(),
@@ -1002,7 +1003,7 @@ pub async fn dispatch(
             *live = password.to_string();
             Ok(json!(true))
         }
-        "setownnode" | "testownnode" => {
+        "setownnode" | "testownnode" | "editnodebook" => {
             let dir = state.node_settings_dir.as_deref()
                 .ok_or_else(|| RpcError::new(-8, "La selección del nodo requiere la aplicación de escritorio"))?;
             let value = params.get(0).ok_or_else(|| RpcError::new(-8, "Falta el nodo o null para el modo automático"))?;
@@ -1013,16 +1014,57 @@ pub async fn dispatch(
             }
             if method == "testownnode" {
                 let node = node.ok_or_else(|| RpcError::new(-8, "Introduce el nodo que quieres probar"))?;
-                let version = crate::cbf_probe::version_at(&node.target(), state.network_kind, state.socks5)
+                let started = std::time::Instant::now();
+                let proxy = if node.is_onion() {
+                    Some(state.socks5.or_else(|| state.tor.as_ref().or(state.tx_tor.as_ref()).map(|tor| tor.proxy))
+                        .ok_or_else(|| RpcError::new(-8, "Activa Tor para probar una dirección onion"))?)
+                } else { state.socks5 };
+                let version = crate::cbf_probe::version_at(&node.target(), state.network_kind, proxy)
                     .await.ok_or_else(|| RpcError::new(-1, "El nodo no respondió al saludo P2P de esta red"))?;
                 use bdk_wallet::bitcoin::p2p::ServiceFlags;
                 let required = ServiceFlags::NETWORK | ServiceFlags::WITNESS | ServiceFlags::COMPACT_FILTERS;
                 return Ok(json!({"compatible": version.version >= 70016 && version.services.has(required),
-                    "height": version.start_height}));
+                    "height": version.start_height, "latency_ms": started.elapsed().as_millis()}));
             }
-            let restarting = node != state.peer_book.own_node;
+            let mut live = state.node_settings.lock().unwrap();
+            let mut next = live.clone();
+            if method == "editnodebook" {
+                let node = node.ok_or_else(|| RpcError::new(-8, "Introduce un nodo"))?;
+                match params.get(1).and_then(Value::as_str) {
+                    Some("add") if !next.saved.contains(&node) => next.saved.push(node),
+                    Some("add") => {},
+                    Some("remove") => next.saved.retain(|entry| entry != &node),
+                    Some("replace") => {
+                        let old = serde_json::from_value::<crate::own_node::OwnNode>(params[2].clone())
+                            .map_err(|_| RpcError::new(-8, "Selecciona el nodo que quieres editar"))?;
+                        let i = next.saved.iter().position(|n| n == &old)
+                            .ok_or_else(|| RpcError::new(-8, "El nodo ya no está en la lista"))?;
+                        if node != old && next.saved.contains(&node) {
+                            return Err(RpcError::new(-8, "Ese nodo ya está en la lista"));
+                        }
+                        next.saved[i] = node;
+                    }
+                    _ => return Err(RpcError::new(-8, "Acción de lista desconocida")),
+                }
+            } else {
+                let mode = params.get(1).and_then(Value::as_str).unwrap_or(if node.is_some() { "own" } else { "auto" });
+                (next.exclusive, next.preferred) = match (mode, node) {
+                    ("own", Some(n)) => (Some(n), None),
+                    ("preferred", Some(n)) if n.is_onion() && state.socks5.is_none() => {
+                        return Err(RpcError::new(-8, "Un nodo onion preferido requiere un proxy SOCKS5 para cabeceras y filtros"));
+                    }
+                    ("preferred", Some(n)) => (None, Some(n)),
+                    ("auto", None) => (None, None),
+                    _ => return Err(RpcError::new(-8, "Modo y destino incompatibles")),
+                };
+            }
+            next.validate().map_err(|e| RpcError::new(-8, &e.to_string()))?;
+            let restarting = next.exclusive != state.peer_book.own_node || next.preferred != state.peer_book.preferred;
+            if next != *live {
+                crate::own_node::save(dir, &next).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+                *live = next;
+            }
             if restarting {
-                crate::own_node::save(dir, node.as_ref()).map_err(|e| RpcError::new(-1, &e.to_string()))?;
                 state.restart.store(true, std::sync::atomic::Ordering::SeqCst);
                 state.shutdown.notify_one();
             }
@@ -1041,6 +1083,8 @@ pub async fn dispatch(
                 "switchable": state.desktop.is_some(),
                 "node_editable": state.node_settings_dir.is_some(),
                 "node": state.peer_book.own_node,
+                "preferred_node": state.peer_book.preferred,
+                "saved_nodes": state.node_settings.lock().unwrap().saved.clone(),
                 "p2p_port": crate::own_node::default_port(state.network_kind),
                 "password_changeable": state.password_dir.is_some(),
                 "supervised": state.desktop.as_ref().is_some_and(|d| d.supervised),
@@ -1651,6 +1695,28 @@ mod tests {
         );
         assert_eq!(birthday(&[json!({"timestamp": 0})]), Some(Birthday::At(0)));
         assert_eq!(birthday(&[json!({"desc": "x"})]), None);
+    }
+
+    #[tokio::test]
+    async fn a_saved_peer_can_be_edited_and_preferred_without_becoming_exclusive() {
+        let dir = vault_dir("saved-peers");
+        let mut server = state();
+        server.node_settings_dir = Some(dir.clone());
+        let first = json!({"host": "bitcoin.local", "port": 18444});
+        let second = json!({"host": "bitcoin.local", "port": 28444});
+        let server = &server;
+        let call = |method, args| async move { dispatch(server, None, method, &args).await };
+        call("editnodebook", json!([first, "add"])).await.unwrap();
+        call("editnodebook", json!([second, "replace", first])).await.unwrap();
+        let info = call("getappinfo", json!([])).await.unwrap();
+        assert_eq!(info["saved_nodes"], json!([second]));
+        assert!(!server.restart.load(std::sync::atomic::Ordering::SeqCst));
+        let result = call("setownnode", json!([second, "preferred"])).await.unwrap();
+        assert_eq!(result["restarting"], true);
+        let saved = crate::own_node::load(&dir).unwrap();
+        assert!(saved.exclusive.is_none());
+        assert_eq!(saved.preferred.unwrap().port, 28444);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     fn state() -> AppState {

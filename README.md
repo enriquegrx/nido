@@ -93,7 +93,7 @@ En el escritorio 2 de la app, abre **Peers**, selecciona **Solo mi nodo** e intr
 el nombre o la IP de tu nodo y su puerto P2P (8333 en mainnet). Pulsa **Probar conexión**
 para comprobar la red y los filtros compactos. Al guardar, Nido se reinicia. Usará ese nodo
 para cabeceras, filtros, bloques y transacciones. Si el nodo se desconecta, Nido esperará y
-volverá a intentarlo. La selección se guarda por red.
+volverá a intentarlo. La selección se guarda por red. En **Preferir mi nodo**, Nido probará primero ese destino para cabeceras y filtros y podrá usar peers públicos. En ese panel también puedes añadir, editar y quitar destinos guardados.
 
 ## Compilar
 

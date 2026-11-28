@@ -293,14 +293,15 @@ async fn main() {
     // wallet asks for and the transactions it sends go through it from the first one on.
     // Outside Tor mode, the same Tor carries only the transactions sent, unless the user
     // chose clearnet for them.
-    let own_node = if args.app {
+    let node_settings = if args.app {
         args.data_dir.as_deref().map(own_node::load).transpose()
-            .expect("No se pudo leer la selección del nodo Bitcoin").flatten()
+            .expect("No se pudo leer la selección del nodo Bitcoin").unwrap_or_default()
     } else {
-        None
+        own_node::Settings::default()
     };
-    let strict = own_node.is_some();
-    let run_tor = if strict { force_tor && args.socks5.is_none() } else { args.tor || args.tx_tor() };
+    let strict = node_settings.exclusive.is_some();
+    let needs_onion = node_settings.exclusive.as_ref().is_some_and(own_node::OwnNode::is_onion);
+    let run_tor = if strict { (force_tor || needs_onion) && args.socks5.is_none() } else { args.tor || args.tx_tor() };
     let own_tor = match run_tor {
         true => {
             let home = args.base.clone().or_else(|| args.data_dir.clone());
@@ -327,13 +328,14 @@ async fn main() {
         (false, false) => (None, None, own_tor),
     };
     let socks5 = args.socks5.or_else(|| strict_transport.as_ref().map(|t| t.proxy));
-    let book = match own_node {
+    let mut book = match node_settings.exclusive.clone() {
         Some(node) => peer_book::PeerBook::restricted(node),
         None => peer_book::PeerBook::open(
             args.data_dir.as_deref().map(|dir| peer_book::path_for(dir, state::network_kind(args.network()))),
             configured,
         ),
     };
+    book.preferred = node_settings.preferred.clone();
     let mut state = AppState::with_peer_book(
         args.network(),
         &args.rpc_user,
@@ -357,6 +359,7 @@ async fn main() {
     state.ui_token = args.ui_token.clone();
     state.password_dir = args.password_dir.clone();
     if args.app {
+        *state.node_settings.get_mut().unwrap() = node_settings;
         state.node_settings_dir = args.data_dir.clone();
     }
     let supervised = std::env::var_os("NIDO_SUPERVISED").is_some();

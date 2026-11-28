@@ -92,7 +92,7 @@ On desktop 2, open **Peers**, choose **Only my node** and enter the host or IP a
 of your node and its P2P port (8333 on mainnet). Choose **Test connection** to check the
 network and compact filter support. Saving restarts Nido. Headers, filters, blocks and
 transactions now use that node. If the node disconnects, Nido waits and retries. Each
-Bitcoin network keeps its own setting.
+Bitcoin network keeps its own setting. **Prefer my node** tries that destination first for headers and filters and allows public peers. The same panel lets you add, edit and remove saved destinations.
 
 ## Build
 
