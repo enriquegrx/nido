@@ -72,6 +72,7 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 /* --- top bar --- */
 .bar {
   position: fixed; inset: 0 0 auto 0; height: 30px; z-index: 5;
+  container: toolbar / inline-size;
   display: flex; align-items: center; gap: 14px; padding: 0 10px;
   background: color-mix(in srgb, var(--bg-dark) 92%, transparent);
   border-bottom: 1px solid var(--muted);
@@ -87,7 +88,7 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 .ws button.on { color: var(--bg); background: var(--accent); font-weight: 700; }
 .ws button .n { margin-right: 4px; }
 .ver { color: var(--fg-dim); font-size: .9em; white-space: nowrap; }
-.clock { position: absolute; left: 50%; transform: translateX(-50%); color: var(--fg-bright); }
+.clock { margin-inline: auto; color: var(--fg-bright); }
 .tray { margin-left: auto; display: flex; gap: 14px; color: var(--fg-dim); }
 .tray span b { color: var(--fg); font-weight: 400; }
 /* Tor on: the mark stands out from the network and the rest of the bar. */
@@ -98,6 +99,32 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 .trayb:hover { color: var(--fg-bright); }
 .trayb:disabled { cursor: default; }
 .trayb:disabled:hover { color: inherit; }
+#tray-net, #dialog-network { color: var(--accent); font-weight: 700; }
+#tray-net[data-mainnet], #dialog-network[data-mainnet] { color: var(--yellow); }
+#tray-net { flex: none; max-inline-size: 100%; padding: 0 4px; white-space: normal; line-height: 1.15; }
+#dialog-network {
+  position: absolute; top: 4px; left: 10px; max-width: calc(100% - 20px);
+  background: var(--bg-dark); padding: 0 4px; font-size: 12px; line-height: 1.2;
+}
+/* The native app zooms the page itself. Use the toolbar's actual layout width. */
+@container toolbar (max-width: 1200px) {
+  .clock { display: none; }
+}
+@container toolbar (max-width: 880px) {
+  .ver { display: none; }
+  .ws button .t { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+  .tray .opt { display: none; }
+}
+@container toolbar (max-width: 520px) {
+  #bar-logo { display: none; }
+  .tray { gap: 8px; min-width: 0; overflow-x: auto; scrollbar-width: none; }
+}
+@container toolbar (max-width: 350px) {
+  #tray-net { padding: 0; font-size: 11px; }
+  .ws { gap: 0; }
+  .ws button { min-width: 19px; padding: 0 2px; }
+  .ws button .n { margin: 0; }
+}
 #tray-lang b, #welcome-lang b { color: var(--fg-bright); font-weight: 700; }
 .dot { color: var(--green); }
 .dot.warn { color: var(--yellow); }
@@ -242,6 +269,22 @@ code { color: var(--cyan); word-break: break-all; }
 ol { margin: 0; padding-left: 2.4ch; }
 ol li { margin: 0 0 6px; }
 .connect { max-width: 78ch; }
+.connect [hidden] { display: none; }
+.wallet-choice { margin: 0 0 1.3em; padding: 0; border: 0; }
+.wallet-choice legend { color: var(--fg-bright); margin-bottom: .45em; }
+.wallet-choice label {
+  display: inline-flex; align-items: center; gap: .45em; padding: .4em .8em;
+  border: 1px solid var(--muted); cursor: pointer;
+}
+.wallet-choice label:has(:checked) { background: var(--selection); color: var(--fg-bright); border-color: var(--accent); }
+.wallet-choice input { accent-color: var(--accent); margin: 0; }
+.connect-steps { padding-inline-start: 3ch; }
+.connect-steps > li { padding-inline-start: .35em; margin-bottom: 1.3em; }
+.connect-steps > li::marker { color: var(--accent); }
+.connect-steps h2 { font: inherit; font-weight: 700; color: var(--fg-bright); margin: 0 0 .4em; }
+.connect-steps p { margin: .35em 0; }
+.connect-steps .key { font-size: inherit; padding: .2em .55em; }
+.connect-steps .kv { margin-top: .5em; }
 .eye { width: 1.1em; height: 1.1em; vertical-align: -0.2em; fill: none; stroke: currentColor; stroke-width: 1.4; }
 .hint { color: var(--fg-dim); margin-top: 14px; }
 .hints { color: var(--fg-dim); font-size: 12px; margin-top: 14px; }
@@ -283,9 +326,6 @@ a.out:hover { text-decoration: underline; }
 
 @media (max-width: 760px) {
   body { overflow: auto; }
-  .clock { display: none; }
-  .ws button .t { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
-  .tray .opt { display: none; }
   .desk { position: static; padding: 40px 16px 16px; }
   .desk.on { display: grid; grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: none !important; }
   #ws1 .win, #ws2 .win { grid-column: auto !important; grid-row: auto !important; }
@@ -296,6 +336,7 @@ a.out:hover { text-decoration: underline; }
 <body>
 <nav class="bar">
   <img id="bar-logo" src="/logo-vacio.png" alt="Nido">
+  <button class="trayb" id="tray-net" type="button" aria-live="polite" aria-haspopup="dialog" disabled>Red sin confirmar</button>
   <div class="ws" id="ws">
     <button data-ws="1" aria-controls="ws1"><span class="n">1</span><span class="t">wallets</span></button>
     <button data-ws="2" aria-controls="ws2"><span class="n">2</span><span class="t">nido</span></button>
@@ -308,22 +349,22 @@ a.out:hover { text-decoration: underline; }
     <button class="trayb" id="watch-notice" hidden aria-live="polite"></button>
     <button class="trayb" id="help-open" aria-label="Abrir la ayuda" title="Abrir la ayuda" aria-haspopup="dialog">?</button>
     <button class="opt trayb" id="tray-lang" title="idioma · language"></button>
-    <button class="opt trayb" id="tray-net" disabled></button>
     <span>▲ <b id="tray-tip">—</b></span>
     <span class="opt">⇅ <b id="tray-peers">—</b></span>
     <button class="opt trayb" id="tray-tor" hidden>tor</button>
     <span><span class="dot" id="tray-dot">●</span> <b id="tray-status">…</b></span>
   </div>
 </nav>
+<span id="dialog-network" aria-live="polite" hidden>Red sin confirmar</span>
 
 <main class="desk" id="ws1">
-  <section class="win master" data-win="detail"><div class="title"><span class="k">³</span>wallet</div><div id="detail"></div></section>
-  <section class="win" data-win="list"><div class="title"><span class="k">¹</span>wallets <span id="wallet-count"></span></div><div id="list"></div></section>
-  <section class="win" data-win="summary"><div class="title"><span class="k">²</span>estado</div><div id="summary"></div></section>
+  <section class="win master" data-win="detail"><div class="title"><span class="k">³</span>wallet</div><div><p class="warn" data-panel-feedback="wallets" role="status" hidden></p><div id="detail"></div></div></section>
+  <section class="win" data-win="list"><div class="title"><span class="k">¹</span>wallets <span id="wallet-count"></span></div><div><p class="warn" data-panel-feedback="wallets" role="status" hidden></p><div id="list"></div></div></section>
+  <section class="win" data-win="summary"><div class="title"><span class="k">²</span>estado</div><div><p class="warn" data-panel-feedback="chain wallets peers disk download" role="status" hidden></p><div id="summary"></div></div></section>
 </main>
 
 <main class="desk" id="ws2">
-  <section class="win" data-win="chain"><div class="title"><span class="k">¹</span>cadena</div><div id="chain"></div></section>
+  <section class="win" data-win="chain"><div class="title"><span class="k">¹</span>cadena</div><div><p class="warn" data-panel-feedback="chain" role="status" hidden></p><div id="chain"></div></div></section>
   <section class="win" data-win="peers"><div class="title"><span class="k">²</span>peers</div>
     <div>
       <section id="node-settings" hidden>
@@ -383,62 +424,85 @@ a.out:hover { text-decoration: underline; }
         <p id="fee-status" role="status" aria-live="polite"></p>
         <div id="fee-quotes" class="kv"></div>
       </details>
-      <div id="peers"></div>
+      <p class="warn" data-panel-feedback="peers" role="status" hidden></p><div id="peers"></div>
     </div>
   </section>
-  <section class="win" data-win="system"><div class="title"><span class="k">³</span>nido</div><div id="system"></div></section>
+  <section class="win" data-win="system"><div class="title"><span class="k">³</span>nido</div><div><p class="warn" data-panel-feedback="uptime disk filters" role="status" hidden></p><div id="system"></div></div></section>
 </main>
 
 <main class="desk" id="ws3">
   <section class="win" data-win="connect"><div class="title"><span class="k">¹</span>conectar</div>
     <div class="connect">
-      <div class="section">Sparrow</div>
-      <ol>
-        <li>En Sparrow, abre <b>Preferencias → Servidor</b> y elige <b>Bitcoin Core</b>.</li>
-        <li>Pon esta URL, el usuario y la contraseña de abajo.</li>
-        <li>Pulsa <b>Probar conexión</b> y abre o crea tu wallet: Nido empieza a buscar sus transacciones.</li>
-      </ol>
-      <div class="hr"></div>
-      <div class="kv">
-        <span>url</span><span><code id="url"></code> <button class="key" id="copy-url">copiar</button></span>
-        <span>usuario</span><span><code id="rpc-user">…</code> <button class="key" id="copy-user">copiar</button></span>
-        <span>contraseña</span><span><code id="rpc-pass">••••••••••</code> <button class="key" id="show-pass" title="mostrar u ocultar" aria-label="mostrar u ocultar la contraseña"></button> <button class="key" id="copy-pass">copiar</button> <button class="key" id="change-pass" hidden>cambiar</button></span>
-      </div>
-      <p class="hint">Tus claves nunca salen de Sparrow: Nido solo conoce tus direcciones públicas y descarga los filtros de bloques (BIP 157/158) de nodos de la red.</p>
-      <section id="electrum-panel" hidden>
-        <div class="hr"></div>
-        <div class="section">Electrum</div>
+      <fieldset class="wallet-choice" id="connect-wallet">
+        <legend>Elige tu cartera</legend>
+        <label><input type="radio" name="connect-wallet" id="choose-sparrow" aria-controls="sparrow-panel" checked> Sparrow</label>
+        <label><input type="radio" name="connect-wallet" id="choose-electrum" aria-controls="electrum-panel"> Electrum</label>
+      </fieldset>
+      <section id="sparrow-panel" aria-label="Sparrow">
+        <ol class="connect-steps">
+          <li><h2>Elegir el servidor en Sparrow</h2>
+            <p>En Sparrow, abre <b>Preferencias → Servidor</b> y elige <b>Bitcoin Core</b>.</p>
+          </li>
+          <li><h2>Copiar los datos de conexión</h2>
+            <div class="kv">
+              <span>URL</span><span><code id="url"></code> <button class="key" id="copy-url" aria-label="Copiar URL">copiar</button></span>
+              <span>usuario</span><span><code id="rpc-user">…</code> <button class="key" id="copy-user" aria-label="Copiar usuario">copiar</button></span>
+              <span>contraseña</span><span><code id="rpc-pass">••••••••••</code> <button class="key" id="show-pass" title="mostrar u ocultar" aria-label="mostrar u ocultar la contraseña"></button> <button class="key" id="copy-pass" aria-label="Copiar contraseña">copiar</button> <button class="key" id="change-pass" hidden>cambiar</button></span>
+            </div>
+            <p id="sparrow-auth-error" role="status"></p>
+            <button class="key" id="sparrow-auth-retry" hidden>Volver a cargar las credenciales</button>
+          </li>
+          <li><h2>Probar la conexión en Sparrow</h2>
+            <p>Pulsa <b>Probar conexión</b> y abre o crea tu wallet: Nido empieza a buscar sus transacciones.</p>
+          </li>
+        </ol>
+        <p class="hint">Tus claves nunca salen de Sparrow: Nido solo conoce tus direcciones públicas y descarga los filtros de bloques (BIP 157/158) de nodos de la red.</p>
+      </section>
+      <section id="electrum-panel" aria-label="Electrum" hidden>
         <p>Conecta una cuenta Bitcoin de firma única de Electrum en este ordenador.</p>
-        <button type="button" class="key" id="electrum-toggle" aria-pressed="false">Activar servidor Electrum</button>
-        <div id="electrum-details" hidden>
-          <p class="label">Las aplicaciones de este ordenador pueden consultar las cuentas emparejadas mientras el servidor está activo y Nido está desbloqueado.</p>
-          <p>En Electrum, abre Cartera → Información y copia la clave pública maestra de la cuenta.</p>
-          <form id="electrum-form">
-            <fieldset>
-              <label>Clave pública maestra <input id="electrum-key" type="password" autocomplete="off" spellcheck="false" required maxlength="111" aria-describedby="electrum-key-help"></label>
-              <p id="electrum-key-help" class="label">La semilla y las claves privadas se quedan en Electrum.</p>
-              <label>Tipo de dirección
-                <select id="electrum-type">
-                  <option value="">Según la clave pública</option>
-                  <option value="p2pkh">Legacy (p2pkh)</option>
-                  <option value="p2wpkh-p2sh">SegWit (p2wpkh-p2sh)</option>
-                  <option value="p2wpkh">SegWit (p2wpkh)</option>
-                </select>
-              </label>
-              <p class="label">Con xpub o tpub se asume p2pkh. Si Electrum muestra otro tipo de dirección, selecciónalo aquí.</p>
-              <button type="submit" class="key" id="electrum-preview">Ver primera dirección</button>
-              <p class="label" id="electrum-private-hint" hidden>Para cotejar la dirección, desactiva la vista privada en Wallets.</p>
-              <div id="electrum-verified" hidden>
-                <p><b>Primera dirección de recepción</b><br><code id="electrum-first" dir="ltr"></code><br><span class="label" id="electrum-prefix"></span></p>
-                <p>En la pestaña Direcciones de Electrum, compara la primera dirección de recepción (índice 0). Si coincide, empareja la cuenta.</p>
-                <button type="button" class="key" id="electrum-import">Emparejar cuenta</button>
-              </div>
-            </fieldset>
-          </form>
-          <p>En Electrum, abre Herramientas → Red → Servidor, elige conectar solo a un único servidor e introduce esta dirección.</p>
-          <code id="electrum-address"></code> <button type="button" class="key" id="electrum-copy">copiar</button>
-        </div>
-        <p id="electrum-result" role="status" aria-live="polite"></p>
+        <ol class="connect-steps">
+          <li><h2>Activar el servidor local</h2>
+            <p id="electrum-state" role="status"></p>
+            <button type="button" class="key" id="electrum-toggle" aria-pressed="false" disabled>Activar servidor Electrum</button>
+            <p id="electrum-server-error" role="status"></p>
+          </li>
+          <li><h2>Emparejar la cuenta</h2>
+            <p id="electrum-accounts" class="label"></p>
+            <div id="electrum-details" hidden>
+              <p>En Electrum, abre Cartera → Información y copia la clave pública maestra de la cuenta.</p>
+              <form id="electrum-form">
+                <fieldset>
+                  <label>Clave pública maestra <input id="electrum-key" type="password" autocomplete="off" spellcheck="false" required maxlength="111" aria-describedby="electrum-key-help"></label>
+                  <p id="electrum-key-help" class="label">La semilla y las claves privadas se quedan en Electrum.</p>
+                  <label>Tipo de dirección
+                    <select id="electrum-type">
+                      <option value="">Según la clave pública</option>
+                      <option value="p2pkh">Legacy (p2pkh)</option>
+                      <option value="p2wpkh-p2sh">SegWit (p2wpkh-p2sh)</option>
+                      <option value="p2wpkh">SegWit (p2wpkh)</option>
+                    </select>
+                  </label>
+                  <p class="label">Con xpub o tpub se asume p2pkh. Si Electrum muestra otro tipo de dirección, selecciónalo aquí.</p>
+                  <button type="submit" class="key" id="electrum-preview">Ver primera dirección</button>
+                  <p class="label" id="electrum-private-hint" hidden>Para cotejar la dirección, desactiva la vista privada en Wallets.</p>
+                  <div id="electrum-verified" hidden>
+                    <p><b>Primera dirección de recepción</b><br><code id="electrum-first" dir="ltr"></code><br><span class="label" id="electrum-prefix"></span></p>
+                    <p>En la pestaña Direcciones de Electrum, compara la primera dirección de recepción (índice 0). Si coincide, empareja la cuenta.</p>
+                    <button type="button" class="key" id="electrum-import">Emparejar cuenta</button>
+                  </div>
+                </fieldset>
+              </form>
+              <p id="electrum-result" role="status"></p>
+            </div>
+          </li>
+          <li><h2>Conectar Electrum al servidor</h2>
+            <div id="electrum-endpoint" hidden>
+              <p>En Electrum, abre Herramientas → Red → Servidor, elige conectar solo a un único servidor e introduce esta dirección.</p>
+              <code id="electrum-address"></code> <button type="button" class="key" id="electrum-copy" aria-label="Copiar servidor Electrum">copiar</button>
+              <p class="hint">Las aplicaciones de este ordenador pueden consultar las cuentas emparejadas mientras el servidor está activo y Nido está desbloqueado.</p>
+            </div>
+          </li>
+        </ol>
       </section>
     </div>
   </section>
@@ -633,8 +697,37 @@ const store = {
 // The page is written in Spanish; EN has the English of each text, {name} marking what the code
 // fills in. The static HTML is translated by its text (or, with markup inside, its innerHTML).
 const EN = {
+  "Cadena": "Chain",
+  "Carteras": "Wallets",
+  "Tiempo de actividad": "Uptime",
+  "Nodos": "Peers",
+  "Filtros": "Filters",
+  "Espacio en disco": "Disk usage",
+  "Descargas": "Downloads",
+  "{panel} · Sin datos disponibles": "{panel} · Data unavailable",
+  "{panel} · Última lectura válida a las {time}": "{panel} · Last updated at {time}",
+  "Consultando la cadena": "Checking chain status",
+  "Datos de cadena pendientes de actualizar": "Chain data awaiting refresh",
+  "Datos de carteras pendientes de actualizar": "Wallet data awaiting refresh",
   // static HTML
   "conectar": "connect",
+  "Elige tu cartera": "Choose your wallet",
+  "Elegir el servidor en Sparrow": "Choose the server in Sparrow",
+  "Copiar los datos de conexión": "Copy the connection details",
+  "Probar la conexión en Sparrow": "Test the connection in Sparrow",
+  "Copiar URL": "Copy URL",
+  "Copiar usuario": "Copy username",
+  "No se pudieron cargar las credenciales RPC.": "Could not load the RPC credentials.",
+  "Volver a cargar las credenciales": "Reload credentials",
+  "Copiar contraseña": "Copy password",
+  "Copiar servidor Electrum": "Copy Electrum server",
+  "Activar el servidor local": "Enable the local server",
+  "Estado del servidor pendiente.": "Server status pending.",
+  "Servidor desactivado.": "Server off.",
+  "Servidor activo en este ordenador.": "Server listening on this computer.",
+  "Emparejar la cuenta": "Pair the account",
+  "Cuentas emparejadas en esta red: {n}.": "Accounts paired on this network: {n}.",
+  "Conectar Electrum al servidor": "Connect Electrum to the server",
   "estado": "status",
   "cadena": "chain",
   "conectar sparrow": "connect sparrow",
@@ -677,7 +770,7 @@ const EN = {
   "empezar": "start",
   "Escritorio 1 · wallets. Aquí aparecen las wallets que abras en Sparrow, con su saldo, sus cuentas y cómo va su escaneo. Al terminar esta guía, pulsa ? para ver los atajos de teclado.": "Desktop 1 · wallets. The wallets you open in Sparrow show up here, with their balance, their accounts and how their scan is going. When this guide ends, press ? to see the keyboard shortcuts.",
   "Escritorio 2 · nido. La cadena de bloques, los peers a los que se conecta Nido y sus ajustes: idioma, red, Tor, la contraseña de las wallets y el registro.": "Desktop 2 · nido. The block chain, the peers Nido connects to and its settings: language, network, Tor, the password of the wallets and the log.",
-  "Escritorio 3 · conectar. Los datos que Sparrow necesita para usar Nido. La contraseña está oculta: pulsa el ojo para verla o «copiar» para pegarla en Sparrow.": "Desktop 3 · connect. The details Sparrow needs to use Nido. The password is hidden: click the eye to see it, or «copy» to paste it into Sparrow.",
+  "Escritorio 3 · conectar. Elige Sparrow o Electrum para ver los pasos de conexión de tu cartera.": "Desktop 3 · connect. Choose Sparrow or Electrum to see the connection steps for your wallet.",
   "bienvenida": "welcome",
   "Bienvenido a Nido, tu compañero de Sparrow Wallet.": "Welcome to Nido, your Sparrow Wallet companion.",
   'Sin un nodo propio, Sparrow consulta servidores públicos y les enseña tus direcciones y tus transacciones. Nido lo evita. <a class="out" href="https://casa.semillabitcoin.com/material/spy-pool" target="_blank" rel="noopener">más sobre esto</a>': 'Without a node of its own, Sparrow asks public servers and shows them your addresses and your transactions. Nido avoids that. <a class="out" href="https://casa.semillabitcoin.com/material/spy-pool" target="_blank" rel="noopener">more about this</a>',
@@ -954,6 +1047,10 @@ const EN = {
   "Se perdió la conexión con el servicio local de Nido. Si el problema continúa, cierra y vuelve a abrir Nido.": "Lost connection to the local Nido service. If this continues, quit and reopen Nido.",
   "cambiar a {net}": "switch to {net}",
   "Reiniciando Nido en {net}…": "Restarting Nido on {net}…",
+  "Red sin confirmar": "Network unconfirmed",
+  "Mainnet · dinero real": "Mainnet · real funds",
+  "{net} · pruebas": "{net} · test network",
+  "Cambiando a {net}…": "Switching to {net}…",
   "Nido se apagará y Sparrow no podrá conectarse hasta que lo vuelvas a abrir.": "Nido will shut down and Sparrow cannot connect until you open it again.",
   "apagado": "off",
   "Nido está apagado. Para encenderlo, vuelve a abrirlo (o «sudo systemctl start nido» si lo instalaste como servicio).": "Nido is off. To turn it on, open it again (or «sudo systemctl start nido» if you installed it as a service).",
@@ -1044,6 +1141,7 @@ const EN = {
   "Salida anterior": "Previous output",
   "Índice de salida {n}": "Output index {n}",
   "Dirección desconocida": "Unknown address",
+  "No se pudieron actualizar los avisos.": "Could not refresh confirmation alerts.",
   "No se pudo cargar la actividad.": "Could not load activity.",
   "Cargando actividad…": "Loading activity…",
   "Aún no hay transacciones en esta red.": "No transactions on this network yet.",
@@ -1194,6 +1292,7 @@ function setLanguage(next) {
   renderWallets();
   renderNode();
   renderBar();
+  renderPanelFeedback();
   renderActivity();
   tick();
 }
@@ -1332,7 +1431,7 @@ const view = {
   focus: { 1: "detail", 2: "chain", 3: "connect", 4: "activity" },
   selected: store.get("nido.wallet"),
   private: store.get("nido.hideAddress") === "1",
-  wallets: [], chain: null, peers: null, filters: null, uptime: 0,
+  wallets: [], chain: null, peers: null, filters: null, uptime: null, disk: null, download: null,
   editing: false,
   tour: null,
 };
@@ -1342,6 +1441,7 @@ const view = {
 function togglePrivate() {
   view.private = !view.private;
   store.set("nido.hideAddress", view.private ? "1" : "0");
+  renderConnect();
   renderCoreFees();
   renderWallets();
   renderActivity();
@@ -1360,6 +1460,7 @@ function setWorkspace(n) {
     else b.removeAttribute("aria-current");
   });
   paintFocus();
+  renderConnect();
   if (changed || n === 4) {
     renderActivity();
     if (changed && activityVisible() && view.app) void refresh();
@@ -1558,7 +1659,7 @@ async function loadActivityDetail() {
 }
 
 async function pollActivity(network) {
-  if (!activityVisible() || !network || network !== view.chain?.chain) {
+  if (!activityVisible() || !network || network !== view.app?.network) {
     clearActivity();
     renderActivity();
     return;
@@ -1568,6 +1669,8 @@ async function pollActivity(network) {
     activity.network = network;
     renderActivity();
   }
+  // The detail and confirmation watches can still update if the list is slow.
+  void loadActivityDetail();
   if (activity.listRequest) return;
   const request = new AbortController();
   activity.listRequest = request;
@@ -1589,10 +1692,10 @@ async function pollActivity(network) {
     activity.listError = false;
     activity.events = page.events;
     if (changed) renderActivity();
-    void loadActivityDetail();
+    if (activity.selected && !activity.detail) void loadActivityDetail();
   } catch {
     if (activity.listRequest !== request || !activityVisible()) return;
-    clearActivity();
+    activity.events = null;
     activity.listError = true;
     renderActivity();
   } finally {
@@ -1602,12 +1705,12 @@ async function pollActivity(network) {
 }
 
 // The server keeps the targets in memory and monitors them even if the webview sleeps.
-const watches = {network:null, rows:[], notified:new Set(), request:null, write:null};
+const watches = {network:null, rows:[], notified:new Set(), request:null, write:null, error:false};
 
 function clearWatches(invalidateWrite = true) {
   if (invalidateWrite) watches.write = null;
   watches.request?.abort();
-  Object.assign(watches, {network:null,rows:[],request:null});
+  Object.assign(watches, {network:null,rows:[],request:null,error:false});
   watches.notified.clear();
   $("watch-list").replaceChildren();
   $("watch-notice").hidden = true;
@@ -1622,7 +1725,9 @@ function renderWatches(newNotice = false) {
   if (badge.textContent !== message || newNotice) badge.textContent = message;
   const focused = list.contains(document.activeElement) ? document.activeElement.dataset.watchKey : null;
   list.replaceChildren();
-  if (!activityVisible() || activity.network !== watches.network || !watches.rows.some(w => w.txid)) return;
+  if (!activityVisible()) return;
+  if (watches.error) list.append(el("p", "warn", t("No se pudieron actualizar los avisos.")));
+  if (activity.network !== watches.network || !watches.rows.some(w => w.txid)) return;
   list.append(el("h3", "section", t("Avisos de confirmación")));
   for (const w of watches.rows) {
     if (!w.txid) continue;
@@ -1646,6 +1751,7 @@ function acceptWatches(page) {
   if (watches.network !== page.network) clearWatches(false);
   const rows = page.watches;
   if (!Array.isArray(rows)) return;
+  watches.error = false;
   // Keep only anonymous alert state whenever details should be hidden.
   watches.rows = activityVisible() ? rows : rows.map(({id,status}) => ({id,status}));
   watches.network = page.network;
@@ -1666,8 +1772,12 @@ async function loadWatches() {
   try {
     const page = await rpc("getconfirmationwatches", [!activityVisible()], request.signal);
     if (watches.request === request) acceptWatches(page);
-  } catch { /* Retry with the next refresh. */ }
-  finally {
+  } catch {
+    if (watches.request === request) {
+      watches.error = true;
+      renderWatches();
+    }
+  } finally {
     clearTimeout(timer);
     if (watches.request === request) watches.request = null;
   }
@@ -1770,6 +1880,7 @@ function renderDetail() {
   const box = $("detail");
   const w = selectedWallet();
   if (!w) {
+    if (!panelReads.get("wallets")?.updated) { box.replaceChildren(); return; }
     const e = el("div", "empty");
     e.append(el("b", "", t("Todavía no hay wallets")),
       el("span", "", t("Conecta Sparrow (escritorio 3) y abre una wallet: aparecerá aquí.")));
@@ -1912,7 +2023,7 @@ function startEdit(w) {
   input.select();
   let done = false;
   const finish = async (save) => {
-    if (done) return;
+    if (done || !view.editing || view.locked || view.stopped) return;
     done = true;
     if (save && input.value.trim() !== (w.name || "")) {
       try {
@@ -1945,7 +2056,11 @@ function headerIssue(chain) {
 
 function overall() {
   const { chain, wallets } = view;
-  if (!chain) return { cls: "bad", label: t("sin conexión"), text: t("No se puede hablar con Nido.") };
+  if (!view.app) return { cls: "bad", label: t("sin conexión"), text: t("No se puede hablar con Nido.") };
+  if (!chain || panelReads.get("chain")?.failed) {
+    const label = t(panelReads.get("chain")?.failed ? "Datos de cadena pendientes de actualizar" : "Consultando la cadena");
+    return { cls: "warn", label, text: label };
+  }
   const own = view.app?.node;
   if (own && waitingForOwnNode()) {
     return { cls: "warn", label: t("Esperando a mi nodo"), text: ownNodeStatus(own) };
@@ -1959,6 +2074,10 @@ function overall() {
   const busy = wallets.filter((w) => w.state !== "synced");
   const issue = headerIssue(chain);
   if (issue) return { cls: "warn", label: t("cabeceras"), text: issue };
+  if (!panelReads.get("wallets")?.updated || panelReads.get("wallets").failed) {
+    const label = t("Datos de carteras pendientes de actualizar");
+    return { cls: "warn", label, text: label };
+  }
   if (chain.header_status === "syncing" || (chain.initialblockdownload && !wallets.length)) {
     return { cls: "warn", label: t("cabeceras"), text: t("Descargando las cabeceras de la cadena. Después Nido podrá buscar las transacciones de tus wallets.") };
   }
@@ -1989,8 +2108,8 @@ function renderSummary() {
   head.append(el("span", o.cls, `● ${o.label}`));
   const kv = el("div", "kv");
   kv.append(
-    el("span", "", t("saldo total")), el("span", "", `${secret(btc(total))} BTC`),
-    el("span", "", "wallets"), el("span", "", num(groups().length)),
+    el("span", "", t("saldo total")), el("span", "", panelReads.get("wallets")?.updated ? `${secret(btc(total))} BTC` : "—"),
+    el("span", "", "wallets"), el("span", "", panelReads.get("wallets")?.updated ? num(groups().length) : "—"),
     el("span", "", t("bloque")), el("span", "", view.chain ? num(view.chain.blocks) : "—"),
     el("span", "", "peers"), el("span", "", view.peers ? num(view.peers.connected) : "—"),
     el("span", "", t("velocidad")), el("span", "", view.download?.rate ? `${bytes(view.download.rate)}/s` : "—"),
@@ -2014,10 +2133,28 @@ function renderWallets() {
 
 let electrumCandidate = null;
 let electrumPreviewRequest = null;
+let electrumNetwork;
+let electrumToggleRequest = null;
+
+function resetConnectionSession() {
+  clearSparrowAuth();
+  electrumToggleRequest?.abort();
+  electrumToggleRequest = null;
+  clearElectrumPreview();
+  $("electrum-form").reset();
+  $("electrum-server-error").textContent = "";
+}
+
+$("connect-wallet").onchange = () => {
+  clearElectrumPreview();
+  $("electrum-form").reset();
+  $("electrum-server-error").textContent = "";
+  renderConnect();
+};
 
 function currentElectrumAccount() {
   const app = view.app;
-  if (view.ws !== 3 || document.hidden || view.private || view.locked || view.stopped || !app?.electrum?.enabled || app.locked) return null;
+  if (!$("choose-electrum").checked || view.ws !== 3 || document.hidden || view.private || view.locked || view.stopped || !app?.electrum?.enabled || app.locked) return null;
   return { key: $("electrum-key").value.trim(), type: $("electrum-type").value, network: app.network };
 }
 
@@ -2036,15 +2173,37 @@ function clearElectrumPreview() {
   $("electrum-result").textContent = "";
 }
 
-function renderElectrum() {
+function renderConnect() {
+  const selected = $("choose-electrum").checked;
+  $("sparrow-panel").hidden = selected;
+  $("electrum-panel").hidden = !selected;
+  if (view.ws === 3 && !selected && view.app && !view.locked && !view.app.locked && !view.stopped && !activity.switching) {
+    if (auth.failed) paintAuth();
+    else void loadAuth();
+  } else if (auth.request || auth.user || auth.failed) {
+    clearSparrowAuth();
+  }
   const bridge = view.app?.electrum;
+  if (electrumNetwork !== view.app?.network || view.locked || view.private || !bridge?.enabled) {
+    if (electrumNetwork !== view.app?.network || view.locked) $("electrum-server-error").textContent = "";
+    electrumNetwork = view.app?.network;
+    $("electrum-form").reset();
+    clearElectrumPreview();
+  }
   if (electrumCandidate && !sameElectrumAccount(electrumCandidate)) clearElectrumPreview();
-  $("electrum-panel").hidden = !bridge || view.app.locked;
-  if (!bridge) return;
-  $("electrum-toggle").textContent = t(bridge.enabled ? "Desactivar servidor Electrum" : "Activar servidor Electrum");
-  $("electrum-toggle").setAttribute("aria-pressed", String(bridge.enabled));
-  $("electrum-details").hidden = !bridge.enabled;
-  $("electrum-address").textContent = `127.0.0.1:${bridge.port}:t`;
+  const available = !!bridge && !view.locked && !view.app.locked && !view.stopped && !activity.switching;
+  const enabled = available && bridge.enabled;
+  const state = t(!available ? "Estado del servidor pendiente." : enabled ? "Servidor activo en este ordenador." : "Servidor desactivado.");
+  if ($("electrum-state").textContent !== state) $("electrum-state").textContent = state;
+  $("electrum-toggle").disabled = !available || !!electrumToggleRequest;
+  $("electrum-toggle").textContent = t(enabled ? "Desactivar servidor Electrum" : "Activar servidor Electrum");
+  $("electrum-toggle").setAttribute("aria-pressed", String(enabled));
+  $("electrum-accounts").textContent = available && !view.private && Number.isSafeInteger(bridge.paired_accounts)
+    ? t("Cuentas emparejadas en esta red: {n}.", {n: num(bridge.paired_accounts)}) : "";
+  $("electrum-details").hidden = !enabled;
+  $("electrum-endpoint").hidden = !enabled;
+  $("electrum-address").textContent = enabled ? `127.0.0.1:${bridge.port}:t` : "";
+  $("electrum-key").disabled = view.private;
   $("electrum-preview").disabled = view.private;
   $("electrum-private-hint").hidden = !view.private;
 }
@@ -2065,17 +2224,19 @@ function electrumAccountError(error) {
 
 $("electrum-copy").onclick = () => copy($("electrum-address").textContent);
 $("electrum-toggle").onclick = async () => {
-  const toggle = $("electrum-toggle");
-  toggle.disabled = true;
+  const request = new AbortController();
+  electrumToggleRequest = request;
+  renderConnect();
+  $("electrum-server-error").textContent = "";
   clearElectrumPreview();
   try {
-    view.app.electrum = await rpc("setelectrumbridge", [!view.app.electrum.enabled]);
-    if (!view.app.electrum.enabled) $("electrum-key").value = "";
-    renderElectrum();
+    const bridge = await rpc("setelectrumbridge", [!view.app.electrum.enabled], request.signal);
+    if (electrumToggleRequest === request) view.app.electrum = bridge;
   } catch (error) {
-    $("electrum-result").textContent = error.message;
+    if (electrumToggleRequest === request) $("electrum-server-error").textContent = error.message;
   } finally {
-    toggle.disabled = false;
+    if (electrumToggleRequest === request) electrumToggleRequest = null;
+    renderConnect();
   }
 };
 $("electrum-key").addEventListener("input", clearElectrumPreview);
@@ -2134,6 +2295,7 @@ $("electrum-import").onclick = async () => {
     clearElectrumPreview();
     $("electrum-form").reset();
     $("electrum-result").textContent = t("Cuenta emparejada. Consulta el avance del escaneo en Wallets.");
+    void refresh();
   } catch (error) {
     if (electrumCandidate === candidate && sameElectrumAccount(candidate)) $("electrum-result").textContent = electrumAccountError(error);
   } finally {
@@ -2256,7 +2418,13 @@ $("fee-disable").onclick = () => {
 
 function renderNode() {
   renderCoreFees();
-  renderElectrum();
+  renderConnect();
+  renderChain();
+  renderPeers();
+  renderNido();
+}
+
+function renderChain() {
   const c = view.chain;
   const chain = el("div", "kv");
   if (c) {
@@ -2271,7 +2439,9 @@ function renderNode() {
     );
   }
   $("chain").replaceChildren(chain);
+}
 
+function renderPeers() {
   const p = view.peers;
   const peers = el("div");
   if (p) {
@@ -2294,8 +2464,6 @@ function renderNode() {
   }
   $("peers").replaceChildren(peers);
   renderOwnNode();
-
-  renderNido();
 }
 
 function nodeAddress({host, port}) {
@@ -2334,7 +2502,7 @@ function updateNodeControls() {
   $("node-fields").hidden = !node;
   $("node-auto-help").hidden = !!node;
   $("node-host").disabled = $("node-port").disabled = !node;
-  $("node-controls").disabled = savingNode || !view.app?.node_editable || !view.chain || view.stopped;
+  $("node-controls").disabled = savingNode || !view.app?.node_editable || view.locked || view.stopped;
   $("node-test").setAttribute("aria-disabled", String(testingNode));
   $("node-save").disabled = (!changed && preferred === !!view.app?.preferred_node) || testingNode;
 }
@@ -2355,9 +2523,8 @@ function renderOwnNode() {
   const app = view.app;
   $("node-settings").hidden = !app?.node && !app?.node_editable;
   if ($("node-settings").hidden) return;
-  $("node-active").textContent = !view.chain ? t("No se puede hablar con Nido.") :
-    app.node ? ownNodeStatus(app.node) : app.preferred_node ? t("Nodo preferido · {node}", {node: nodeAddress(app.preferred_node)}) : t("Selección automática de nodos");
-  $("node-active").className = !view.chain || (app.node && waitingForOwnNode()) ? "warn" : app.node ? "ok" : "label";
+  $("node-active").textContent = app.node ? ownNodeStatus(app.node) : app.preferred_node ? t("Nodo preferido · {node}", {node: nodeAddress(app.preferred_node)}) : t("Selección automática de nodos");
+  $("node-active").className = (app.node && waitingForOwnNode()) ? "warn" : app.node ? "ok" : "label";
   $("node-form").hidden = !app.node_editable;
   const select = $("node-book");
   const saved = app.saved_nodes || [];
@@ -2461,7 +2628,7 @@ function renderNido() {
   const d = view.disk;
   const box = el("div");
   const kv = el("div", "kv");
-  kv.append(el("span", "", t("encendido")), el("span", "", duration(view.uptime)));
+  kv.append(el("span", "", t("encendido")), el("span", "", view.uptime === null ? "—" : duration(view.uptime)));
   if (d?.data_dir) {
     const peak = d.peak ? `${bytes(d.peak.bytes)} · ${new Date(d.peak.at * 1000).toLocaleString(LOCALE, { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" })}` : "—";
     kv.append(
@@ -2470,7 +2637,7 @@ function renderNido() {
       el("span", "", t("datos")), el("code", "", d.data_dir),
     );
   } else {
-    kv.append(el("span", "", t("disco")), el("span", "label", t("sin --data-dir: Nido no guarda nada")));
+    kv.append(el("span", "", t("disco")), el("span", "label", d ? t("sin --data-dir: Nido no guarda nada") : "—"));
   }
   kv.append(el("span", "", "rpc"), el("code", "", location.origin));
   box.append(kv);
@@ -2494,12 +2661,12 @@ function renderNido() {
   box.append(el("div", "hr"), el("div", "section", t("## filtros compactos")));
   const f = view.filters;
   if (!f?.available) {
-    box.append(el("div", "label", t("Hace falta --data-dir para guardarlos.")));
+    box.append(el("div", "label", f ? t("Hace falta --data-dir para guardarlos.") : "—"));
   } else if (!f.enabled) {
     box.append(el("p", "label",
       t("Guardar los filtros en disco hace que una wallet nueva se escanee aquí mismo: solo se bajan sus bloques, no los filtros otra vez.")));
     const row = el("div", "choices");
-    const options = STORE_FROM[view.chain?.chain] || [[0, "génesis", ""]];
+    const options = STORE_FROM[view.app?.network] || [[0, "génesis", ""]];
     for (const [from, label, size] of options) {
       const b = el("button", "key", t("guardar desde {from}", { from: t(label) }) + (size ? ` (${size})` : ""));
       b.onclick = () => switchStore(true, from);
@@ -2632,6 +2799,7 @@ function systemName(tor) {
 // Nido is starting again: say so until the app's window opens anew.
 function showRestarting() {
   view.stopped = true;
+  renderNetworkIndicator(null);
   clearWatches();
   clearActivity();
   clearTimeout(refresh.timer);
@@ -2844,6 +3012,10 @@ function setDialog(box, open) {
   if (open) dialogOpeners.set(box, document.activeElement);
   box.classList.toggle("on", open);
   const front = frontDialog();
+  // Opaque dialogs cover the toolbar. Keep just the public network label visible.
+  const dialogNetwork = $("dialog-network");
+  if (front) front.append(dialogNetwork);
+  dialogNetwork.hidden = !front;
   for (const panel of document.querySelectorAll(".bar, .desk, .float, .tour")) {
     const blocked = !!front && panel !== front;
     panel.toggleAttribute("inert", blocked);
@@ -2997,7 +3169,7 @@ async function skipProtect() {
 const TOUR = [
   { ws: 1, spot: '[data-win="list"]', text: "Escritorio 1 · wallets. Aquí aparecen las wallets que abras en Sparrow, con su saldo, sus cuentas y cómo va su escaneo. Al terminar esta guía, pulsa ? para ver los atajos de teclado." },
   { ws: 2, spot: '[data-win="system"]', text: "Escritorio 2 · nido. La cadena de bloques, los peers a los que se conecta Nido y sus ajustes: idioma, red, Tor, la contraseña de las wallets y el registro." },
-  { ws: 3, spot: "#show-pass", text: "Escritorio 3 · conectar. Los datos que Sparrow necesita para usar Nido. La contraseña está oculta: pulsa el ojo para verla o «copiar» para pegarla en Sparrow." },
+  { ws: 3, spot: "#connect-wallet", text: "Escritorio 3 · conectar. Elige Sparrow o Electrum para ver los pasos de conexión de tu cartera." },
   { ws: 4, spot: "#activity-title", text: "Escritorio 4 · Actividad. Consulta el estado de cada transacción, las entradas, las salidas y la comisión." },
 ];
 function tour(i) {
@@ -3216,32 +3388,58 @@ function ask(text, yes, input = false, form = null) {
   });
 }
 
+let switchingNetwork = null;
+
+function networkName(net) {
+  const name = NETWORKS[net] || net;
+  return name.charAt(0).toUpperCase() + name.slice(1);
+}
+
+function networkLabel(net) {
+  if (!net) return t("Red sin confirmar");
+  if (net === "mainnet" || net === "main") return t("Mainnet · dinero real");
+  if (Object.hasOwn(NETWORKS, net)) return t("{net} · pruebas", {net: networkName(net)});
+  return net;
+}
+
 async function switchNetwork(net) {
-  const port = view.app.ports[net];
-  const message = view.app.supervised
+  const app = view.app;
+  if (!app?.switchable || !app.networks.includes(net) || view.stopped || switchingNetwork) return;
+  const port = app.ports[net];
+  const message = app.supervised
     ? t("Nido se reiniciará en {net}. Para conectar Sparrow, copia la URL que mostrará Nido al volver a abrirse.", { net })
     : t("Nido se reiniciará en {net}, en el puerto {port}. En Sparrow cambia también a {net} y pon ese puerto.", { net, port });
   if (!(await ask(message, t("cambiar a {net}", { net })))) return;
+  if (view.app?.network !== app.network || view.stopped || switchingNetwork) return;
   let r;
   try {
+    switchingNetwork = net;
+    renderNetworkIndicator();
     activity.switching = true;
     clearWatches();
     clearActivity();
     r = await rpc("setnetwork", [net]);
   } catch (e) {
+    switchingNetwork = null;
     activity.switching = false;
+    renderNetworkIndicator(null);
     toast(e.message, true);
+    void refresh();
     return;
   }
-  if (!r.restarting) { activity.switching = false; return; }
+  if (!r.restarting) {
+    switchingNetwork = null;
+    activity.switching = false;
+    renderNetworkIndicator();
+    return;
+  }
   view.stopped = true;
-  clearWatches();
-  clearActivity();
+  resetPanelSession();
   clearTimeout(refresh.timer);
   $("tray-status").textContent = t("reiniciando");
   $("system").replaceChildren(el("p", "label", t("Reiniciando Nido en {net}…", { net })));
   // The app with its own window moves its window there; a browser tab moves itself.
-  if (!view.app.supervised) {
+  if (!app.supervised) {
     setTimeout(() => { location.href = `${location.protocol}//${location.hostname}:${r.port}/`; }, 2500);
   }
 }
@@ -3279,8 +3477,8 @@ function pick(title, options) {
 
 async function pickNetwork() {
   const app = view.app;
-  if (!app?.switchable) return;
-  const others = app.networks.filter((n) => n !== app.network).map((n) => [n, `${n} · ${app.ports[n]}`]);
+  if (!app?.switchable || view.stopped || switchingNetwork) return;
+  const others = app.networks.filter((n) => n !== app.network).map((n) => [n, networkLabel(n)]);
   const net = await pick(t("cambiar de red"), others);
   if (net) switchNetwork(net);
 }
@@ -3294,6 +3492,7 @@ async function stopNido() {
     return;
   }
   view.stopped = true;
+  renderNetworkIndicator(null);
   clearWatches();
   clearActivity();
   clearTimeout(refresh.timer);
@@ -3313,14 +3512,25 @@ async function switchStore(on, from) {
   refresh();
 }
 
+function renderNetworkIndicator(app = view.app) {
+  const network = app?.network;
+  const label = switchingNetwork
+    ? t("Cambiando a {net}…", {net: networkName(switchingNetwork)})
+    : networkLabel(network);
+  const button = $("tray-net");
+  for (const node of [button, $("dialog-network")]) {
+    if (node.textContent !== label) node.textContent = label;
+    node.toggleAttribute("data-mainnet", !switchingNetwork && (network === "mainnet" || network === "main"));
+  }
+  button.disabled = !app?.switchable || !!switchingNetwork || view.stopped;
+  button.title = button.disabled ? label : `${t("cambiar de red")} · ${label}`;
+}
+
 function renderBar() {
   const o = overall();
   const c = view.chain;
-  $("tray-net").textContent = c ? NETWORKS[c.chain] || c.chain : "";
-  // The app switches network and Tor from the bar; Nido as a service only shows them.
   const app = view.app || {};
-  $("tray-net").disabled = !app.switchable;
-  $("tray-net").title = app.switchable ? t("cambiar de red") : "";
+  renderNetworkIndicator();
   $("tray-tip").textContent = c ? num(c.blocks) : "—";
   $("tray-peers").textContent = view.peers ? num(view.peers.connected) : "—";
   $("tray-dot").className = `dot ${o.cls === "ok" ? "" : o.cls}`;
@@ -3371,61 +3581,171 @@ document.addEventListener("wheel", (e) => {
   zoomTo((view.zoom || 1) + (e.deltaY < 0 ? 0.1 : -0.1));
 }, { passive: false });
 
+// getappinfo establishes the current network and lock state. Each other read owns its
+// deadline and last good value so a slow or failed RPC cannot hold up another panel.
+const panelSources = {
+  chain: ["getblockchaininfo", "Cadena"],
+  wallets: ["getscanstatus", "Carteras"],
+  peers: ["getpeerstatus", "Nodos"],
+  uptime: ["uptime", "Tiempo de actividad"],
+  filters: ["getfilterstoreinfo", "Filtros"],
+  disk: ["getdiskusage", "Espacio en disco"],
+  download: ["getdownloadinfo", "Descargas"],
+};
+const panelReads = new Map();
+const READ_TIMEOUT_MS = 10000;
+let panelFrame = 0;
+
+function renderPanelFeedback() {
+  for (const note of document.querySelectorAll("[data-panel-feedback]")) {
+    const messages = [];
+    for (const key of note.dataset.panelFeedback.split(" ")) {
+      const reading = panelReads.get(key);
+      if (!reading?.failed) continue;
+      const panel = t(panelSources[key][1]);
+      messages.push(reading.updated
+        ? t("{panel} · Última lectura válida a las {time}", {panel, time: reading.updated.toLocaleTimeString(LOCALE)})
+        : t("{panel} · Sin datos disponibles", {panel}));
+    }
+    const text = messages.join(" · ");
+    if (text !== note.textContent) note.textContent = text;
+    note.hidden = !text;
+  }
+}
+
+const changedPanels = new Set();
+
+function paintPanels() {
+  const app = changedPanels.has("app");
+  const chain = changedPanels.has("chain");
+  const peers = changedPanels.has("peers");
+  const wallets = changedPanels.has("wallets");
+  const disk = changedPanels.has("disk");
+  if (app || wallets || peers) renderWallets();
+  else if (chain || disk || changedPanels.has("download")) renderSummary();
+  if (app || chain || peers) renderChain();
+  if (app || peers) renderPeers();
+  if (app || chain || disk || changedPanels.has("filters") || changedPanels.has("uptime")) renderNido();
+  if (app) { renderCoreFees(); renderConnect(); }
+  if (app || chain || peers || wallets) renderBar();
+  renderPanelFeedback();
+  changedPanels.clear();
+}
+
+function resetPanelSession() {
+  for (const reading of panelReads.values()) reading.request?.abort();
+  panelReads.clear();
+  cancelAnimationFrame(panelFrame);
+  panelFrame = 0;
+  for (const key of Object.keys(panelSources)) view[key] = key === "wallets" ? [] : null;
+  view.editing = false;
+  speed.clear();
+  clearWatches();
+  clearActivity();
+  resetConnectionSession();
+  changedPanels.add("app");
+  paintPanels();
+}
+
+function queuePanelPaint(key) {
+  changedPanels.add(key);
+  if (!panelFrame) panelFrame = requestAnimationFrame(() => {
+    panelFrame = 0;
+    if (!view.stopped && !activity.switching) paintPanels();
+  });
+}
+
+function validPanelValue(key, value) {
+  if (key === "uptime") return Number.isFinite(value);
+  if (key === "wallets") return Array.isArray(value) && value.every(wallet => typeof wallet?.wallet === "string");
+  if (!value || typeof value !== "object" || Array.isArray(value)) return false;
+  if (key === "chain") return typeof value.chain === "string" &&
+    (NETWORKS[value.chain] || value.chain) === (NETWORKS[view.app.network] || view.app.network);
+  if (key === "peers" && value.connections != null) {
+    return Array.isArray(value.connections) && value.connections.every(peer => typeof peer?.address === "string");
+  }
+  return true;
+}
+
+async function readPanel(key, method) {
+  const reading = panelReads.get(key) || {};
+  if (reading.request) return;
+  panelReads.set(key, reading);
+  const request = new AbortController();
+  reading.request = request;
+  const timeout = setTimeout(() => request.abort(), READ_TIMEOUT_MS);
+  try {
+    const value = await rpc(method, [], request.signal);
+    if (panelReads.get(key) !== reading || view.stopped || activity.switching) return;
+    if (!validPanelValue(key, value)) throw new Error("Unexpected panel response");
+    const changed = reading.failed || JSON.stringify(view[key]) !== JSON.stringify(value) || !reading.updated;
+    view[key] = value;
+    if (changed) queuePanelPaint(key);
+    reading.updated = new Date();
+    reading.failed = false;
+  } catch {
+    if (panelReads.get(key) !== reading || view.stopped || activity.switching) return;
+    if (!reading.failed) queuePanelPaint(key);
+    reading.failed = true;
+  } finally {
+    clearTimeout(timeout);
+    reading.request = null;
+  }
+}
+
 async function refresh() {
   clearTimeout(refresh.timer);
   if (view.stopped) return;
   const sequence = refresh.sequence = (refresh.sequence || 0) + 1;
+  const request = new AbortController();
+  const timeout = setTimeout(() => request.abort(), READ_TIMEOUT_MS);
   try {
-    // Locked, the rest waits for the password.
-    const app = await rpc("getappinfo");
-    if (sequence !== refresh.sequence || view.stopped) return;
-    if (view.app && view.app.network !== app.network) clearWatches();
-    if (activity.network && activity.network !== app.network) clearActivity();
-    $("bar-version").textContent = app.version ? `v${app.version}` : "";
-    if (app.supervised && view.zoom === undefined) {
-      applyZoom(app.zoom || 1);
-      $("zoom-keys").textContent = /Mac/.test(navigator.platform) ? "⌘ + · − · 0" : "ctrl + · − · 0";
-      $("zoom-keys").hidden = $("zoom-help").hidden = false;
-    }
-    $("lock-message").textContent = t(app.encryptionpending ? ENCRYPTION_PENDING : "Las wallets de Nido están cifradas. Escribe su contraseña para abrirlas.");
-    showLock(app.locked);
-    if (app.locked) {
-      view.app = app;
-      $("electrum-key").value = "";
-      renderElectrum();
-      refresh.failed = false;
-      refresh.timer = setTimeout(refresh, POLL_MS);
-      return;
-    }
-    const [chain, wallets, uptime, peers, filters, disk, download] = await Promise.all([
-      rpc("getblockchaininfo"), rpc("getscanstatus"), rpc("uptime"), rpc("getpeerstatus"), rpc("getfilterstoreinfo"),
-      rpc("getdiskusage"), rpc("getdownloadinfo"),
-    ]);
-    if (sequence !== refresh.sequence || view.stopped) return;
-    // The language the app keeps wins over this window's own storage.
+    const app = await rpc("getappinfo", [], request.signal);
+    if (sequence !== refresh.sequence || view.stopped || activity.switching) return;
+    if (!app?.network) throw new Error(t("No se puede hablar con Nido."));
+    const reset = view.app?.network !== app.network || !!view.locked !== !!app.locked;
+    const changed = JSON.stringify(view.app) !== JSON.stringify(app) || (app.language && app.language !== lang);
+    view.app = app;
     if (app.language && app.language !== lang) {
       applyLanguage(app.language);
       store.set("nido.lang", lang);
     }
-    Object.assign(view, { chain, wallets, uptime, peers, filters, disk, download, app });
-    showProtect(app);
-    $("change-pass").hidden = !app?.password_changeable;
+    renderNetworkIndicator(app);
+    $("bar-version").textContent = app.version ? `v${app.version}` : "";
+    if (app.supervised && view.zoom === undefined) {
+      applyZoom(app.zoom || 1);
+      $("zoom-keys").textContent = /Mac/.test(navigator.platform) ? "⌘ + · − · 0" : "ctrl + · − · 0";
+      $("zoom-help").hidden = $("zoom-keys").hidden = false;
+    }
+    $("lock-message").textContent = t(app.encryptionpending ? ENCRYPTION_PENDING : "Las wallets de Nido están cifradas. Escribe su contraseña para abrirlas.");
+    if (reset) view.editing = false;
+    showLock(app.locked);
+    if (reset) resetPanelSession();
     refresh.failed = false;
-  } catch (e) {
-    if (sequence !== refresh.sequence || view.stopped) return;
-    view.chain = null;
-    clearWatches();
-    clearActivity();
-    if (!refresh.failed) toast(e.message === "Failed to fetch" ? t("No se puede hablar con Nido. ¿Sigue encendido?") : e.message, true);
+    if (app.locked) {
+      $("electrum-key").value = "";
+      renderConnect();
+      return;
+    }
+    showProtect(app);
+    $("change-pass").hidden = !app.password_changeable;
+    if (changed) queuePanelPaint("app");
+    for (const [key, [method]] of Object.entries(panelSources)) void readPanel(key, method);
+    if (view.ws === 4) void pollActivity(app.network);
+    if (app.has_confirmation_watches) void loadWatches();
+    else clearWatches(false);
+  } catch (error) {
+    if (sequence !== refresh.sequence || view.stopped || activity.switching) return;
+    view.app = null;
+    if (!refresh.failed) {
+      resetPanelSession();
+      toast(error.name === "AbortError" ? t("No se puede hablar con Nido. ¿Sigue encendido?") : error.message, true);
+    }
     refresh.failed = true;
+  } finally {
+    clearTimeout(timeout);
+    if (sequence === refresh.sequence && !view.stopped) refresh.timer = setTimeout(refresh, POLL_MS);
   }
-  renderWallets();
-  renderNode();
-  renderBar();
-  if (view.ws === 4) void pollActivity(view.app?.network);
-  if (view.chain && view.app?.has_confirmation_watches) void loadWatches();
-  else clearWatches(false);
-  refresh.timer = setTimeout(refresh, POLL_MS);
 }
 
 // --- input ---
@@ -3449,7 +3769,7 @@ $("url").textContent = location.origin;
 $("copy-url").onclick = () => copy(location.origin);
 
 // The password stays masked until the eye is clicked; copying works either way.
-const auth = { user: "", password: "", shown: false };
+const auth = { user: "", password: "", shown: false, request: null, failed: false };
 // Inline SVG: the Nerd Font glyphs are missing on most Mac and Windows machines.
 const EYE = '<path d="M1 8s2.5-5 7-5 7 5 7 5-2.5 5-7 5-7-5-7-5z"/><circle cx="8" cy="8" r="2"/>';
 const EYE_OFF = EYE + '<path d="M2 2l12 12"/>';
@@ -3457,11 +3777,39 @@ function paintAuth() {
   $("rpc-user").textContent = auth.user || "…";
   $("rpc-pass").textContent = auth.shown ? auth.password : "••••••••••";
   $("show-pass").innerHTML = `<svg class="eye" viewBox="0 0 16 16">${auth.shown ? EYE_OFF : EYE}</svg>`;
+  $("show-pass").setAttribute("aria-pressed", String(auth.shown));
+  $("show-pass").disabled = $("copy-pass").disabled = !auth.password;
+  $("copy-user").disabled = !auth.user;
+  $("sparrow-auth-error").textContent = auth.failed ? t("No se pudieron cargar las credenciales RPC.") : "";
+  $("sparrow-auth-retry").hidden = !auth.failed;
 }
 paintAuth();
-// Locked, it waits for the password.
-const loadAuth = () => rpc("getrpcauth").then((a) => { Object.assign(auth, a); paintAuth(); }).catch(() => {});
-loadAuth();
+function clearSparrowAuth() {
+  auth.request?.abort();
+  Object.assign(auth, { user: "", password: "", shown: false, request: null, failed: false });
+  paintAuth();
+}
+async function loadAuth() {
+  if (auth.request || auth.user || !view.app || view.app.locked || view.locked || view.stopped || view.ws !== 3 || !$("choose-sparrow").checked) return;
+  const request = new AbortController();
+  auth.request = request;
+  auth.failed = false;
+  paintAuth();
+  const timeout = setTimeout(() => request.abort(), 10000);
+  try {
+    const { user, password } = await rpc("getrpcauth", [], request.signal);
+    if (auth.request === request) Object.assign(auth, { user, password });
+  } catch {
+    if (auth.request === request) auth.failed = true;
+  } finally {
+    clearTimeout(timeout);
+    if (auth.request === request) {
+      auth.request = null;
+      paintAuth();
+    }
+  }
+}
+$("sparrow-auth-retry").onclick = loadAuth;
 $("show-pass").onclick = () => { auth.shown = !auth.shown; paintAuth(); };
 $("copy-user").onclick = () => copy(auth.user);
 $("copy-pass").onclick = () => copy(auth.password);

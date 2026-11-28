@@ -1,6 +1,6 @@
 //! Optional personal Electrum endpoint. Only enrolled watch-only accounts are visible.
 //! The HTTP control plane remains separate and authenticated.
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::io::ErrorKind;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
@@ -61,8 +61,18 @@ impl Bridge {
         self.set_enabled(explicit || saved, false).await
     }
 
-    pub async fn info(&self) -> Value {
-        json!({"enabled": self.server.lock().await.as_ref().is_some_and(|job| !job.is_finished()), "port": self.port})
+    pub async fn info(&self, state: &AppState) -> Value {
+        let enabled = self
+            .server
+            .lock()
+            .await
+            .as_ref()
+            .is_some_and(|job| !job.is_finished());
+        let mut info = json!({"enabled": enabled, "port": self.port});
+        if !state.locked() {
+            info["paired_accounts"] = json!(enrolled_descriptors(state).len());
+        }
+        info
     }
 
     pub async fn set_enabled(&self, enabled: bool, persist: bool) -> Result<()> {
@@ -191,17 +201,21 @@ impl Accounts {
     }
 }
 
-async fn accounts(state: &AppState, proofs: &Proofs) -> Result<Accounts> {
-    if state.locked() {
-        return Err(Waiting("Unlock the wallets in Nido").into());
-    }
-    let descriptors = state.descriptors(crate::electrum_account::WALLET);
-    let enrolled: std::collections::HashSet<_> = descriptors
+fn enrolled_descriptors(state: &AppState) -> HashSet<String> {
+    state
+        .descriptors(crate::electrum_account::WALLET)
         .iter()
         .filter(|v| v["nido_electrum"] == true && v["internal"] != true)
         .filter_map(|v| v["desc"].as_str())
         .map(canonical_desc)
-        .collect();
+        .collect()
+}
+
+async fn accounts(state: &AppState, proofs: &Proofs) -> Result<Accounts> {
+    if state.locked() {
+        return Err(Waiting("Unlock the wallets in Nido").into());
+    }
+    let enrolled = enrolled_descriptors(state);
     let engines: Vec<_> = state
         .engines
         .read()
@@ -815,7 +829,7 @@ mod tests {
         state.electrum.port = 0;
         let state = Arc::new(state);
         state.electrum.startup(&state, false).await.unwrap();
-        assert_eq!(state.electrum.info().await["enabled"], false);
+        assert_eq!(state.electrum.info(&state).await["enabled"], false);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
         let keep = tokio::spawn(serve(listener, state.clone()));
@@ -852,8 +866,8 @@ mod tests {
         keep.abort();
         let _ = keep.await;
         state.electrum.set_enabled(true, false).await.unwrap();
-        assert_eq!(state.electrum.info().await["enabled"], true);
+        assert_eq!(state.electrum.info(&state).await["enabled"], true);
         state.electrum.set_enabled(false, false).await.unwrap();
-        assert_eq!(state.electrum.info().await["enabled"], false);
+        assert_eq!(state.electrum.info(&state).await["enabled"], false);
     }
 }

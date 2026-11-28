@@ -75,7 +75,7 @@ connections. On upgrades with local settings, review `NIDO_LISTEN_PORT` and
 
 1. Open Nido. The first time, it asks where to download blocks from and whether to protect your
    wallets with a password.
-2. Go to Nido's desktop 3 ("connect"): the URL, user and password are there.
+2. In Nido, open **3 → Connect → Sparrow** and copy the URL, username and password.
 3. In Sparrow, open **Preferences → Server**, choose **Bitcoin Core** and paste them.
 4. Open your wallets in Sparrow. Nido scans them, and Sparrow shows the balance and history when
    it is done.
@@ -177,6 +177,7 @@ scenes. On a Mac, `scripts/build-macos-dmg.sh` builds the `.dmg`.
 ```sh
 cargo test           # unit tests
 scenarios/run.sh     # end-to-end scenarios on regtest, Sparrow included
+node scripts/test-ui-panel-isolation.mjs  # panel failures in Chrome or Chromium
 ```
 
 The scenarios need Bitcoin Core in `bin/` (see `scenarios/run.sh`).

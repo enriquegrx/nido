@@ -272,6 +272,7 @@ mod tests {
         let key = keys(Network::Regtest).1;
         let args = json!([key.to_string(), "p2wpkh"]);
         s.create_wallet("cormorant");
+        assert_eq!(s.electrum.info(&s).await["paired_accounts"], 0);
         for _ in 0..2 {
             assert_eq!(import(&s, &args).await.unwrap()["type"], "p2wpkh");
         }
@@ -281,6 +282,7 @@ mod tests {
             && d["timestamp"] == 0
             && d["desc"].as_str().unwrap().starts_with("wpkh(")));
         assert!(s.descriptors("cormorant").is_empty());
+        assert_eq!(s.electrum.info(&s).await["paired_accounts"], 1);
     }
 
     #[test]

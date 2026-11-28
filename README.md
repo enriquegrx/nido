@@ -76,7 +76,7 @@ Si cambias el puerto, actualiza también la conexión de Sparrow.
 
 1. Abre Nido. La primera vez te pregunta por dónde bajar los bloques y si quieres proteger tus
    wallets con una contraseña.
-2. Ve al escritorio 3 («conectar») de Nido: ahí están la URL, el usuario y la contraseña.
+2. En Nido, abre **3 → Conectar → Sparrow** y copia la URL, el usuario y la contraseña.
 3. En Sparrow, abre **Preferencias → Servidor**, elige **Bitcoin Core** y pega esos datos.
 4. Abre tus wallets en Sparrow. Nido las escanea y Sparrow muestra el saldo y el historial al
    terminar.
@@ -180,6 +180,7 @@ detrás. En un Mac, `scripts/build-macos-dmg.sh` genera el `.dmg`.
 ```sh
 cargo test           # tests unitarios
 scenarios/run.sh     # escenarios de extremo a extremo en regtest, también con Sparrow
+node scripts/test-ui-panel-isolation.mjs  # fallos de paneles en Chrome o Chromium
 ```
 
 Los escenarios necesitan Bitcoin Core en `bin/` (ver `scenarios/run.sh`).

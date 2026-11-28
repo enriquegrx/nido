@@ -1522,7 +1522,7 @@ pub async fn dispatch(
                 .set_enabled(enabled, true)
                 .await
                 .map_err(|e| RpcError::new(-1, e.to_string()))?;
-            Ok(state.electrum.info().await)
+            Ok(state.electrum.info(state).await)
         }
         "previewelectrumaccount" => crate::electrum_account::preview(state, params),
         "importelectrumaccount" => crate::electrum_account::import(state, params).await,
@@ -1547,7 +1547,7 @@ pub async fn dispatch(
                 "version": env!("CARGO_PKG_VERSION"),
                 "switchable": state.desktop.is_some(),
                 "has_confirmation_watches": !state.locked() && crate::activity::watches::active(state),
-                "electrum": state.electrum.info().await,
+                "electrum": state.electrum.info(state).await,
                 "node_editable": state.node_settings_dir.is_some(),
                 "node": state.peer_book.own_node,
                 "preferred_node": state.peer_book.preferred,
@@ -3901,6 +3901,7 @@ mod tests {
             (info["encrypted"].clone(), info["locked"].clone()),
             (json!(true), json!(true))
         );
+        assert!(info["electrum"].get("paired_accounts").is_none());
         for method in [
             "getblockchaininfo",
             "listwallets",
