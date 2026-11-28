@@ -250,6 +250,8 @@ a.out:hover { text-decoration: underline; }
 .credit a, .made a { color: var(--accent); font-weight: 700; text-decoration: none; }
 .credit a:hover, .made a:hover { text-decoration: underline; }
 .float .win { width: min(520px, calc(100% - 32px)); overflow: visible; border-color: var(--accent); }
+#help .win { max-height: calc(100dvh - 32px); }
+#help .win > div:last-child { overflow: auto; }
 /* the tour: a card at the bottom, the desktop it explains in sight */
 .tour { position: fixed; left: 0; right: 0; bottom: 24px; z-index: 16; display: none; justify-content: center; }
 .tour.on { display: flex; }
@@ -279,6 +281,7 @@ a.out:hover { text-decoration: underline; }
   <span class="ver" id="bar-version"></span>
   <div class="clock" id="clock"></div>
   <div class="tray">
+    <button class="trayb" id="help-open" aria-label="Abrir la ayuda" title="Abrir la ayuda" aria-haspopup="dialog">?</button>
     <button class="opt trayb" id="tray-lang" title="idioma · language"></button>
     <button class="opt trayb" id="tray-net" disabled></button>
     <span>▲ <b id="tray-tip">—</b></span>
@@ -327,6 +330,8 @@ a.out:hover { text-decoration: underline; }
             <div class="choices"><button class="key" id="node-save" type="submit">Guardar y reiniciar</button></div>
           </fieldset>
           <p id="node-result" role="status" aria-live="polite"></p>
+          <p class="label">La copia personal del selector incluye la red, el modo guardado y los nombres o IP y puertos de tus nodos.</p>
+          <button type="button" class="key" id="node-export">Exportar mi configuración de nodos</button>
         </form>
         <div class="hr"></div>
       </section>
@@ -357,8 +362,15 @@ a.out:hover { text-decoration: underline; }
 </main>
 
 <div class="float" id="help" role="dialog" aria-modal="true" aria-labelledby="help-title">
-  <section class="win focus"><div class="title" id="help-title">atajos</div>
+  <section class="win focus"><div class="title" id="help-title">Ayuda</div>
     <div>
+      <div class="section">Diagnóstico de integridad</div>
+      <p>El JSON incluye la versión de Nido y del formato, la red, la altura y el estado de las cabeceras, las escrituras pendientes, el estado y la altura del almacén de filtros, los modos de conexión y Tor y el número de escaneos en cada estado.</p>
+      <div class="choices">
+        <button class="key" id="diagnostic-export">Descargar diagnóstico JSON</button>
+        <button class="key" id="diagnostic-copy">Copiar diagnóstico</button>
+      </div>
+      <div class="section">atajos</div>
       <div class="kv">
         <span>1 · 2 · 3</span><span>cambiar de escritorio</span>
         <span>j · k · ↑ · ↓</span><span>elegir wallet</span>
@@ -595,6 +607,15 @@ const EN = {
   "Nido volverá a escanear {name} desde el bloque {height} con estos rangos de índices: recepción {receive} y cambio {change}.": "Nido will rescan {name} from block {height} with these index ranges: receive {receive} and change {change}.",
   "Ampliar y reescanear": "Expand and rescan",
   "Rangos ampliados. Reescaneo solicitado.": "Ranges expanded. Rescan requested.",
+  "Ayuda": "Help",
+  "Abrir la ayuda": "Open help",
+  "Diagnóstico de integridad": "Integrity diagnostics",
+  "El JSON incluye la versión de Nido y del formato, la red, la altura y el estado de las cabeceras, las escrituras pendientes, el estado y la altura del almacén de filtros, los modos de conexión y Tor y el número de escaneos en cada estado.": "The JSON includes the Nido and format versions, network, header height and state, pending header writes, filter store status and height, connection and Tor modes, and the number of scans in each state.",
+  "Descargar diagnóstico JSON": "Download diagnostic JSON",
+  "Copiar diagnóstico": "Copy diagnostics",
+  "La copia personal del selector incluye la red, el modo guardado y los nombres o IP y puertos de tus nodos.": "Your personal settings file includes the network, saved connection mode, and the hostnames or IP addresses and ports of your nodes.",
+  "Exportar mi configuración de nodos": "Export my node settings",
+  "JSON guardado en {path}": "JSON saved to {path}",
   "confirmar": "confirm",
   "cancelar": "cancel",
   "cerrar": "close",
@@ -1878,15 +1899,39 @@ async function downloadLogs() {
       return;
     }
     const { text } = await rpc("getlogs");
-    const a = document.createElement("a");
-    a.href = URL.createObjectURL(new Blob([text], { type: "text/plain" }));
-    a.download = name;
-    a.click();
-    setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+    downloadText(text, name, "text/plain");
   } catch (e) {
     toast(e.message, true);
   }
 }
+
+function downloadText(text, name, type) {
+  const a = document.createElement("a");
+  a.href = URL.createObjectURL(new Blob([text], { type }));
+  a.download = name;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+}
+
+async function exportJson(kind, clipboard = false) {
+  try {
+    if (view.app?.supervised && !clipboard) {
+      const saved = await rpc("exportjson", [kind, true]);
+      toast(t("JSON guardado en {path}", { path: saved.path }));
+      return;
+    }
+    const data = await rpc("exportjson", [kind]);
+    const text = JSON.stringify(data, null, 2);
+    if (clipboard) await copy(text);
+    else downloadText(text, kind === "integrity" ? "nido-integridad.json" : "nido-nodos-personal.json", "application/json");
+  } catch (e) {
+    toast(e.message, true);
+  }
+}
+
+$("diagnostic-export").onclick = () => exportJson("integrity");
+$("diagnostic-copy").onclick = () => exportJson("integrity", true);
+$("node-export").onclick = () => exportJson("node-settings");
 
 const ENCRYPTION_PENDING = "El cifrado está pendiente. Algunos archivos pueden seguir en claro. Escribe la contraseña de las wallets para reintentar.";
 
@@ -2544,6 +2589,11 @@ document.querySelectorAll(".desk .win").forEach((w) => {
   w.addEventListener("mousedown", focusWindow);
   w.addEventListener("focusin", focusWindow);
 });
+function openHelp() {
+  setDialog($("help"), true);
+  $("help-close").focus();
+}
+$("help-open").onclick = openHelp;
 $("help-close").onclick = () => setDialog($("help"), false);
 $("help").onclick = (e) => { if (e.target === $("help")) $("help-close").click(); };
 $("tray-lang").onclick = $("welcome-lang").onclick = () => setLanguage(lang === "en" ? "es" : "en");
@@ -2632,7 +2682,7 @@ document.addEventListener("keydown", (e) => {
       renderNode();
       break;
     }
-    case "?": setDialog($("help"), true); $("help-close").focus(); break;
+    case "?": openHelp(); break;
     default: return;
   }
 });

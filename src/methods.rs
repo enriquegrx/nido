@@ -338,7 +338,11 @@ fn anonymous_log(state: &AppState) -> String {
 
 /// Save `text` in `dir` as `name`, a plain file name, or as `name` with -2, -3… before its
 /// extension if that file exists: nothing is replaced.
-fn save_log(dir: &std::path::Path, name: &str, text: &str) -> std::io::Result<std::path::PathBuf> {
+fn save_download(
+    dir: &std::path::Path,
+    name: &str,
+    text: &str,
+) -> std::io::Result<std::path::PathBuf> {
     let plain = name
         .chars()
         .all(|c| c.is_ascii_alphanumeric() || "-_.".contains(c));
@@ -354,11 +358,11 @@ fn save_log(dir: &std::path::Path, name: &str, text: &str) -> std::io::Result<st
             format!("{stem}-{n}.{ext}")
         };
         let path = dir.join(file);
-        match std::fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .open(&path)
-        {
+        let mut options = std::fs::OpenOptions::new();
+        options.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+        match options.open(&path) {
             Ok(mut out) => {
                 return std::io::Write::write_all(&mut out, text.as_bytes()).map(|_| path);
             }
@@ -684,6 +688,56 @@ fn filter_store_info(state: &AppState) -> Value {
             json!({ "enabled": true, "available": true, "from": from, "start": null, "tip": null, "filter_bytes": 0 })
         }
     }
+}
+
+/// A public support snapshot. Build it from typed status and explicit counters;
+/// the node, wallet and log RPCs also carry identifying data and are never serialized here.
+async fn integrity_diagnostic(state: &AppState) -> Value {
+    let (height, status, writes_pending) = match &state.headers {
+        Some(chain) => {
+            let (height, _, status) = chain.tip().await;
+            (Some(height), status, Some(chain.pending_writes()))
+        }
+        None => (None, SyncState::Offline, None),
+    };
+    #[derive(Default, serde::Serialize)]
+    struct ScanCounts {
+        synced: usize,
+        scanning: usize,
+        queued: usize,
+        filling: usize,
+        invalid_chain: usize,
+        persistence_error: usize,
+    }
+    let mut scans = ScanCounts::default();
+    for engine in engines(state).await {
+        let count = match engine.scan_state().await {
+            ScanState::Synced { .. } => &mut scans.synced,
+            ScanState::Scanning { .. } => &mut scans.scanning,
+            ScanState::Queued(_) => &mut scans.queued,
+            ScanState::Filling(_) => &mut scans.filling,
+            ScanState::Failed(SyncProblem::InvalidChain) => &mut scans.invalid_chain,
+            ScanState::Failed(SyncProblem::Persistence) => &mut scans.persistence_error,
+        };
+        *count += 1;
+    }
+    let node_mode = if state.peer_book.own_node.is_some() {
+        "exclusive"
+    } else if state.peer_book.preferred.is_some() {
+        "preferred"
+    } else {
+        "automatic"
+    };
+    let filters = filter_store_info(state);
+    json!({
+        "schema_version": 1,
+        "nido_version": env!("CARGO_PKG_VERSION"),
+        "network": state.network_kind,
+        "headers": { "height": height, "state": status, "writes_pending": writes_pending },
+        "filter_store": { "enabled": filters["enabled"], "tip_height": filters["tip"] },
+        "connection": { "node_mode": node_mode, "tor_mode": tor_level(state) },
+        "wallet_scan_counts": scans,
+    })
 }
 
 /// File in the data dir with the most it ever took: bytes and UNIX seconds, one line.
@@ -1147,6 +1201,37 @@ pub async fn dispatch(
                 .map(|e| e.start_height());
             Ok(json!({ "wallet": id, "from": from }))
         }
+        // A web page downloads the JSON or copies it. The desktop WebView asks the
+        // service to write the same JSON in Downloads, under a fixed file name.
+        "exportjson" => {
+            let (filename, data) = match param_str(params, 0) {
+                "integrity" => ("nido-integridad.json", integrity_diagnostic(state).await),
+                "node-settings" if state.node_settings_dir.is_some() => {
+                    let settings = state.node_settings.lock().unwrap();
+                    (
+                        "nido-nodos-personal.json",
+                        json!({
+                            "schema_version": 1, "network": state.network_kind,
+                            "exclusive": settings.exclusive, "preferred": settings.preferred, "saved": settings.saved
+                        }),
+                    )
+                }
+                _ => return Err(RpcError::new(-8, "Unknown or unavailable export")),
+            };
+            if params.get(1).and_then(Value::as_bool) != Some(true) {
+                return Ok(data);
+            }
+            if !state.desktop.as_ref().is_some_and(|d| d.supervised) {
+                return Err(RpcError::new(-8, "Download the JSON from the page"));
+            }
+            let dir = crate::desktop::downloads_dir(|k| std::env::var(k).ok())
+                .ok_or_else(|| RpcError::new(-1, "No Downloads folder"))?;
+            let text = serde_json::to_string_pretty(&data)
+                .map_err(|e| RpcError::new(-1, e.to_string()))?;
+            let path = save_download(&dir, filename, &text)
+                .map_err(|e| RpcError::new(-1, e.to_string()))?;
+            Ok(json!({ "path": path }))
+        }
         // Nido's own: the anonymous log, for the page to download.
         "getlogs" => Ok(json!({ "text": anonymous_log(state) })),
         // Nido's own: save the anonymous log in Downloads as the given file name. Only for the
@@ -1160,7 +1245,7 @@ pub async fn dispatch(
             }
             let dir = crate::desktop::downloads_dir(|k| std::env::var(k).ok())
                 .ok_or_else(|| RpcError::new(-1, "No Downloads folder"))?;
-            let path = save_log(&dir, param_str(params, 0), &anonymous_log(state))
+            let path = save_download(&dir, param_str(params, 0), &anonymous_log(state))
                 .map_err(|e| RpcError::new(-1, e.to_string()))?;
             Ok(json!({ "path": path }))
         }
@@ -3110,6 +3195,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn integrity_export_only_contains_public_status_and_aggregate_scan_counts() {
+        use crate::own_node::OwnNode;
+        let directory = vault_dir("private-diagnostic");
+        let node = OwnNode {
+            host: "private-host.example".into(),
+            port: 19444,
+        };
+        let mut state = AppState::with_peer_book(
+            "regtest",
+            "secret-user",
+            "secret-password",
+            crate::peer_book::PeerBook::restricted(node.clone()),
+            None,
+            Some(directory.clone()),
+            Some("127.0.0.1:39050".parse().unwrap()),
+        );
+        state.node_settings_dir = Some(directory.clone());
+        *state.node_settings.lock().unwrap() = crate::own_node::Settings {
+            exclusive: Some(node.clone()),
+            preferred: None,
+            saved: vec![node.clone()],
+        };
+        state.create_wallet("private-wallet-name");
+        let mut descriptors = account(12, 0, json!(125));
+        for d in &mut descriptors {
+            d["range"] = json!(4);
+        }
+        dispatch(
+            &state,
+            Some("private-wallet-name"),
+            "importdescriptors",
+            &json!([descriptors]),
+        )
+        .await
+        .unwrap();
+        let engine = engines(&state).await.pop().unwrap();
+        engine.begin_gap(173);
+        let status = dispatch(&state, None, "exportjson", &json!(["integrity"]))
+            .await
+            .unwrap();
+        assert_eq!(
+            status,
+            json!({
+                "schema_version": 1, "nido_version": env!("CARGO_PKG_VERSION"), "network": "regtest",
+                "headers": {"height": null, "state":"offline", "writes_pending":null},
+                "filter_store": {"enabled":false,"tip_height":null},
+                "connection":{"node_mode":"exclusive", "tor_mode":"proxy"},
+                "wallet_scan_counts":{"synced":0,"scanning":0,"queued":1,"filling":0,"invalid_chain":0,"persistence_error":0}
+            })
+        );
+        let personal = dispatch(&state, None, "exportjson", &json!(["node-settings"]))
+            .await
+            .unwrap();
+        assert_eq!(
+            personal,
+            json!({
+                "schema_version":1, "network":"regtest", "exclusive": node, "preferred":null, "saved":[node]
+            })
+        );
+        assert_eq!(
+            dispatch(&state, None, "exportjson", &json!(["integrity", true]))
+                .await
+                .unwrap_err()
+                .code,
+            -8
+        );
+        assert_eq!(
+            dispatch(&state, None, "exportjson", &json!(["logs"]))
+                .await
+                .unwrap_err()
+                .code,
+            -8
+        );
+        std::fs::remove_dir_all(directory).unwrap();
+    }
+
+    #[tokio::test]
     async fn the_page_gets_the_anonymous_log_and_only_the_app_saves_it() {
         let dir = vault_dir("registro");
         std::fs::write(
@@ -3144,14 +3306,14 @@ mod tests {
     #[test]
     fn a_saved_log_never_replaces_a_file_nor_leaves_its_folder() {
         let dir = vault_dir("descargas");
-        let first = save_log(&dir, "nido-registro-2026-11-09.log", "uno").unwrap();
-        let second = save_log(&dir, "nido-registro-2026-11-09.log", "dos").unwrap();
+        let first = save_download(&dir, "nido-registro-2026-11-09.log", "uno").unwrap();
+        let second = save_download(&dir, "nido-registro-2026-11-09.log", "dos").unwrap();
         assert_eq!(first, dir.join("nido-registro-2026-11-09.log"));
         assert_eq!(second, dir.join("nido-registro-2026-11-09-2.log"));
         assert_eq!(std::fs::read_to_string(&first).unwrap(), "uno");
         assert_eq!(std::fs::read_to_string(&second).unwrap(), "dos");
         for name in ["../fuera.log", "a/b.log", "", ".log"] {
-            assert!(save_log(&dir, name, "x").is_err(), "{name}");
+            assert!(save_download(&dir, name, "x").is_err(), "{name}");
         }
         std::fs::remove_dir_all(&dir).unwrap();
     }
