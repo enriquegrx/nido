@@ -236,16 +236,36 @@ impl AppState {
     /// Record imported descriptors. Re-importing a descriptor already present (Sparrow
     /// does this to request a rescan from an earlier birthday) replaces its entry, so
     /// listdescriptors reports the latest timestamp instead of a duplicate.
-    pub fn import_descriptors(&self, name: &str, descs: Vec<Value>) {
+    pub fn import_descriptors(&self, name: &str, descs: Vec<Value>) -> std::io::Result<()> {
+        use crate::wallet_scan::DescriptorRange;
         let mut wallets = self.wallets.lock().unwrap();
-        let list = wallets.entry(name.to_string()).or_default();
-        for d in descs {
+        let mut next = wallets.clone();
+        let list = next.entry(name.to_string()).or_default();
+        for mut d in descs {
             match list.iter().position(|e| e.get("desc") == d.get("desc")) {
-                Some(pos) => list[pos] = d,
+                Some(pos) => {
+                    // Re-imports may widen the interval. Never forget scripts (or an
+                    // earlier birthday) that another import already asked us to watch.
+                    let previous = &list[pos];
+                    if d.get("range").is_some() || previous.get("range").is_some() {
+                        if let (Ok(old), Ok(new)) = (DescriptorRange::from_entry(previous), DescriptorRange::from_entry(&d)) {
+                            let covered = old.union(new);
+                            d["range"] = json!([covered.start, covered.end]);
+                        }
+                    }
+                    if let Some(ts) = previous["timestamp"].as_i64() {
+                        if d["timestamp"].as_i64().is_none_or(|t| ts < t) {
+                            d["timestamp"] = json!(ts);
+                        }
+                    }
+                    list[pos] = d;
+                }
                 None => list.push(d),
             }
         }
-        self.save_wallets(&wallets);
+        self.write_wallets(&next)?;
+        *wallets = next;
+        Ok(())
     }
 
     /// The Core wallets and their imported descriptors, as `create_wallet` and
@@ -273,14 +293,15 @@ impl AppState {
     }
 
     fn save_wallets(&self, wallets: &HashMap<String, Vec<Value>>) {
-        let Some(path) = self.wallets_path() else { return };
-        let tmp = path.with_extension("json.tmp");
-        let saved = serde_json::to_string(wallets)
-            .map_err(std::io::Error::other)
-            .and_then(|json| crate::vault::write_atomically(&tmp, &path, json));
-        if let Err(e) = saved {
-            tracing::warn!("no se pudieron guardar las wallets en {path:?}: {e}");
+        if let Err(e) = self.write_wallets(wallets) {
+            tracing::warn!("no se pudieron guardar las wallets: {e}");
         }
+    }
+
+    fn write_wallets(&self, wallets: &HashMap<String, Vec<Value>>) -> std::io::Result<()> {
+        let Some(path) = self.wallets_path() else { return Ok(()) };
+        let json = serde_json::to_string(wallets).map_err(std::io::Error::other)?;
+        crate::vault::write_atomically(&path.with_extension("json.tmp"), &path, json)
     }
 }
 
@@ -319,7 +340,7 @@ mod tests {
         vault.set_password(Some("secreta"), None).unwrap();
         let desc = serde_json::json!({"desc": "wpkh(xpub-de-prueba/0/*)", "internal": false});
         AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None)
-            .import_descriptors("cormorant", vec![desc.clone()]);
+            .import_descriptors("cormorant", vec![desc.clone()]).unwrap();
         let raw = String::from_utf8_lossy(&std::fs::read(dir.join("core-wallets.json")).unwrap()).to_string();
         assert!(!raw.contains("xpub-de-prueba") && !raw.contains("cormorant"));
 

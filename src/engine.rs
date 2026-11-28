@@ -22,7 +22,9 @@ use bdk_wallet::{ChangeSet, KeychainKind, Wallet};
 use tokio::sync::Mutex;
 
 use crate::tor_p2p::TorP2p;
-use crate::wallet_scan::WalletScan;
+use crate::wallet_scan::{ScanRanges, WalletScan};
+#[cfg(test)]
+use crate::wallet_scan::DescriptorRange;
 
 /// Addresses per keychain whose scripts we watch for unconfirmed (mempool) payments.
 const GOSSIP_LOOKAHEAD: usize = 100;
@@ -147,10 +149,9 @@ pub struct Engine {
     /// Where the scan of this wallet starts: the birthday checkpoint for a recovery,
     /// a few blocks below the last checkpoint of a loaded state or of a synced wallet.
     scan_from: std::sync::Mutex<HashCheckpoint>,
-    /// Scripts checked while recovering: this many past the last revealed one.
-    range: u32,
-    /// Whether filters are checked against the whole recovery range, or only the
-    /// lookahead of a wallet synced before.
+    /// Inclusive imported intervals for the receive and change descriptor.
+    ranges: ScanRanges,
+    /// Whether the scanner is replaying wallet history from its birthday.
     recovering: AtomicBool,
     persist: Option<Persist>,
     /// Set by `shutdown` so a replaced wallet stops applying and persisting updates.
@@ -202,7 +203,7 @@ pub struct SavedScan {
     pub blocks: Vec<BlockHash>,
     /// Where the pass started: the wallet starts there again if the checkpoint cannot be used.
     pub from: HashCheckpoint,
-    /// Whether the pass checks the whole recovery range of scripts.
+    /// Whether this pass is replaying wallet history.
     pub recovering: bool,
 }
 
@@ -247,13 +248,13 @@ struct Persist {
 impl Engine {
     /// Build the wallet from the external/change descriptors, loading its saved state if
     /// there is one that covers `start_cp`, else recovering from `start_cp` (a birthday
-    /// checkpoint, or genesis) with `range` scripts per keychain.
+    /// checkpoint, or genesis) with the imported range of each keychain.
     pub fn open(
         external: &str,
         change: &str,
         network: Network,
         start_cp: HashCheckpoint,
-        range: u32,
+        ranges: ScanRanges,
         data_dir: Option<&Path>,
         link: Arc<ScanLink>,
     ) -> Result<Engine> {
@@ -265,27 +266,36 @@ impl Engine {
         // A persisted state only covers history from the height its scan started at. If
         // the requested start is earlier (the user set an earlier birthday), discard it
         // and recover from the new start instead.
-        let requested = start_cp.height;
         let persisted_start = persist_path.as_deref().and_then(read_start_height);
-        let mut resume = persist_path.as_ref().map(|p| p.exists()).unwrap_or(false);
-        if let Some(h) = persisted_start {
-            if resume && needs_rescan(h, requested) {
-                tracing::info!("birthday anterior ({requested} < {h}); descarto el estado y recupero");
-                resume = false;
-            }
+        let mut resume = persist_path.as_ref().is_some_and(|p| p.exists());
+        // A pre-range checkpoint or an expanded interval has unexamined history. Keep the
+        // BDK graph, including known transactions, but replay the filters from the birthday.
+        let old_ranges = persist_path.as_deref().and_then(read_meta)
+            .and_then(|meta| serde_json::from_value::<ScanRanges>(meta.get("ranges")?.clone()).ok());
+        let replay = resume && !old_ranges.is_some_and(|old| old.into_iter().zip(ranges).all(|(a, b)| a.covers(b)));
+        let start_cp = if replay && persisted_start.is_none_or(|h| h < start_cp.height) {
+            // A repeated "now" can resolve later than the original birthday. Old files only
+            // store its height, so use a known earlier checkpoint when its hash is unknown.
+            crate::headers::floor_checkpoint(external, network)
+        } else {
+            start_cp
+        };
+        let requested = start_cp.height;
+        if !replay && persisted_start.is_some_and(|h| needs_rescan(h, requested)) {
+            resume = false;
         }
         // A pass stopped halfway: the saved wallet holds what it applied, the checkpoint
         // where it was. Dropped with the state it belongs to.
-        let checkpoint = if resume { persist_path.as_deref().and_then(read_checkpoint) } else { None };
+        let checkpoint = if resume && !replay { persist_path.as_deref().and_then(read_checkpoint) } else { None };
         // One that cannot be read says the wallet was in a pass without saying where: recover it.
-        if resume && checkpoint.is_none() && persist_path.as_deref().is_some_and(has_checkpoint) {
+        if resume && !replay && checkpoint.is_none() && persist_path.as_deref().is_some_and(has_checkpoint) {
             tracing::info!("punto de control ilegible en el estado guardado; recupero de cero");
             resume = false;
         }
         // A wallet saved while filling its stretch below the shared scan lacks part of
         // that stretch, and spends in later blocks of outputs from it: recover it again, or go
         // on from the fill's checkpoint, checking every filter from there up to the tip.
-        if resume && checkpoint.is_none() && persist_path.as_deref().is_some_and(read_gap_pending) {
+        if resume && !replay && checkpoint.is_none() && persist_path.as_deref().is_some_and(read_gap_pending) {
             tracing::info!("relleno sin terminar en el estado guardado; recupero de cero");
             resume = false;
         }
@@ -315,12 +325,12 @@ impl Engine {
         }
         // A loaded state keeps its original start; a state from before start heights were
         // recorded is assumed to cover the requested start.
-        let start_height = if loaded { persisted_start.unwrap_or(requested) } else { requested };
+        let start_height = if loaded && !replay { persisted_start.unwrap_or(requested) } else { requested };
         // A wallet that starts a recovery is marked as in a pass from the start, with nothing
         // checked yet: stopped before its first checkpoint, it recovers again, rather than
         // being loaded as a wallet synced before.
         let saved = match saved.filter(|_| loaded) {
-            None if !loaded && persist_path.is_some() => {
+            None if (!loaded || replay) && persist_path.is_some() => {
                 Some(SavedScan { next: start_cp.height, blocks: Vec::new(), from: start_cp, recovering: true })
             }
             saved => saved,
@@ -337,7 +347,7 @@ impl Engine {
             if let Err(e) = persist_changeset(p, &full_cs) {
                 tracing::warn!("no se pudo persistir estado inicial en {p:?}: {e}");
             }
-            if let Err(e) = write_meta(p, start_height, false, saved.as_ref(), first_sync) {
+            if let Err(e) = write_meta(p, start_height, ranges, false, saved.as_ref(), first_sync) {
                 tracing::warn!("no se pudo persistir la altura de inicio en {p:?}: {e}");
             }
         }
@@ -383,7 +393,7 @@ impl Engine {
             started: Instant::now(),
             start_height,
             scan_from: std::sync::Mutex::new(scan_from),
-            range,
+            ranges,
             recovering: AtomicBool::new(recovering),
             persist: persist_path.map(|path| Persist { path, changes: std::sync::Mutex::new(full_cs) }),
             stopped: AtomicBool::new(false),
@@ -439,7 +449,7 @@ impl Engine {
         *self.scan_from.lock().unwrap()
     }
 
-    /// Whether filters are still checked against the whole recovery range.
+    /// Whether the wallet is still recovering its history.
     pub fn is_recovering(&self) -> bool {
         self.recovering.load(Ordering::Relaxed)
     }
@@ -449,15 +459,14 @@ impl Engine {
         &self.gossip_spks
     }
 
-    /// A scan of this wallet as it is now, checking the recovery range until the wallet
-    /// was synced once, and its lookahead after.
+    pub fn ranges(&self) -> ScanRanges {
+        self.ranges
+    }
+
+    /// Watch the imported interval during the first scan and on every subsequent sync.
     pub async fn scan(&self) -> WalletScan {
         let w = self.wallet.lock().await;
-        if self.recovering.load(Ordering::Relaxed) {
-            WalletScan::recovery(&w, self.range)
-        } else {
-            WalletScan::from_last_checkpoint(&w)
-        }
+        WalletScan::new(&w, self.ranges)
     }
 
     /// A few blocks below the wallet's tip: where a node scanning for it starts next.
@@ -465,8 +474,7 @@ impl Engine {
         walk_back(&*self.wallet.lock().await)
     }
 
-    /// Resume the scan of a synced wallet a few blocks below its tip, checking only its
-    /// lookahead from then on. Returns the new start.
+    /// Resume the scan of a synced wallet a few blocks below its tip.
     pub async fn resume_from_tip(&self) -> HashCheckpoint {
         let cp = walk_back(&*self.wallet.lock().await);
         self.recovering.store(false, Ordering::Relaxed);
@@ -545,7 +553,7 @@ impl Engine {
         if !marked {
             let from = self.scan_from();
             let start = SavedScan { next: from.height, blocks: Vec::new(), from, recovering: self.is_recovering() };
-            write_meta(&p.path, self.start_height, self.gap().is_some(), Some(&start), self.first_sync_now())?;
+            write_meta(&p.path, self.start_height, self.ranges, self.gap().is_some(), Some(&start), self.first_sync_now())?;
             *self.saved.lock().unwrap() = Some(start);
         }
         // Kept as what is saved from now on, though the wallet in memory does not have it yet:
@@ -669,7 +677,7 @@ impl Engine {
         }
         let Some(p) = &self.persist else { return false };
         let saved = self.saved.lock().unwrap().clone();
-        match write_meta(&p.path, self.start_height, self.gap().is_some(), saved.as_ref(), self.first_sync_now()) {
+        match write_meta(&p.path, self.start_height, self.ranges, self.gap().is_some(), saved.as_ref(), self.first_sync_now()) {
             Ok(()) => true,
             Err(e) => {
                 tracing::warn!("no se pudo persistir la altura de inicio en {:?}: {e}", p.path);
@@ -1301,8 +1309,8 @@ fn has_checkpoint(path: &Path) -> bool {
 
 /// Write the meta whole: its start height, whether its gap is pending, its checkpoint, and
 /// how long its first sync took or has taken so far.
-fn write_meta(path: &Path, start_height: u32, gap_pending: bool, checkpoint: Option<&SavedScan>, first_sync: FirstSync) -> Result<()> {
-    let mut meta = serde_json::json!({ "start_height": start_height, "gap_pending": gap_pending });
+fn write_meta(path: &Path, start_height: u32, ranges: ScanRanges, gap_pending: bool, checkpoint: Option<&SavedScan>, first_sync: FirstSync) -> Result<()> {
+    let mut meta = serde_json::json!({ "start_height": start_height, "ranges": ranges, "gap_pending": gap_pending });
     match first_sync {
         FirstSync::Pending { secs } => meta["sync_secs"] = serde_json::json!(secs),
         FirstSync::Done { secs, tor } => meta["first_sync"] = serde_json::json!({ "secs": secs, "tor": tor }),
@@ -1429,7 +1437,7 @@ mod tests {
             &format!("wpkh({xpub}/1/*)"),
             Network::Regtest,
             HashCheckpoint::from_genesis(Network::Regtest),
-            10,
+            [DescriptorRange { start: 0, end: 9 }; 2],
             None,
             link.clone(),
         )
@@ -1464,7 +1472,7 @@ mod tests {
             &format!("wpkh({xpub}/1/*)"),
             Network::Regtest,
             HashCheckpoint::from_genesis(Network::Regtest),
-            10,
+            [DescriptorRange { start: 0, end: 9 }; 2],
             None,
             Arc::new(ScanLink::default()),
         )
@@ -1538,10 +1546,10 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let p = dir.join("abcdef0123456789.json");
         assert_eq!(read_start_height(&p), None, "no meta file yet");
-        write_meta(&p, 240_000, false, None, FirstSync::Unknown).unwrap();
+        write_meta(&p, 240_000, [DescriptorRange { start: 0, end: 9 }; 2], false, None, FirstSync::Unknown).unwrap();
         assert_eq!(read_start_height(&p), Some(240_000));
         assert!(!read_gap_pending(&p));
-        write_meta(&p, 240_000, true, None, FirstSync::Unknown).unwrap();
+        write_meta(&p, 240_000, [DescriptorRange { start: 0, end: 9 }; 2], true, None, FirstSync::Unknown).unwrap();
         assert_eq!(read_start_height(&p), Some(240_000));
         assert!(read_gap_pending(&p), "a wallet saved mid-fill is recovered again");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1554,7 +1562,7 @@ mod tests {
         let vault = crate::vault::Vault::open(dir.clone(), vec![dir.clone()]);
         vault.set_password(Some("secreta"), None).unwrap();
         let p = dir.join("abcdef0123456789.json");
-        write_meta(&p, 240_000, false, None, FirstSync::Unknown).unwrap();
+        write_meta(&p, 240_000, [DescriptorRange { start: 0, end: 9 }; 2], false, None, FirstSync::Unknown).unwrap();
         persist_changeset(&p, &ChangeSet::default()).unwrap();
         for file in [p.clone(), meta_path(&p)] {
             let raw = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).to_string();
@@ -1614,7 +1622,7 @@ mod tests {
         let path = engine.persist.as_ref().unwrap().path.clone();
         drop(engine);
         // Stopped after 100 s of a first sync that had not finished.
-        write_meta(&path, 0, false, None, FirstSync::Pending { secs: 100 }).unwrap();
+        write_meta(&path, 0, [DescriptorRange { start: 0, end: 9 }; 2], false, None, FirstSync::Pending { secs: 100 }).unwrap();
         let FirstSync::Pending { secs } = saved_engine(&dir).first_sync_now() else { panic!("not pending") };
         assert!((100..110).contains(&secs), "{secs}");
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1627,7 +1635,7 @@ mod tests {
         let path = engine.persist.as_ref().unwrap().path.clone();
         drop(engine);
         // The meta as an earlier Nido wrote it.
-        write_meta(&path, 0, false, None, FirstSync::Unknown).unwrap();
+        write_meta(&path, 0, [DescriptorRange { start: 0, end: 9 }; 2], false, None, FirstSync::Unknown).unwrap();
         let engine = saved_engine(&dir);
         engine.apply_update(bdk_wallet::Update::default()).await;
         assert_eq!(engine.first_sync_now(), FirstSync::Unknown, "a later sync is not its first");
@@ -1645,7 +1653,7 @@ mod tests {
             &format!("wpkh({xpub}/1/*)"),
             Network::Regtest,
             HashCheckpoint::from_genesis(Network::Regtest),
-            10,
+            [DescriptorRange { start: 0, end: 9 }; 2],
             Some(dir),
             Arc::new(ScanLink::default()),
         )
@@ -1710,6 +1718,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn legacy_range_replays_from_birth_and_keeps_the_existing_balance() {
+        let dir = temp_dir("replay-old-range");
+        let engine = saved_engine(&dir);
+        engine.apply_update(payment_at(&engine, 0, 50).await).await;
+        let path = engine.persist.as_ref().unwrap().path.clone();
+        drop(engine);
+        let mut meta = read_meta(&path).unwrap();
+        meta.as_object_mut().unwrap().remove("ranges");
+        std::fs::write(meta_path(&path), meta.to_string()).unwrap();
+        let restored = saved_engine(&dir);
+        assert_eq!(restored.balance_sat().await, 50_000);
+        assert!(restored.is_recovering());
+        assert_eq!(restored.scan_from(), HashCheckpoint::from_genesis(Network::Regtest));
+        assert!(restored.take_resume().is_none());
+        restored.apply_update(bdk_wallet::Update::default()).await;
+        drop(restored);
+        assert!(!saved_engine(&dir).is_recovering(), "range migration is performed once");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn a_wallet_saved_without_a_checkpoint_is_loaded_as_before() {
         let dir = temp_dir("no-checkpoint");
         let engine = saved_engine(&dir);
@@ -1718,7 +1747,7 @@ mod tests {
 
         let engine = saved_engine(&dir);
         assert!(engine.take_resume().is_none());
-        assert!(!engine.is_recovering(), "a wallet synced before checks its lookahead");
+        assert!(!engine.is_recovering(), "a wallet synced before resumes near its tip");
         assert_eq!(engine.scan_from(), engine.near_tip().await, "it goes on from its last checkpoint");
         assert_eq!(engine.balance_sat().await, 50_000);
         std::fs::remove_dir_all(&dir).unwrap();
@@ -1871,7 +1900,7 @@ mod tests {
             from: HashCheckpoint::new(7, BlockHash::hash(b"from")),
             recovering: true,
         };
-        write_meta(&p, 5, false, Some(&saved), FirstSync::Unknown).unwrap();
+        write_meta(&p, 5, [DescriptorRange { start: 0, end: 9 }; 2], false, Some(&saved), FirstSync::Unknown).unwrap();
         assert_eq!(read_checkpoint(&p), Some(saved));
         assert_eq!(read_start_height(&p), Some(5));
         let left: Vec<_> = std::fs::read_dir(&dir).unwrap().map(|e| e.unwrap().file_name()).collect();
@@ -1907,7 +1936,7 @@ pub(crate) mod rbf_support {
             &format!("wpkh({xpub}/1/*)"),
             Network::Regtest,
             HashCheckpoint::from_genesis(Network::Regtest),
-            10,
+            [DescriptorRange { start: 0, end: 9 }; 2],
             None,
             Arc::new(ScanLink::default()),
         )

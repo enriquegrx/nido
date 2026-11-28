@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use crate::engine::{Engine, ScanState, TxInfo};
 use crate::headers::Birthday;
 use crate::state::{canonical_desc, AppState};
+use crate::wallet_scan::DescriptorRange;
 
 #[derive(Debug)]
 pub struct RpcError {
@@ -347,7 +348,9 @@ pub async fn restore_wallets(state: &AppState) {
         tracing::info!("wallet {name} recuperada del disco con {} wallets", pairs.len());
         let wanted = pairs.len();
         for pair in pairs {
-            maybe_start_engine(state, &pair).await;
+            if let Err(e) = maybe_start_engine(state, &pair).await {
+                tracing::warn!(target: crate::logs::SAFE, "una wallet no arrancó: {}", without_keys(&e.message));
+            }
         }
         // Said in the anonymous log too: a wallet that does not come back is otherwise seen
         // nowhere once the wallets are encrypted.
@@ -382,6 +385,46 @@ fn without_keys(text: &str) -> String {
     out
 }
 
+/// Validate every request before any user-supplied descriptor is persisted. Sparrow also
+/// includes an inactive addr() descriptor as metadata alongside the two ranged keychains.
+fn validate_import(entry: &Value, network: Network) -> Result<(), RpcError> {
+    use bdk_wallet::descriptor::{calc_checksum, IntoWalletDescriptor};
+    let desc = entry.get("desc").and_then(Value::as_str)
+        .ok_or_else(|| RpcError::new(-5, "Missing descriptor"))?;
+    if entry["timestamp"] != "now" && entry["timestamp"].as_u64().is_none_or(|t| t > i64::MAX as u64) {
+        return Err(RpcError::new(-8, "timestamp must be a non-negative UNIX time or now"));
+    }
+    for flag in ["internal", "active"] {
+        if entry.get(flag).is_some_and(|v| !v.is_boolean()) {
+            return Err(RpcError::new(-8, format!("{flag} must be a boolean")));
+        }
+    }
+    if desc.starts_with("addr(") {
+        let (body, checksum) = desc.split_once('#').map_or((desc, None), |(d, c)| (d, Some(c)));
+        let address = body.strip_prefix("addr(").and_then(|s| s.strip_suffix(')'))
+            .and_then(|s| s.parse::<bdk_wallet::bitcoin::Address<_>>().ok());
+        if !address.is_some_and(|a| a.is_valid_for_network(network))
+            || checksum.is_some_and(|c| calc_checksum(body).ok().as_deref() != Some(c))
+            || entry.get("range").is_some() || entry["active"] == true {
+            return Err(RpcError::new(-5, "Invalid inactive address descriptor for this network"));
+        }
+        return Ok(());
+    }
+    DescriptorRange::from_entry(entry).map_err(|e| RpcError::new(-8, e))?;
+    let invalid = || RpcError::new(-5, "Expected a watch-only receive/change descriptor valid for this network");
+    let secp = bdk_wallet::bitcoin::secp256k1::Secp256k1::new();
+    let (parsed, keys) = desc.into_wallet_descriptor(&secp, network.into()).map_err(|_| invalid())?;
+    let suffix = if entry["internal"] == true { "/1/*" } else { "/0/*" };
+    if !keys.is_empty() || !parsed.has_wildcard() || !desc.contains(suffix) {
+        return Err(invalid());
+    }
+    // Use the same descriptor checks as the actual wallet, including the miniscript
+    // sanity checks and restrictions on hardened children and multipath descriptors.
+    bdk_wallet::Wallet::create_single(parsed).network(network).lookahead(1)
+        .create_wallet_no_persist().map_err(|_| invalid())?;
+    Ok(())
+}
+
 /// The imported entries as external and change pairs, one per Sparrow wallet: the change
 /// descriptor is the external one with `/1/*` for `/0/*`, keys of a `sortedmulti` in any order.
 fn descriptor_pairs(entries: &[Value]) -> Vec<Vec<Value>> {
@@ -402,16 +445,19 @@ fn descriptor_pairs(entries: &[Value]) -> Vec<Vec<Value>> {
 /// exists for this external descriptor (dedup across repeated imports / multiple wallets).
 /// A re-import with an earlier birthday (Sparrow's "Scan for previous transactions?")
 /// replaces the wallet with one that recovers from the earlier checkpoint.
-async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
+async fn maybe_start_engine(state: &AppState, entries: &[Value]) -> Result<(), RpcError> {
     let (Some(external), Some(change)) = (extract_desc(entries, false), extract_desc(entries, true))
     else {
-        tracing::warn!(target: crate::logs::SAFE, "importdescriptors sin par externo+cambio rangeado; motor no arrancado");
-        return;
+        return Err(RpcError::new(-4, "Missing external/change descriptor pair"));
     };
+    let interval = |desc: &str| entries.iter().find(|e| e["desc"] == desc)
+        .and_then(|e| DescriptorRange::from_entry(e).ok())
+        .ok_or_else(|| RpcError::new(-8, "Invalid saved descriptor range"));
+    let mut ranges = [interval(&external)?, interval(&change)?];
 
     // Waits for the header chain to reach the tip; Cormorant sets no read timeout
     // on importdescriptors, as Core's import also blocks while it rescans.
-    let cp = compute_checkpoint(state, entries, &external).await;
+    let mut cp = compute_checkpoint(state, entries, &external).await;
 
     // One write lock for check + replace + add, so concurrent imports of the same
     // descriptor cannot add two wallets.
@@ -419,12 +465,22 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
     // Removed (removewallet) while this import waited for the lock: it stays removed.
     let kept = state.all_descriptors().iter().any(|e| e.get("desc").and_then(Value::as_str) == Some(external.as_str()));
     if !kept {
-        return;
+        return Err(RpcError::no_wallet());
     }
     if let Some(pos) = guard.iter().position(|e| e.external() == external) {
         let current = guard[pos].start_height();
-        if !crate::engine::needs_rescan(current, cp.height) {
-            return;
+        let old_ranges = guard[pos].ranges();
+        for (range, old) in ranges.iter_mut().zip(old_ranges) {
+            *range = range.union(old);
+        }
+        if !crate::engine::needs_rescan(current, cp.height) && ranges == old_ranges {
+            return Ok(());
+        }
+        if cp.height > current {
+            cp = match &state.headers {
+                Some(headers) => headers.block_hash(current).await.map(|hash| HashCheckpoint::new(current, hash)),
+                None => None,
+            }.unwrap_or_else(|| crate::headers::floor_checkpoint(&external, state.network_kind));
         }
         tracing::info!("re-escaneo pedido: altura de inicio {current} -> {}", cp.height);
         let old = guard.remove(pos);
@@ -437,7 +493,7 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
         &change,
         state.network_kind,
         cp,
-        SCAN_RANGE,
+        ranges,
         state.data_dir.as_deref(),
         state.scanner.link(),
     ) {
@@ -446,11 +502,9 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
             guard.push(eng.clone());
             state.scanner.join(eng, state.headers.clone());
             tracing::info!("motor Kyoto arrancado ({} en total) external={external}", guard.len());
+            Ok(())
         }
-        Err(e) => {
-            tracing::error!("no se pudo arrancar el motor: {e}");
-            tracing::warn!(target: crate::logs::SAFE, "una wallet no arrancó: {}", without_keys(&e.to_string()));
-        }
+        Err(e) => Err(RpcError::new(-4, format!("Wallet could not start: {}", without_keys(&e.to_string())))),
     }
 }
 
@@ -526,9 +580,6 @@ fn dir_size(dir: &std::path::Path) -> u64 {
         })
         .sum()
 }
-
-/// Address lookahead of each keychain while scanning.
-const SCAN_RANGE: u32 = 1000;
 
 /// What the interface's lock screen asks a locked Nido: everything else waits for the password.
 const ALLOWED_WHILE_LOCKED: [&str; 5] = ["getappinfo", "unlockwallets", "forgetwallets", "setzoom", "stop"];
@@ -819,7 +870,7 @@ pub async fn dispatch(
             let Some(pair) = descriptor_pairs(&entries).into_iter().next() else {
                 return Err(RpcError::new(-4, "This wallet cannot be scanned again: import it again from Sparrow"));
             };
-            maybe_start_engine(state, &pair).await;
+            maybe_start_engine(state, &pair).await?;
             let from = engines(state).await.iter().find(|e| e.id() == id).map(|e| e.start_height());
             Ok(json!({ "wallet": id, "from": from }))
         }
@@ -1247,33 +1298,62 @@ pub async fn dispatch(
                 .descriptors(w)
                 .iter()
                 .map(|e| {
-                    let range = e.get("range").and_then(Value::as_u64).unwrap_or(1000);
-                    json!({
+                    let mut info = json!({
                         "desc": e.get("desc").cloned().unwrap_or(Value::Null),
                         "timestamp": e.get("timestamp").and_then(Value::as_u64).unwrap_or(0),
                         "active": e.get("active").and_then(Value::as_bool).unwrap_or(false),
                         "internal": e.get("internal").and_then(Value::as_bool).unwrap_or(false),
-                        "range": [0, range],
-                        "next": 0,
-                    })
+                    });
+                    if e["desc"].as_str().is_some_and(|d| d.contains("/*")) {
+                        if let Ok(range) = DescriptorRange::from_entry(e) {
+                            info["range"] = json!([range.start, range.end]);
+                            info["next"] = json!(range.start);
+                        }
+                    }
+                    info
                 })
                 .collect();
             Ok(json!({"wallet_name": w, "descriptors": descs}))
         }
         "importdescriptors" => {
             let w = require_wallet(state, wallet)?;
-            let entries = params.get(0).and_then(Value::as_array).cloned().unwrap_or_default();
-            let count = entries.len();
-            state.import_descriptors(w, entries.clone());
-            // Sparrow imports every account of the wallets it opens in one call.
-            let pairs = descriptor_pairs(&entries);
-            if pairs.is_empty() {
-                maybe_start_engine(state, &entries).await;
+            let entries = params.get(0).and_then(Value::as_array)
+                .ok_or_else(|| RpcError::new(-8, "Expected an array of descriptor requests"))?;
+            let mut valid = Vec::new();
+            let mut results = Vec::with_capacity(entries.len());
+            for entry in entries {
+                match validate_import(entry, state.network_kind) {
+                    Ok(()) => {
+                        valid.push(entry.clone());
+                        let warning = if entry["desc"].as_str().is_some_and(|d| d.starts_with("addr(")) {
+                            "Stored as an auxiliary Sparrow address. Standalone address scanning is unsupported."
+                        } else {
+                            "Descriptor stored. Scanning starts when its matching receive/change descriptor is imported."
+                        };
+                        results.push(json!({"success": true, "warnings": [warning]}));
+                    }
+                    Err(e) => results.push(json!({"success": false, "error": {"code": e.code, "message": e.message}})),
+                }
             }
-            for pair in pairs {
-                maybe_start_engine(state, &pair).await;
+            if !valid.is_empty() {
+                state.import_descriptors(w, valid).map_err(|e| RpcError::new(-4, format!("Could not save descriptors: {e}")))?;
             }
-            Ok(Value::Array((0..count).map(|_| json!({"success": true})).collect()))
+            // Include descriptors saved by earlier calls. Sparrow can import receive
+            // and change separately, or widen only one side of an existing pair.
+            for pair in descriptor_pairs(&state.descriptors(w)) {
+                let affected: Vec<_> = entries.iter().enumerate()
+                    .filter(|(i, e)| results[*i]["success"] == true && pair.iter().any(|p| p["desc"] == e["desc"]))
+                    .map(|(i, _)| i).collect();
+                if affected.is_empty() { continue; }
+                let status = match maybe_start_engine(state, &pair).await {
+                    Ok(()) => json!({"success": true}),
+                    Err(e) => json!({"success": false, "error": {"code": e.code, "message": e.message}}),
+                };
+                for i in affected {
+                    results[i] = status.clone();
+                }
+            }
+            Ok(Value::Array(results))
         }
 
         // --- sync / history (aggregated across all engines) ---
@@ -1624,7 +1704,7 @@ mod tests {
         ];
         let before = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
         before.create_wallet("cormorant");
-        before.import_descriptors("cormorant", entries.clone());
+        before.import_descriptors("cormorant", entries.clone()).unwrap();
         drop(before);
 
         let after = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
@@ -1651,6 +1731,53 @@ mod tests {
             json!({"desc": format!("wpkh({xpub}/0/*)"), "active": true, "internal": false, "timestamp": ts, "range": 1000}),
             json!({"desc": format!("wpkh({xpub}/1/*)"), "active": true, "internal": true, "timestamp": ts, "range": 1000}),
         ]
+    }
+
+    #[tokio::test]
+    async fn import_reports_each_invalid_request_and_only_persists_valid_entries() {
+        let dir = vault_dir("invalid-import");
+        let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        s.create_wallet("cormorant");
+        let pair = account(7, 0, json!(0));
+        let mut bad_range = pair[1].clone();
+        bad_range["range"] = json!([18, 10]);
+        let invalid = json!({"desc": "wpkh(invalid/1/*)", "internal": true, "timestamp": 0});
+        let imported = dispatch(&s, Some("cormorant"), "importdescriptors",
+            &json!([[pair[0], invalid, bad_range]])).await.unwrap();
+        assert_eq!(imported[0]["success"], true);
+        assert!(imported[0]["warnings"].is_array(), "waiting for change");
+        assert_eq!(imported[1]["error"]["code"], -5);
+        assert_eq!(imported[2]["error"]["code"], -8);
+        assert_eq!(s.restore_wallets()[0].1, vec![pair[0].clone()]);
+        let imported = dispatch(&s, Some("cormorant"), "importdescriptors", &json!([[pair[1]]])).await.unwrap();
+        assert_eq!(imported, json!([{"success": true}]));
+        assert_eq!(engines(&s).await.len(), 1, "change can arrive in a separate call");
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn reimport_widens_one_keychain_without_shrinking_it_later() {
+        let s = state();
+        s.create_wallet("cormorant");
+        let mut pair = account(7, 0, json!(0));
+        pair[0]["range"] = json!([2, 3]);
+        pair[1]["range"] = json!(0);
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair])).await.unwrap();
+        let initial = engines(&s).await[0].clone();
+        assert_eq!(initial.scan().await.scripts().len(), 3);
+        pair[0]["range"] = json!([1, 5]);
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([[pair[0]]])).await.unwrap();
+        let widened = engines(&s).await[0].clone();
+        assert!(!Arc::ptr_eq(&initial, &widened));
+        assert_eq!(widened.scan().await.scripts().len(), 6);
+        widened.resume_from_tip().await;
+        assert_eq!(widened.scan().await.scripts().len(), 6, "future blocks use the same interval");
+        pair[0]["range"] = json!([2, 4]);
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([[pair[0]]])).await.unwrap();
+        let list = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([])).await.unwrap();
+        assert_eq!(list["descriptors"][0]["range"], json!([1, 5]));
+        assert_eq!(list["descriptors"][1]["range"], json!([0, 0]));
+        assert!(Arc::ptr_eq(&widened, &engines(&s).await[0]));
     }
 
     #[tokio::test]
@@ -1909,10 +2036,10 @@ mod tests {
     fn an_account_added_later_takes_the_birthday_of_its_seed() {
         let s = state();
         s.create_wallet("cormorant");
-        s.import_descriptors("cormorant", [account(7, 0, json!(1739948014)), account(9, 0, json!(1600000000))].concat());
+        s.import_descriptors("cormorant", [account(7, 0, json!(1739948014)), account(9, 0, json!(1600000000))].concat()).unwrap();
 
         let one = account(7, 1, json!("now"));
-        s.import_descriptors("cormorant", one.clone());
+        s.import_descriptors("cormorant", one.clone()).unwrap();
         assert_eq!(pair_birthday(&s, &one), Some(Birthday::At(1739948014)), "account 0 of the same seed");
 
         let other = account(8, 1, json!("now"));
@@ -2121,7 +2248,7 @@ mod tests {
             &DESC_A.replace("/0/*", "/1/*"),
             Network::Regtest,
             HashCheckpoint::from_genesis(Network::Regtest),
-            10,
+            [DescriptorRange { start: 0, end: 9 }; 2],
             None,
             s.scanner.link(),
         )
