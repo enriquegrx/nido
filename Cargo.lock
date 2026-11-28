@@ -526,6 +526,7 @@ dependencies = [
 [[package]]
 name = "bip157"
 version = "0.9.0"
+source = "git+https://github.com/enriquegrx/kyoto?rev=2ba6e76272582d12730d0915bd854ca94cebf8d9#2ba6e76272582d12730d0915bd854ca94cebf8d9"
 dependencies = [
  "bip324",
  "bitcoin",
