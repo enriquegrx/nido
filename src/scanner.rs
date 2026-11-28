@@ -227,6 +227,12 @@ impl NodeConfig {
         self.network
     }
 
+    // An explicitly selected node or an isolated regtest can attest alone.
+    // Public filters need agreement before the fastest peer serves the bytes.
+    fn filter_header_quorum(&self) -> u8 {
+        if self.peer_book.own_node.is_some() || self.network == Network::Regtest { 1 } else { 2 }
+    }
+
     /// Record the peer speeds a node reports, until it stops.
     pub fn drain_info(&self, mut info: mpsc::Receiver<Info>) {
         let peer_book = self.peer_book.clone();
@@ -251,6 +257,7 @@ impl NodeConfig {
             offer.through_proxy(self.peer_book.more_onions(&[], peer_book::MORE_ONIONS));
         }
         let mut builder = Builder::new(self.network)
+            .filter_header_quorum(self.filter_header_quorum())
             .retry_whitelist()
             .maximum_connection_time(peer_book::ROTATE_AFTER);
         // Route the P2P sync (and the C3 gossip connection) through a SOCKS5 proxy
@@ -1854,6 +1861,18 @@ mod tests {
         let lowest = lowest_start([cp(600_000), cp(300_000), cp(450_000)].into_iter()).unwrap();
         assert_eq!(lowest.height, 300_000);
         assert!(lowest_start(std::iter::empty()).is_none());
+    }
+
+    #[test]
+    fn public_filter_scans_need_two_voters_even_with_preferred_peers() {
+        let book = Arc::new(PeerBook::open(None, vec!["127.0.0.1".parse().unwrap()]));
+        for network in [Network::Bitcoin, Network::Signet, Network::Testnet, Network::Testnet4] {
+            assert_eq!(NodeConfig::new(network, book.clone(), None, None, None).filter_header_quorum(), 2);
+        }
+        assert_eq!(NodeConfig::new(Network::Regtest, book, None, None, None).filter_header_quorum(), 1);
+        let own = crate::own_node::OwnNode { host: "localhost".into(), port: 8333 };
+        let trusted = Arc::new(PeerBook::restricted(own));
+        assert_eq!(NodeConfig::new(Network::Bitcoin, trusted, None, None, None).filter_header_quorum(), 1);
     }
 
     #[tokio::test]
