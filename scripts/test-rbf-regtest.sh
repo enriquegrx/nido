@@ -102,8 +102,8 @@ for i in $(seq 1 30); do BCLI -rpcwallet=signer gettransaction "$A" >/dev/null 2
 echo "  A=$A"
 
 echo "### 7. B: subida de comisión de A (psbtbumpfee), emitida por Nido"
-B_HEX=$(BCLI -rpcwallet=signer -named psbtbumpfee txid="$A" fee_rate=10 | python3 -I -c "import sys,json; print(json.load(sys.stdin)['psbt'])" \
-  | xargs -I{} $BCLI_BIN -datadir="$TDIR" -rpcwallet=signer walletprocesspsbt {} | python3 -I -c "import sys,json; r=json.load(sys.stdin); print(r.get('hex') or '')")
+B_PSBT=$(BCLI -rpcwallet=signer -named psbtbumpfee txid="$A" fee_rate=10 | python3 -I -c "import sys,json; print(json.load(sys.stdin)['psbt'])")
+B_HEX=$(BCLI -rpcwallet=signer walletprocesspsbt "$B_PSBT" | python3 -I -c "import sys,json; r=json.load(sys.stdin); print(r.get('hex') or '')")
 [ -n "$B_HEX" ] || fail "signer no creó B"
 B=$(SRV /wallet/cormorant "{\"id\":1,\"method\":\"sendrawtransaction\",\"params\":[\"$B_HEX\"]}" | python3 -I -c "import sys,json; print(json.load(sys.stdin)['result'] or '')")
 [ -n "$B" ] || fail "Nido no emitió B"
