@@ -21,16 +21,24 @@ jobs:
       - run: cargo fmt --manifest-path app/Cargo.toml --all -- --check
       - run: cargo clippy --locked --all-targets -- -D warnings
       - run: cargo test --locked --all-targets
-      - name: Install verified Bitcoin Core for regtest
-        run: |
-          mkdir -p bin
-          cd bin
-          release=bitcoin-31.1-x86_64-linux-gnu.tar.gz
-          curl --fail --show-error --location --retry 3 --output "$release" "https://bitcoincore.org/bin/bitcoin-core-31.1/$release"
-          echo "b80d9c3e04da78fb6f0569685673418cf686fadba9042d926d13fb87ff503f9e  $release" | sha256sum --check
-          tar -xf "$release" bitcoin-31.1/bin/bitcoind bitcoin-31.1/bin/bitcoin-cli
       - run: cargo build --locked --bin neutrino
-      - run: bash scripts/test-engine-regtest.sh
-      - run: bash scripts/test-persistence-regtest.sh
-      - run: bash scripts/test-mempool-regtest.sh
-      - run: bash scripts/test-rbf-regtest.sh
+      - name: Exercise the RPC with Bitcoin Core 31.1 and 32.1
+        shell: bash
+        run: |
+          set -euo pipefail
+          mkdir -p bin
+          while read -r version checksum; do
+            release="bitcoin-$version-x86_64-linux-gnu.tar.gz"
+            curl --fail --show-error --location --retry 3 --output "bin/$release" "https://bitcoincore.org/bin/bitcoin-core-$version/$release"
+            echo "$checksum  bin/$release" | sha256sum --check
+            tar -xf "bin/$release" -C bin "bitcoin-$version/bin/bitcoind" "bitcoin-$version/bin/bitcoin-cli"
+            export BITCOIN_BIN="$GITHUB_WORKSPACE/bin/bitcoin-$version/bin"
+            for scenario in engine persistence mempool rbf; do
+              echo "::group::Core $version · $scenario"
+              bash "scripts/test-$scenario-regtest.sh" </dev/null
+              echo "::endgroup::"
+            done
+          done <<'VERSIONS'
+          31.1 b80d9c3e04da78fb6f0569685673418cf686fadba9042d926d13fb87ff503f9e
+          32.1 61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963
+          VERSIONS

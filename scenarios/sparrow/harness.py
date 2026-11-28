@@ -18,7 +18,7 @@ from base64 import b64encode
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[2]
-BITCOIN_BIN = ROOT / "bin/bitcoin-31.1/bin"
+BITCOIN_BIN = ROOT / os.environ.get("BITCOIN_BIN", "bin/bitcoin-31.1/bin")
 NEUTRINO = Path(os.environ.get("NEUTRINO_BIN", ROOT / "target/debug/neutrino"))
 TDIR = ROOT / "test-regtest"
 SPARROW_BIN = Path(os.environ.get(

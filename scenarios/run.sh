@@ -19,7 +19,7 @@ SCEN_DIR="$ROOT/scenarios"
 BASELINE="$SCEN_DIR/baseline.json"
 RESULTS_DIR="$SCEN_DIR/results"
 NEUTRINO_ABS="$ROOT/target/debug/neutrino"
-BITCOIN_REL="bin/bitcoin-31.1/bin"
+BITCOIN_REL="${BITCOIN_BIN:-bin/bitcoin-31.1/bin}"
 BITCOIND_PORT=18443
 PORT_WAIT_S="${PORT_WAIT_S:-600}"
 POLL_S=0.2
@@ -83,7 +83,7 @@ fi
 # link it from the main checkout when it is missing there.
 if [ ! -x "$BITCOIN_REL/bitcoind" ]; then
   MAIN_ROOT="$(cd "$(git rev-parse --git-common-dir)/.." 2>/dev/null && pwd)"
-  if [ ! -e bin/bitcoin-31.1 ] && [ -n "$MAIN_ROOT" ] && [ -x "$MAIN_ROOT/$BITCOIN_REL/bitcoind" ]; then
+  if [ -z "${BITCOIN_BIN:-}" ] && [ ! -e bin/bitcoin-31.1 ] && [ -n "$MAIN_ROOT" ] && [ -x "$MAIN_ROOT/$BITCOIN_REL/bitcoind" ]; then
     # A real bin/ directory stays covered by the "/bin/" ignore rule.
     mkdir -p bin && ln -s "$MAIN_ROOT/bin/bitcoin-31.1" bin/bitcoin-31.1
     echo "linked bin/bitcoin-31.1 -> $MAIN_ROOT/bin/bitcoin-31.1"

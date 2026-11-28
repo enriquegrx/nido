@@ -3,7 +3,8 @@
 # into one Cormorant wallet must BOTH be found and aggregated in listsinceblock.
 set -uo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"; cd "$ROOT"
-BD="bin/bitcoin-31.1/bin/bitcoind"; BCLI_BIN="bin/bitcoin-31.1/bin/bitcoin-cli"
+BITCOIN_BIN="${BITCOIN_BIN:-bin/bitcoin-31.1/bin}"
+BD="$BITCOIN_BIN/bitcoind"; BCLI_BIN="$BITCOIN_BIN/bitcoin-cli"
 NEUTRINO="target/debug/neutrino"; TDIR="$ROOT/test-regtest"; SRV_PORT=18557
 RPC_USER=test; RPC_PASS=test
 TPUB_A="tpubDDMzuftV5wjCfAa9hgkVbqMDeFNiaqF2XGEdMkSak6Cis2PtB6Dsuz9LmzcixXgm7bDaeazF1t6SVaLQb2aeNVr9ZzHe1yRt9e4SLojDu4G"

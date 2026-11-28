@@ -15,8 +15,9 @@ set -uo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-BD="bin/bitcoin-31.1/bin/bitcoind"
-BCLI_BIN="bin/bitcoin-31.1/bin/bitcoin-cli"
+BITCOIN_BIN="${BITCOIN_BIN:-bin/bitcoin-31.1/bin}"
+BD="$BITCOIN_BIN/bitcoind"
+BCLI_BIN="$BITCOIN_BIN/bitcoin-cli"
 NEUTRINO="target/debug/neutrino"
 TDIR="$ROOT/test-regtest"
 SRV_PORT=18558
