@@ -136,7 +136,6 @@ impl ScanLink {
 pub struct Engine {
     wallet: Arc<Mutex<Wallet>>,
     link: Arc<ScanLink>,
-    network: Network,
     external: String,
     synced: AtomicBool,
     sync_problem: std::sync::Mutex<Option<SyncProblem>>,
@@ -329,11 +328,10 @@ impl Engine {
             (w, ChangeSet::default(), false)
         };
         // A fresh wallet's initial staged changeset is the aggregate base.
-        if !loaded {
-            if let Some(cs) = wallet.take_staged() {
+        if !loaded
+            && let Some(cs) = wallet.take_staged() {
                 full_cs.merge(cs);
             }
-        }
         // A loaded state keeps its original start; a state from before start heights were
         // recorded is assumed to cover the requested start.
         let start_height = if loaded && !replay { persisted_start.unwrap_or(requested) } else { requested };
@@ -385,7 +383,6 @@ impl Engine {
         Ok(Engine {
             wallet: Arc::new(Mutex::new(wallet)),
             link,
-            network,
             external: external.to_string(),
             synced: AtomicBool::new(false),
             sync_problem: std::sync::Mutex::new(None),
@@ -529,12 +526,11 @@ impl Engine {
             other => other,
         };
         let mut saved = self.saved.lock().unwrap();
-        if let Some(p) = &self.persist {
-            if finishing_gap || saved.is_some() || previous != complete {
+        if let Some(p) = &self.persist
+            && (finishing_gap || saved.is_some() || previous != complete) {
                 write_meta(&p.path, self.start_height, self.ranges, false, None, complete)
                     .map_err(UpdateError::Persistence)?;
             }
-        }
         *saved = None;
         *self.first_sync.lock().unwrap() = complete;
         if finishing_gap { *self.gap.lock().unwrap() = None; }
@@ -819,11 +815,10 @@ impl Engine {
     /// Block hash at `height` from Kyoto's synced header chain, else from the wallet's
     /// local chain (which, being thinned, only holds a few heights), else None.
     pub async fn block_hash(&self, height: u32) -> Option<BlockHash> {
-        if let Some(requester) = self.link.requester() {
-            if let Ok(Some(ih)) = requester.get_header(height).await {
+        if let Some(requester) = self.link.requester()
+            && let Ok(Some(ih)) = requester.get_header(height).await {
                 return Some(ih.header.block_hash());
             }
-        }
         let w = self.wallet.lock().await;
         w.local_chain().get(height).map(|cp| cp.hash())
     }
@@ -1309,11 +1304,10 @@ fn read_checkpoint(path: &Path) -> Option<SavedScan> {
 fn read_first_sync(path: &Path) -> FirstSync {
     let Some(meta) = read_meta(path) else { return FirstSync::Unknown };
     let secs = |v: &serde_json::Value| v.get("secs")?.as_u64();
-    if let Some(done) = meta.get("first_sync") {
-        if let (Some(secs), Some(tor)) = (secs(done), done.get("tor").and_then(|t| t.as_bool())) {
+    if let Some(done) = meta.get("first_sync")
+        && let (Some(secs), Some(tor)) = (secs(done), done.get("tor").and_then(|t| t.as_bool())) {
             return FirstSync::Done { secs, tor };
         }
-    }
     match meta.get("sync_secs").and_then(|s| s.as_u64()) {
         Some(secs) => FirstSync::Pending { secs },
         None => FirstSync::Unknown,

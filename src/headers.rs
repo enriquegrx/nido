@@ -85,7 +85,7 @@ where
     }
     let (mut lo, mut hi) = (1u32, tip);
     while lo < hi {
-        let mid = lo + (hi - lo + 1) / 2;
+        let mid = lo + (hi - lo).div_ceil(2);
         let mut times = Vec::with_capacity(11);
         for h in mid.saturating_sub(10)..=mid {
             times.push(time_at(h).await? as u32);
@@ -426,12 +426,11 @@ async fn follow(
                             let _ = requester.shutdown();
                             break;
                         }
-                        if !disk_failed {
-                            if let Err(e) = s.flush() {
+                        if !disk_failed
+                            && let Err(e) = s.flush() {
                                 tracing::warn!(target: crate::logs::SAFE, "cabeceras sin guardar: {e}; se reintentará desde la última escritura");
                                 disk_failed = true;
                             }
-                        }
                     }
                     if stale_since.is_some() || *tx.borrow() == SyncState::Stale {
                         if store_tip_is_fresh(&store, network) {

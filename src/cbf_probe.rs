@@ -248,6 +248,7 @@ async fn probe_into(
 }
 
 /// Does the peer at `addr` announce compact filters in its version message?
+#[cfg(test)]
 pub async fn serves_filters(addr: SocketAddr, network: Network) -> bool {
     announces_filters(addr, network, None).await
 }

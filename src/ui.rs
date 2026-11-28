@@ -42,8 +42,8 @@ pub async fn index(State(state): State<Arc<AppState>>, RawQuery(query): RawQuery
     // The desktop app opens `/?token=<its secret>`: trade it for a session cookie and drop
     // it from the address, so the page and its RPC calls go in without a login prompt.
     let offered = query.as_deref().and_then(|q| q.split('&').find_map(|p| p.strip_prefix("token=")));
-    if let (Some(offered), Some(token)) = (offered, rpc::ui_token(&state)) {
-        if offered == token {
+    if let (Some(offered), Some(token)) = (offered, rpc::ui_token(&state))
+        && offered == token {
             return (
                 StatusCode::SEE_OTHER,
                 [
@@ -54,7 +54,6 @@ pub async fn index(State(state): State<Arc<AppState>>, RawQuery(query): RawQuery
             )
                 .into_response();
         }
-    }
     if !rpc::authorized(&state, &headers) {
         return (
             StatusCode::UNAUTHORIZED,

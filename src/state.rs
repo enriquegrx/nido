@@ -245,17 +245,15 @@ impl AppState {
                     // Re-imports may widen the interval. Never forget scripts (or an
                     // earlier birthday) that another import already asked us to watch.
                     let previous = &list[pos];
-                    if d.get("range").is_some() || previous.get("range").is_some() {
-                        if let (Ok(old), Ok(new)) = (DescriptorRange::from_entry(previous), DescriptorRange::from_entry(&d)) {
+                    if (d.get("range").is_some() || previous.get("range").is_some())
+                        && let (Ok(old), Ok(new)) = (DescriptorRange::from_entry(previous), DescriptorRange::from_entry(&d)) {
                             let covered = old.union(new);
                             d["range"] = json!([covered.start, covered.end]);
                         }
-                    }
-                    if let Some(ts) = previous["timestamp"].as_i64() {
-                        if d["timestamp"].as_i64().is_none_or(|t| ts < t) {
+                    if let Some(ts) = previous["timestamp"].as_i64()
+                        && d["timestamp"].as_i64().is_none_or(|t| ts < t) {
                             d["timestamp"] = json!(ts);
                         }
-                    }
                     list[pos] = d;
                 }
                 None => list.push(d),

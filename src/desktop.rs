@@ -50,6 +50,7 @@ pub fn downloads_dir(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
 }
 
 /// The per-user folder for `network`'s data: each network keeps its own.
+#[cfg(test)]
 pub fn data_dir(network: &str, env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     Some(base_dir(env)?.join(network))
 }

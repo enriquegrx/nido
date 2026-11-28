@@ -163,11 +163,10 @@ impl PeerBook {
         let mut entries = HashMap::new();
         if let Some(text) = path.as_deref().and_then(|p| std::fs::read_to_string(p).ok()) {
             for line in text.lines() {
-                if let Some((ip, entry)) = parse_line(line, now) {
-                    if !entry.is_terrible(now) && !configured.contains(&ip) {
+                if let Some((ip, entry)) = parse_line(line, now)
+                    && !entry.is_terrible(now) && !configured.contains(&ip) {
                         entries.insert(ip, entry);
                     }
-                }
             }
         }
         let book = PeerBook { own_node: None, preferred: None, path, configured, inner: Mutex::new(Inner { entries, ..Default::default() }) };
@@ -781,7 +780,7 @@ mod tests {
         let plain = (AddrV2::Ipv4("5.6.7.8".parse().unwrap()), ServiceFlags::NETWORK);
         let served = (AddrV2::Ipv4("1.2.3.4".parse().unwrap()), filters);
         assert_eq!(filter_peers(&[onion.clone(), plain.clone()]), (true, vec![]), "fed by an onion: not starved");
-        assert_eq!(filter_peers(&[plain.clone()]), (false, vec![]));
+        assert_eq!(filter_peers(std::slice::from_ref(&plain)), (false, vec![]));
         assert_eq!(filter_peers(&[onion, plain, served]), (true, ips(&["1.2.3.4"])), "the book keeps IPs");
     }
 

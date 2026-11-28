@@ -411,11 +411,10 @@ async fn main() {
             true => Some(args.filter_store_from),
             false => filter_store::Control::saved_from(&data_dir),
         };
-        if let Some(from) = from {
-            if let Err(e) = control.enable(from).await {
+        if let Some(from) = from
+            && let Err(e) = control.enable(from).await {
                 tracing::warn!(target: crate::logs::SAFE, "no se pudo encender el almacén de filtros: {e}");
             }
-        }
         state.filter_store = Some(control);
     }
     // Meanwhile, look for peers that serve compact filters, so the wallet engine never
@@ -465,11 +464,10 @@ async fn main() {
     // The Nido that replaces this one opens the wallets with the key it leaves, encrypted with
     // a secret the two of them alone hold: the window's, or a new one passed down.
     let secret = state.ui_token.clone().filter(|t| !t.is_empty()).unwrap_or_else(new_secret);
-    if let Some(vault) = &state.vault {
-        if let Err(e) = vault.hand_over(&secret) {
+    if let Some(vault) = &state.vault
+        && let Err(e) = vault.hand_over(&secret) {
             tracing::warn!(target: crate::logs::SAFE, "no se pudo pasar la clave de las wallets al nuevo Nido: {e}");
         }
-    }
     // Into Tails' Persistent Folder: the next start finds it there and keeps using it.
     let move_to = state.move_to.lock().unwrap().take();
     if let (Some(persistent), Some(base)) = (move_to, &args.base) {

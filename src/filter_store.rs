@@ -472,11 +472,10 @@ async fn fill(
                 }
             }
             Event::ChainUpdate(BlockHeaderChanges::Reorganized { reorganized, .. }) => {
-                if let Some(lowest) = reorganized.iter().map(|h| h.height).min() {
-                    if let Some(s) = store.lock().unwrap().as_mut() {
+                if let Some(lowest) = reorganized.iter().map(|h| h.height).min()
+                    && let Some(s) = store.lock().unwrap().as_mut() {
                         s.truncate(lowest)?;
                     }
-                }
             }
             Event::ChainUpdate(_) => {}
             Event::FiltersSynced(update) => {

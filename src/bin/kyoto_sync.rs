@@ -188,11 +188,10 @@ async fn main() -> Result<()> {
         wallet.derivation_index(KeychainKind::Internal)
     );
 
-    if let Some(sf) = state_file {
-        if let Some(cs) = wallet.take_staged() {
+    if let Some(sf) = state_file
+        && let Some(cs) = wallet.take_staged() {
             std::fs::write(&sf, serde_json::to_string(&cs)?)?;
             tracing::info!("estado guardado en {sf}");
         }
-    }
     Ok(())
 }

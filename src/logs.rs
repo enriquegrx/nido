@@ -240,8 +240,8 @@ mod tests {
             tracing::debug!(target: SAFE, "cabeceras: detalle");
             tracing::info!(target: RPC, "getscanstatus -> ok");
         });
-        let out = String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap();
-        out
+        
+        String::from_utf8(buffer.0.lock().unwrap().clone()).unwrap()
     }
 
     #[test]

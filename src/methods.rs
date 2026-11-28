@@ -35,7 +35,7 @@ impl RpcError {
     }
 }
 
-fn param_str<'a>(params: &'a Value, idx: usize) -> &'a str {
+fn param_str(params: &Value, idx: usize) -> &str {
     params.get(idx).and_then(Value::as_str).unwrap_or_default()
 }
 
@@ -93,9 +93,8 @@ async fn hash_at(state: &AppState, value: &Value) -> Result<BlockHash, RpcError>
     let missing = || RpcError::new(-8, "Block height out of range");
     let height = value.as_u64().and_then(|h| u32::try_from(h).ok()).ok_or_else(missing)?;
     if height == 0 { return Ok(genesis_block(state.network_kind).block_hash()); }
-    if let Some(headers) = &state.headers {
-        if let Some(hash) = headers.block_hash(height).await { return Ok(hash); }
-    }
+    if let Some(headers) = &state.headers
+        && let Some(hash) = headers.block_hash(height).await { return Ok(hash); }
     for wallet in engines(state).await {
         if let Some(hash) = wallet.block_hash(height).await { return Ok(hash); }
     }
@@ -103,9 +102,8 @@ async fn hash_at(state: &AppState, value: &Value) -> Result<BlockHash, RpcError>
 }
 
 async fn lookup_header(state: &AppState, hash: BlockHash) -> Result<(u32, Header, u32), RpcError> {
-    if let Some(headers) = &state.headers {
-        if let Some(info) = headers.header(hash).await { return Ok(info); }
-    }
+    if let Some(headers) = &state.headers
+        && let Some(info) = headers.header(hash).await { return Ok(info); }
     let wallets = engines(state).await;
     let genesis = genesis_block(state.network_kind).header;
     if hash == genesis.block_hash() {
@@ -113,11 +111,10 @@ async fn lookup_header(state: &AppState, hash: BlockHash) -> Result<(u32, Header
         return Ok((0, genesis, tip));
     }
     for wallet in wallets {
-        if let Some((height, h)) = wallet.get_header(hash).await {
-            if h.block_hash() == hash {
+        if let Some((height, h)) = wallet.get_header(hash).await
+            && h.block_hash() == hash {
                 return Ok((height, h, wallet.tip().await.0.max(height)));
             }
-        }
     }
     Err(RpcError::new(-5, "Block not found"))
 }
@@ -363,11 +360,10 @@ fn pair_birthday(state: &AppState, entries: &[Value]) -> Option<Birthday> {
 /// Checkpoint to start the recovery scan: CLI override wins (demo/testing), else
 /// derived from the birthday with the header chain, else where its address type begins.
 async fn compute_checkpoint(state: &AppState, entries: &[Value], external: &str) -> HashCheckpoint {
-    if let Some((h, hash)) = &state.birthday {
-        if let Ok(cp) = HashCheckpoint::try_from((*h, hash.as_str())) {
+    if let Some((h, hash)) = &state.birthday
+        && let Ok(cp) = HashCheckpoint::try_from((*h, hash.as_str())) {
             return cp;
         }
-    }
     match (pair_birthday(state, entries), &state.headers) {
         (Some(b), Some(headers)) => headers.checkpoint_for(b, external).await,
         _ => crate::headers::floor_checkpoint(external, state.network_kind),
@@ -871,7 +867,7 @@ pub async fn dispatch(
                 return Err(RpcError::new(-18, "Unknown wallet: use an id from getscanstatus"));
             }
             let name = params.get(1).and_then(Value::as_str).unwrap_or("");
-            let kept = state.names.set(id, name).map_err(|e| RpcError::new(-8, &e.to_string()))?;
+            let kept = state.names.set(id, name).map_err(|e| RpcError::new(-8, e.to_string()))?;
             Ok(json!({ "wallet": id, "name": kept }))
         }
         // Nido's own: scan a wallet (by its id in getscanstatus) again from where its address
@@ -896,7 +892,7 @@ pub async fn dispatch(
                         for file in old.files(dir) {
                             match std::fs::remove_file(&file) {
                                 Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                                    return Err(RpcError::new(-1, &format!("{}: {e}", file.display())));
+                                    return Err(RpcError::new(-1, format!("{}: {e}", file.display())));
                                 }
                                 _ => {}
                             }
@@ -924,7 +920,7 @@ pub async fn dispatch(
             }
             let dir = crate::desktop::downloads_dir(|k| std::env::var(k).ok())
                 .ok_or_else(|| RpcError::new(-1, "No Downloads folder"))?;
-            let path = save_log(&dir, param_str(params, 0), &anonymous_log(state)).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            let path = save_log(&dir, param_str(params, 0), &anonymous_log(state)).map_err(|e| RpcError::new(-1, e.to_string()))?;
             Ok(json!({ "path": path }))
         }
         // Nido's own: forget a wallet (by its id in getscanstatus), its scan, saved state, name
@@ -942,12 +938,12 @@ pub async fn dispatch(
             // Its descriptors first: if a file cannot be deleted, it still does not come back.
             let external = old.external().split('#').next().unwrap_or("");
             state.forget_descriptors(&[external, &external.replace("/0/*", "/1/*")]);
-            state.names.set(id, "").map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            state.names.set(id, "").map_err(|e| RpcError::new(-1, e.to_string()))?;
             if let Some(dir) = &state.data_dir {
                 for file in old.files(dir) {
                     match std::fs::remove_file(&file) {
                         Err(e) if e.kind() != std::io::ErrorKind::NotFound => {
-                            return Err(RpcError::new(-1, &format!("{}: {e}", file.display())));
+                            return Err(RpcError::new(-1, format!("{}: {e}", file.display())));
                         }
                         _ => {}
                     }
@@ -994,7 +990,7 @@ pub async fn dispatch(
             };
             if params.get(0).and_then(Value::as_bool).unwrap_or(false) {
                 let from = params.get(1).and_then(Value::as_u64).unwrap_or(0) as u32;
-                control.enable(from).await.map_err(|e| RpcError::new(-1, &e.to_string()))?;
+                control.enable(from).await.map_err(|e| RpcError::new(-1, e.to_string()))?;
             } else {
                 control.disable().await;
             }
@@ -1033,7 +1029,7 @@ pub async fn dispatch(
             }
             // Held across the save: two changes at once cannot leave file and memory apart.
             let mut live = state.rpc_password.write().unwrap();
-            crate::desktop::save_password(dir, password).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            crate::desktop::save_password(dir, password).map_err(|e| RpcError::new(-1, e.to_string()))?;
             *live = password.to_string();
             Ok(json!(true))
         }
@@ -1042,9 +1038,9 @@ pub async fn dispatch(
                 .ok_or_else(|| RpcError::new(-8, "La selección del nodo requiere la aplicación de escritorio"))?;
             let value = params.get(0).ok_or_else(|| RpcError::new(-8, "Falta el nodo o null para el modo automático"))?;
             let node: Option<crate::own_node::OwnNode> = serde_json::from_value(value.clone())
-                .map_err(|e| RpcError::new(-8, &e.to_string()))?;
+                .map_err(|e| RpcError::new(-8, e.to_string()))?;
             if let Some(node) = &node {
-                node.validate().map_err(|e| RpcError::new(-8, &e.to_string()))?;
+                node.validate().map_err(|e| RpcError::new(-8, e.to_string()))?;
             }
             if method == "testownnode" {
                 let node = node.ok_or_else(|| RpcError::new(-8, "Introduce el nodo que quieres probar"))?;
@@ -1092,10 +1088,10 @@ pub async fn dispatch(
                     _ => return Err(RpcError::new(-8, "Modo y destino incompatibles")),
                 };
             }
-            next.validate().map_err(|e| RpcError::new(-8, &e.to_string()))?;
+            next.validate().map_err(|e| RpcError::new(-8, e.to_string()))?;
             let restarting = next.exclusive != state.peer_book.own_node || next.preferred != state.peer_book.preferred;
             if next != *live {
-                crate::own_node::save(dir, &next).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+                crate::own_node::save(dir, &next).map_err(|e| RpcError::new(-1, e.to_string()))?;
                 *live = next;
             }
             if restarting {
@@ -1162,7 +1158,7 @@ pub async fn dispatch(
             let Some(on) = params.get(0).and_then(Value::as_bool) else {
                 return Err(RpcError::new(-8, "Tor is on with true and off with false"));
             };
-            crate::desktop::save_tor(&desktop.base, on).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            crate::desktop::save_tor(&desktop.base, on).map_err(|e| RpcError::new(-1, e.to_string()))?;
             let restarting = on != state.tor.is_some();
             if restarting {
                 state.restart.store(true, std::sync::atomic::Ordering::SeqCst);
@@ -1192,7 +1188,7 @@ pub async fn dispatch(
             let saved = crate::desktop::save_system_proxy(&desktop.base, system)
                 .and_then(|_| crate::desktop::save_tor(&desktop.base, level == "all"))
                 .and_then(|_| crate::desktop::save_tx_tor(&desktop.base, level != "clearnet"));
-            saved.map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            saved.map_err(|e| RpcError::new(-1, e.to_string()))?;
             // What this start will run: regtest has no Tor for transactions (local nodes),
             // and the user's proxy wins over any level.
             let next = if level == "tx" && state.network_kind == Network::Regtest { "clearnet" } else { level };
@@ -1212,7 +1208,7 @@ pub async fn dispatch(
             let Some(on) = params.get(0).and_then(Value::as_bool) else {
                 return Err(RpcError::new(-8, "Transactions go through Tor with true and through clearnet with false"));
             };
-            crate::desktop::save_tx_tor(&desktop.base, on).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            crate::desktop::save_tx_tor(&desktop.base, on).map_err(|e| RpcError::new(-1, e.to_string()))?;
             // In Tor mode everything goes through Tor: the choice waits for clearnet.
             // On regtest it has no Tor to start: its nodes are local.
             let restarting = state.tor.is_none()
@@ -1234,7 +1230,7 @@ pub async fn dispatch(
             let Some(zoom) = zoom else {
                 return Err(RpcError::new(-8, "The size goes from 0.5 to 3"));
             };
-            crate::desktop::save_zoom(&desktop.base, zoom).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            crate::desktop::save_zoom(&desktop.base, zoom).map_err(|e| RpcError::new(-1, e.to_string()))?;
             Ok(json!(zoom))
         }
         // Nido's own: the app keeps the language of its interface for every network.
@@ -1246,7 +1242,7 @@ pub async fn dispatch(
             let Some(language) = language else {
                 return Err(RpcError::new(-8, "The language is es or en"));
             };
-            crate::desktop::save_language(&desktop.base, language).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            crate::desktop::save_language(&desktop.base, language).map_err(|e| RpcError::new(-1, e.to_string()))?;
             Ok(json!(language))
         }
         // The password of the wallets' files. Wrong is Core's "incorrect passphrase".
@@ -1257,7 +1253,7 @@ pub async fn dispatch(
             let password = params.get(0).and_then(Value::as_str).unwrap_or_default();
             vault.unlock(password).map_err(|e| match e.is::<crate::vault::WrongPassword>() {
                 true => RpcError::new(-14, "The password is not right"),
-                false => RpcError::new(-1, &format!("{e:#}")),
+                false => RpcError::new(-1, format!("{e:#}")),
             })?;
             state.names.reload();
             state.unlocked.notify_one();
@@ -1272,7 +1268,7 @@ pub async fn dispatch(
             let current = params.get(1).and_then(Value::as_str);
             vault.set_password(new, current).map_err(|e| match e.is::<crate::vault::WrongPassword>() {
                 true => RpcError::new(-14, "The current password is not right"),
-                false => RpcError::new(-1, &format!("{e:#}")),
+                false => RpcError::new(-1, format!("{e:#}")),
             })?;
             Ok(json!({"encrypted": new.is_some()}))
         }
@@ -1281,7 +1277,7 @@ pub async fn dispatch(
             let Some(vault) = &state.vault else {
                 return Err(RpcError::new(-8, "Nido runs without --data-dir: there are no wallet files to encrypt"));
             };
-            vault.skip().map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            vault.skip().map_err(|e| RpcError::new(-1, e.to_string()))?;
             Ok(json!(true))
         }
         // Forgotten password: delete the wallets' files and start again without them.
@@ -1289,7 +1285,7 @@ pub async fn dispatch(
             let Some(vault) = state.vault.as_ref().filter(|_| state.locked()) else {
                 return Err(RpcError::new(-8, "Only locked wallets are forgotten: unlocked, remove their password instead"));
             };
-            vault.forget().map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            vault.forget().map_err(|e| RpcError::new(-1, e.to_string()))?;
             state.names.reload();
             state.unlocked.notify_one();
             Ok(json!(true))
@@ -1301,13 +1297,13 @@ pub async fn dispatch(
             };
             let network = params.get(0).and_then(Value::as_str).unwrap_or_default();
             if !crate::desktop::NETWORKS.contains(&network) {
-                return Err(RpcError::new(-8, &format!("Unknown network for the app: {network}")));
+                return Err(RpcError::new(-8, format!("Unknown network for the app: {network}")));
             }
             let port = crate::desktop::default_port(network);
             if network == state.network {
                 return Ok(json!({"network": network, "port": port, "restarting": false}));
             }
-            crate::desktop::save_network(&desktop.base, network).map_err(|e| RpcError::new(-1, &e.to_string()))?;
+            crate::desktop::save_network(&desktop.base, network).map_err(|e| RpcError::new(-1, e.to_string()))?;
             state.restart.store(true, std::sync::atomic::Ordering::SeqCst);
             state.shutdown.notify_one();
             Ok(json!({"network": network, "port": port, "restarting": true}))
@@ -1404,12 +1400,11 @@ pub async fn dispatch(
                         "active": e.get("active").and_then(Value::as_bool).unwrap_or(false),
                         "internal": e.get("internal").and_then(Value::as_bool).unwrap_or(false),
                     });
-                    if e["desc"].as_str().is_some_and(|d| d.contains("/*")) {
-                        if let Ok(range) = DescriptorRange::from_entry(e) {
+                    if e["desc"].as_str().is_some_and(|d| d.contains("/*"))
+                        && let Ok(range) = DescriptorRange::from_entry(e) {
                             info["range"] = json!([range.start, range.end]);
                             info["next"] = json!(range.start);
                         }
-                    }
                     info
                 })
                 .collect();
@@ -1521,11 +1516,10 @@ pub async fn dispatch(
                     if let Some(f) = fee {
                         v["fee"] = json!(f);
                     }
-                    if first.height.is_some() {
-                        if let Some(index) = block_indexes(&e.transactions().await).get(&txid) {
+                    if first.height.is_some()
+                        && let Some(index) = block_indexes(&e.transactions().await).get(&txid) {
                             v["blockindex"] = json!(index);
                         }
-                    }
                     let time = block_time(state, first.height).await;
                     v["time"] = json!(time);
                     v["timereceived"] = json!(time);
@@ -1569,11 +1563,10 @@ pub async fn dispatch(
                         continue;
                     }
                     ids.push(txid);
-                    if verbose {
-                        if let Some(m) = e.mempool_entry(txid).await {
+                    if verbose
+                        && let Some(m) = e.mempool_entry(txid).await {
                             entries.insert(txid.to_string(), mempool_entry_json(txid, &m));
                         }
-                    }
                 }
             }
             if verbose {

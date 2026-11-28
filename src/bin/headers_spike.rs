@@ -121,7 +121,7 @@ async fn height_at_or_before(req: &Requester, tip: u32, target: i64) -> Result<u
     }
     let (mut lo, mut hi) = (1u32, tip);
     while lo < hi {
-        let mid = lo + (hi - lo + 1) / 2;
+        let mid = lo + (hi - lo).div_ceil(2);
         if time_at(mid).await? <= target {
             lo = mid;
         } else {
@@ -245,13 +245,12 @@ async fn main() -> Result<()> {
         wallet.balance().total().to_sat(),
         wallet.local_chain().iter_checkpoints().count()
     );
-    if let Some(sf) = env::var("STATE_FILE").ok() {
-        if let Some(cs) = wallet.take_staged() {
+    if let Ok(sf) = env::var("STATE_FILE")
+        && let Some(cs) = wallet.take_staged() {
             let json = serde_json::to_string(&cs)?;
             std::fs::write(&sf, &json)?;
             tracing::info!("ChangeSet: {} bytes en {sf}", json.len());
         }
-    }
     let _ = requester.shutdown();
     Ok(())
 }
