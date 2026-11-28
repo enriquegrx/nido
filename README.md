@@ -89,6 +89,33 @@ Si cambias el puerto, actualiza también la conexión de Sparrow.
 
 Los puertos son distintos de los de Bitcoin Core para que los dos puedan convivir.
 
+## Conectar Electrum de escritorio
+
+El servidor Electrum integrado es opcional y escucha en este ordenador. Permite consultar las
+transacciones de las cuentas Bitcoin que emparejes con Nido. El cliente Electrum conserva las
+claves privadas y firma las transacciones.
+
+1. Abre Nido y Electrum en la misma red Bitcoin. En Nido, ve al escritorio **3 → Conectar → Electrum**
+   y pulsa **Activar servidor Electrum**.
+2. En Electrum, abre **Cartera → Información**. Copia la **clave pública maestra** de tu cuenta
+   y pégala en Nido. Usa el tipo de dirección que muestra Electrum. Nido reconoce las cuentas
+   SegWit por el prefijo de su clave y asume Legacy para `xpub` o `tpub` si dejas la selección automática.
+3. Pulsa **Emparejar cuenta**. Nido escanea las ramas de recepción y cambio. Puedes consultar el
+   progreso en el escritorio **1 → Wallets**. Para cuentas antiguas, espera a que termine el escaneo.
+4. En Electrum, abre **Herramientas → Red → Servidor**, selecciona **Conectar solo a un único
+   servidor** e introduce la dirección que muestra Nido, por ejemplo `127.0.0.1:50001:t` en
+   mainnet. La `t` indica TCP local. El puerto es independiente del RPC de Sparrow.
+
+Se admiten cuentas deterministas de firma única Legacy, SegWit anidado y SegWit nativo. Las
+claves públicas admitidas son `xpub`, `ypub`, `zpub` y, en redes de prueba, `tpub`, `upub` y
+`vpub`. Repite el emparejamiento para cada cuenta. Las carteras multifirma, 2FA, Lightning,
+las claves del Electrum antiguo y las listas de direcciones sueltas quedan fuera de esta
+implementación. Si una cuenta tiene direcciones más allá del intervalo escaneado, amplía el
+rango de esa cuenta en **Wallets**. El servidor solo acepta conexiones de bucle local de este
+equipo. Las aplicaciones locales pueden consultar las cuentas emparejadas mientras el servidor
+esté activo y Nido esté desbloqueado. En el modo **Solo mi nodo**, si tu nodo podado ya descartó
+el bloque de un pago antiguo, Nido no podrá entregar a Electrum la prueba de inclusión de ese pago.
+
 ## Conectar tu nodo Bitcoin
 
 En el escritorio 2 de la app, abre **Peers**, selecciona **Solo mi nodo** e introduce

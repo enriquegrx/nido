@@ -93,24 +93,10 @@ impl TorP2p {
     }
 
     async fn block_from(&self, peer: &Target, hash: BlockHash) -> io::Result<Block> {
-        let mut conn = self.connect(peer, ServiceFlags::NETWORK, false).await?;
-        conn.send(NetworkMessage::GetData(vec![Inventory::WitnessBlock(hash)]))
-            .await?;
-        let reply = async {
-            loop {
-                match conn.receive().await? {
-                    NetworkMessage::Block(block) => return checked(block, hash),
-                    NetworkMessage::NotFound(_) => {
-                        return Err(io::Error::other("no tiene el bloque"));
-                    }
-                    NetworkMessage::Ping(nonce) => conn.send(NetworkMessage::Pong(nonce)).await?,
-                    _ => {}
-                }
-            }
-        };
-        tokio::time::timeout(BLOCK_TIMEOUT, reply)
+        self.connect(peer, ServiceFlags::NETWORK, false)
+            .await?
+            .block(hash)
             .await
-            .map_err(|_| timed_out())?
     }
 
     /// Send `tx` to `SEND_TO` peers, each through its own circuit; done once one has it.
@@ -184,36 +170,7 @@ impl TorP2p {
         services: ServiceFlags,
         relay: bool,
     ) -> io::Result<Conn> {
-        let open = async {
-            let mut stream = TcpStream::connect(self.proxy).await?;
-            socks_connect(&mut stream, peer).await?;
-            let mut conn = Conn {
-                stream,
-                magic: Magic::from(self.network),
-            };
-            conn.send(NetworkMessage::Version(our_version(relay)))
-                .await?;
-            let (mut theirs, mut acked) = (false, false);
-            while !(theirs && acked) {
-                match conn.receive().await? {
-                    NetworkMessage::Version(v) if !v.services.has(services) => {
-                        return Err(io::Error::other("no ofrece los servicios que hacen falta"));
-                    }
-                    NetworkMessage::Version(_) => {
-                        conn.send(NetworkMessage::Verack).await?;
-                        theirs = true;
-                    }
-                    NetworkMessage::Verack => acked = true,
-                    NetworkMessage::Ping(nonce) => conn.send(NetworkMessage::Pong(nonce)).await?,
-                    _ => {}
-                }
-            }
-            Ok(conn)
-        };
-        let conn = tokio::time::timeout(CONNECT_TIMEOUT, open)
-            .await
-            .map_err(|_| timed_out())
-            .and_then(|c| c);
+        let conn = Conn::open(self.network, peer, Some(self.proxy), services, relay).await;
         self.reached(peer, conn.is_ok());
         conn
     }
@@ -251,12 +208,99 @@ fn reachable(
     }
 }
 
+/// Fetch a historical block from an explicitly selected peer with the configured
+/// transport. This uses the same version handshake and commitment checks as Tor.
+pub async fn block_from_peer(
+    network: Network,
+    peer: &Target,
+    proxy: Option<SocketAddr>,
+    hash: BlockHash,
+) -> io::Result<Block> {
+    // A selected pruned node can still serve the block if it has retained it.
+    Conn::open(network, peer, proxy, ServiceFlags::NONE, false)
+        .await?
+        .block(hash)
+        .await
+}
+
 struct Conn {
     stream: TcpStream,
     magic: Magic,
 }
 
 impl Conn {
+    async fn open(
+        network: Network,
+        peer: &Target,
+        proxy: Option<SocketAddr>,
+        services: ServiceFlags,
+        relay: bool,
+    ) -> io::Result<Self> {
+        let open = async {
+            let stream = match (proxy, peer) {
+                (Some(proxy), _) => {
+                    let mut stream = TcpStream::connect(proxy).await?;
+                    socks_connect(&mut stream, peer).await?;
+                    stream
+                }
+                (None, Target::Ip(addr)) => TcpStream::connect(addr).await?,
+                (None, Target::Name(name, port))
+                    if !name.to_ascii_lowercase().ends_with(".onion") =>
+                {
+                    TcpStream::connect((name.as_str(), *port)).await?
+                }
+                (None, Target::Name(_, _)) => {
+                    return Err(io::Error::other("onion peer requires Tor"));
+                }
+            };
+            let mut conn = Self {
+                stream,
+                magic: Magic::from(network),
+            };
+            conn.send(NetworkMessage::Version(our_version(relay)))
+                .await?;
+            let (mut theirs, mut acked) = (false, false);
+            while !(theirs && acked) {
+                match conn.receive().await? {
+                    NetworkMessage::Version(v) if !v.services.has(services) => {
+                        return Err(io::Error::other("no ofrece los servicios que hacen falta"));
+                    }
+                    NetworkMessage::Version(_) => {
+                        conn.send(NetworkMessage::Verack).await?;
+                        theirs = true;
+                    }
+                    NetworkMessage::Verack => acked = true,
+                    NetworkMessage::Ping(nonce) => conn.send(NetworkMessage::Pong(nonce)).await?,
+                    _ => {}
+                }
+            }
+            Ok(conn)
+        };
+        tokio::time::timeout(CONNECT_TIMEOUT, open)
+            .await
+            .map_err(|_| timed_out())?
+    }
+
+    async fn block(&mut self, hash: BlockHash) -> io::Result<Block> {
+        self.send(NetworkMessage::GetData(vec![Inventory::WitnessBlock(hash)]))
+            .await?;
+        let reply = async {
+            loop {
+                match self.receive().await? {
+                    NetworkMessage::Block(block) => return checked(block, hash),
+                    NetworkMessage::NotFound(_) => {
+                        return Err(io::Error::other("no tiene el bloque"));
+                    }
+                    NetworkMessage::Ping(nonce) => self.send(NetworkMessage::Pong(nonce)).await?,
+                    _ => {}
+                }
+            }
+        };
+        tokio::time::timeout(BLOCK_TIMEOUT, reply)
+            .await
+            .map_err(|_| timed_out())?
+    }
+
     async fn send(&mut self, message: NetworkMessage) -> io::Result<()> {
         self.stream
             .write_all(&serialize(&RawNetworkMessage::new(self.magic, message)))
@@ -521,6 +565,44 @@ mod tests {
 
     fn a_transaction() -> Transaction {
         genesis_block(Network::Regtest).txdata[0].clone()
+    }
+
+    #[tokio::test]
+    async fn historical_blocks_keep_the_selected_endpoint_and_transport() {
+        let block = genesis_block(Network::Regtest);
+        let hash = block.block_hash();
+        let (addr, _) = peer(block.clone()).await;
+        let local = Target::Ip(addr);
+        assert_eq!(
+            block_from_peer(Network::Regtest, &local, None, hash)
+                .await
+                .unwrap(),
+            block
+        );
+
+        let route = exit(addr, false);
+        let tor = through(route.clone(), &[]).await;
+        let onion = Target::Name("example.onion".into(), 37890);
+        assert_eq!(
+            block_from_peer(Network::Regtest, &onion, Some(tor.proxy), hash)
+                .await
+                .unwrap(),
+            block,
+        );
+        assert_eq!(*route.asked.lock().unwrap(), vec![onion.clone()]);
+        assert!(
+            block_from_peer(Network::Regtest, &onion, None, hash)
+                .await
+                .is_err()
+        );
+
+        let offline = through(exit(addr, true), &[]).await;
+        // The reachable local endpoint must not be tried directly if the proxy fails.
+        assert!(
+            block_from_peer(Network::Regtest, &local, Some(offline.proxy), hash)
+                .await
+                .is_err()
+        );
     }
 
     #[test]

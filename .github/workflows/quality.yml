@@ -42,3 +42,18 @@ jobs:
           31.1 b80d9c3e04da78fb6f0569685673418cf686fadba9042d926d13fb87ff503f9e
           32.1 61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963
           VERSIONS
+      - name: Exercise the Electrum 4.8.4 wallet with Bitcoin Core 32.1
+        shell: bash
+        working-directory: ${{ runner.temp }}
+        env:
+          BITCOIN_BIN: ${{ github.workspace }}/bin/bitcoin-32.1/bin
+          ELECTRUM_BIN: ${{ runner.temp }}/squashfs-root/AppRun
+        run: |
+          set -euo pipefail
+          image=electrum-4.8.4-x86_64.AppImage
+          curl --fail --show-error --location --retry 3 --output "$image" "https://download.electrum.org/4.8.4/$image"
+          # Verified against ThomasV's release signature (6694D8DE7BE8EE5631BED9502BD5824B7F9470E6).
+          echo "199b1b3cc6bfc29cb771ca14ec7bb1aff1dcfcb01f5049030aa6a49e336f67af  $image" | sha256sum --check
+          chmod +x "$image"
+          "./$image" --appimage-extract >/dev/null
+          python3 "$GITHUB_WORKSPACE/scripts/test-electrum-regtest.py"

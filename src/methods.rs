@@ -29,7 +29,7 @@ pub struct RpcError {
 }
 
 impl RpcError {
-    fn new(code: i64, message: impl Into<String>) -> Self {
+    pub(crate) fn new(code: i64, message: impl Into<String>) -> Self {
         Self {
             code,
             message: message.into(),
@@ -1504,6 +1504,19 @@ pub async fn dispatch(
             }
             Ok(json!({"restarting": restarting}))
         }
+        "setelectrumbridge" => {
+            let enabled = params
+                .get(0)
+                .and_then(Value::as_bool)
+                .ok_or_else(|| RpcError::new(-8, "Expected a boolean"))?;
+            state
+                .electrum
+                .set_enabled(enabled, true)
+                .await
+                .map_err(|e| RpcError::new(-1, e.to_string()))?;
+            Ok(state.electrum.info().await)
+        }
+        "importelectrumaccount" => crate::electrum_account::import(state, params).await,
         "getappinfo" => {
             let ports: serde_json::Map<String, Value> = crate::desktop::NETWORKS
                 .iter()
@@ -1518,6 +1531,7 @@ pub async fn dispatch(
                 // Shown in the top bar, so a screenshot tells which version a tester runs.
                 "version": env!("CARGO_PKG_VERSION"),
                 "switchable": state.desktop.is_some(),
+                "electrum": state.electrum.info().await,
                 "node_editable": state.node_settings_dir.is_some(),
                 "node": state.peer_book.own_node,
                 "preferred_node": state.peer_book.preferred,
@@ -2164,57 +2178,58 @@ pub async fn dispatch(
         }
 
         // --- broadcast ---
-        "sendrawtransaction" => {
-            let hex = param_str(params, 0);
-            let tx: Transaction = consensus::encode::deserialize_hex(hex)
-                .map_err(|e| RpcError::new(-22, format!("TX decode failed: {e}")))?;
-            // A transaction that goes through Tor never goes without it: say why it did not go.
-            if let Some(tor) = state.tor.as_ref().or(state.tx_tor.as_ref()) {
-                match tor.status() {
-                    crate::tor::Status::Starting(done) => {
-                        return Err(RpcError::new(
-                            -25,
-                            format!(
-                                "Tor aún está arrancando ({} %): la transacción no ha salido. Vuelve a enviarla en un momento.",
-                                (done * 100.0).round()
-                            ),
-                        ));
-                    }
-                    crate::tor::Status::Failed(e) => {
-                        return Err(RpcError::new(
-                            -25,
-                            format!(
-                                "Tor no ha podido arrancar ({e}): la transacción no ha salido. Revisa la conexión y reinicia Nido."
-                            ),
-                        ));
-                    }
-                    crate::tor::Status::Ready => {}
-                }
-            }
-            let engs = engines(state).await;
-            // Only an engine's node talks to peers: without one the tx would go nowhere, so
-            // say so (Core's -9, not connected) rather than return a txid that was never sent.
-            let Some(e) = engs.first() else {
-                return Err(RpcError::new(
-                    -9,
-                    "Nido no está conectado a la red: importa una wallet para arrancar el motor antes de enviar",
-                ));
-            };
-            let txid = e
-                .broadcast(tx.clone())
-                .await
-                .map_err(|e| RpcError::new(-25, format!("broadcast failed: {e}")))?;
-            // Track our own send as unconfirmed so getmempoolentry sees it at once;
-            // each engine keeps it only if it is relevant to that wallet.
-            for eng in &engs {
-                eng.track_unconfirmed(tx.clone()).await;
-            }
-            state.scanner.observe_transaction(tx);
-            Ok(json!(txid.to_string()))
-        }
+        "sendrawtransaction" => broadcast(state, param_str(params, 0)).await,
 
         other => Err(RpcError::new(-32601, format!("Method not found: {other}"))),
     }
+}
+
+pub(crate) async fn broadcast(state: &AppState, hex: &str) -> Result<Value, RpcError> {
+    let tx: Transaction = consensus::encode::deserialize_hex(hex)
+        .map_err(|e| RpcError::new(-22, format!("TX decode failed: {e}")))?;
+    // A transaction that goes through Tor never goes without it: say why it did not go.
+    if let Some(tor) = state.tor.as_ref().or(state.tx_tor.as_ref()) {
+        match tor.status() {
+            crate::tor::Status::Starting(done) => {
+                return Err(RpcError::new(
+                    -25,
+                    format!(
+                        "Tor aún está arrancando ({} %): la transacción no ha salido. Vuelve a enviarla en un momento.",
+                        (done * 100.0).round()
+                    ),
+                ));
+            }
+            crate::tor::Status::Failed(e) => {
+                return Err(RpcError::new(
+                    -25,
+                    format!(
+                        "Tor no ha podido arrancar ({e}): la transacción no ha salido. Revisa la conexión y reinicia Nido."
+                    ),
+                ));
+            }
+            crate::tor::Status::Ready => {}
+        }
+    }
+    let engs = engines(state).await;
+    // Only an engine's node talks to peers: without one the tx would go nowhere, so
+    // say so (Core's -9, not connected) rather than return a txid that was never sent.
+    let Some(e) = engs.first() else {
+        return Err(RpcError::new(
+            -9,
+            "Nido no está conectado a la red: importa una wallet para arrancar el motor antes de enviar",
+        ));
+    };
+    let txid = e
+        .broadcast(tx.clone())
+        .await
+        .map_err(|e| RpcError::new(-25, format!("broadcast failed: {e}")))?;
+    // Track our own send as unconfirmed so getmempoolentry sees it at once;
+    // each engine keeps it only if it is relevant to that wallet.
+    for eng in &engs {
+        eng.track_unconfirmed(tx.clone()).await;
+    }
+    state.scanner.observe_transaction(tx);
+    Ok(json!(txid.to_string()))
 }
 
 /// Share of the chain's history covered by a tip mined at `tip_time`, from 0 to 1:

@@ -121,9 +121,9 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 .partbar i { display: block; height: 8px; background: var(--accent); }
 .choices { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 10px; }
 .choices .key { font-size: 12px; padding: 2px 8px; }
-#node-form fieldset { margin: 0; border: 0; padding: 0; min-width: 0; }
-#node-form label { display: block; margin: 6px 0; }
-#node-form select, #node-host, #node-port, .range-form input {
+#node-form fieldset, #electrum-form fieldset { margin: 0; border: 0; padding: 0; min-width: 0; }
+#node-form label, #electrum-form label { display: block; margin: 6px 0; }
+#node-form select, #node-host, #node-port, .range-form input, #electrum-form input, #electrum-form select {
   max-width: 100%; padding: 2px 6px; background: var(--bg-dark); color: var(--fg-bright);
   border: 1px solid var(--fg-dim); font: inherit;
 }
@@ -132,7 +132,8 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 .range-form label { display: inline-block; margin: 3px 8px 3px 0; }
 .range-form input { width: 9ch; }
 #node-form button:disabled, #node-test[aria-disabled="true"] { opacity: .55; cursor: default; }
-#node-result:empty { margin: 0; }
+#node-result:empty, #electrum-result:empty { margin: 0; }
+#electrum-key { width: 34ch; box-sizing: border-box; }
 .level { margin-top: 12px; }
 .level p { margin: 4px 0 0; color: var(--fg-dim); }
 #ws3 { grid-template-columns: minmax(0, 1fr); }
@@ -342,9 +343,9 @@ a.out:hover { text-decoration: underline; }
 </main>
 
 <main class="desk" id="ws3">
-  <section class="win" data-win="connect"><div class="title"><span class="k">¹</span>conectar sparrow</div>
+  <section class="win" data-win="connect"><div class="title"><span class="k">¹</span>conectar</div>
     <div class="connect">
-      <div class="section">## pasos</div>
+      <div class="section">Sparrow</div>
       <ol>
         <li>En Sparrow, abre <b>Preferencias → Servidor</b> y elige <b>Bitcoin Core</b>.</li>
         <li>Pon esta URL, el usuario y la contraseña de abajo.</li>
@@ -357,6 +358,35 @@ a.out:hover { text-decoration: underline; }
         <span>contraseña</span><span><code id="rpc-pass">••••••••••</code> <button class="key" id="show-pass" title="mostrar u ocultar" aria-label="mostrar u ocultar la contraseña"></button> <button class="key" id="copy-pass">copiar</button> <button class="key" id="change-pass" hidden>cambiar</button></span>
       </div>
       <p class="hint">Tus claves nunca salen de Sparrow: Nido solo conoce tus direcciones públicas y descarga los filtros de bloques (BIP 157/158) de nodos de la red.</p>
+      <section id="electrum-panel" hidden>
+        <div class="hr"></div>
+        <div class="section">Electrum</div>
+        <p>Conecta una cuenta Bitcoin de firma única de Electrum en este ordenador.</p>
+        <button type="button" class="key" id="electrum-toggle" aria-pressed="false">Activar servidor Electrum</button>
+        <div id="electrum-details" hidden>
+          <p class="label">Las aplicaciones de este ordenador pueden consultar las cuentas emparejadas mientras el servidor está activo y Nido está desbloqueado.</p>
+          <p>En Electrum, abre Cartera → Información y copia la clave pública maestra de la cuenta.</p>
+          <form id="electrum-form">
+            <fieldset>
+              <label>Clave pública maestra <input id="electrum-key" type="password" autocomplete="off" spellcheck="false" required maxlength="111" aria-describedby="electrum-key-help"></label>
+              <p id="electrum-key-help" class="label">La semilla y las claves privadas se quedan en Electrum.</p>
+              <label>Tipo de dirección
+                <select id="electrum-type">
+                  <option value="">Según la clave pública</option>
+                  <option value="p2pkh">Legacy (p2pkh)</option>
+                  <option value="p2wpkh-p2sh">SegWit (p2wpkh-p2sh)</option>
+                  <option value="p2wpkh">SegWit (p2wpkh)</option>
+                </select>
+              </label>
+              <p class="label">Con xpub o tpub se asume p2pkh. Si Electrum muestra otro tipo de dirección, selecciónalo aquí.</p>
+              <button type="submit" class="key" id="electrum-import">Emparejar cuenta</button>
+            </fieldset>
+          </form>
+          <p>En Electrum, abre Herramientas → Red → Servidor, elige conectar solo a un único servidor e introduce esta dirección.</p>
+          <code id="electrum-address"></code> <button type="button" class="key" id="electrum-copy">copiar</button>
+        </div>
+        <p id="electrum-result" role="status" aria-live="polite"></p>
+      </section>
     </div>
   </section>
 </main>
@@ -853,6 +883,23 @@ const EN = {
   "No se puede hablar con Nido. ¿Sigue encendido?": "Cannot reach Nido. Is it still on?",
   "Nueva contraseña de Nido. Vale al momento: ponla también en Sparrow.": "New Nido password. It applies at once: set it in Sparrow too.",
   "Contraseña cambiada: ponla también en Sparrow": "Password changed: set it in Sparrow too",
+  "Conecta una cuenta Bitcoin de firma única de Electrum en este ordenador.": "Connect a single-signature Electrum Bitcoin account on this computer.",
+  "Activar servidor Electrum": "Enable Electrum server",
+  "Desactivar servidor Electrum": "Disable Electrum server",
+  "En Electrum, abre Cartera → Información y copia la clave pública maestra de la cuenta.": "In Electrum, open Wallet → Information and copy the account’s master public key.",
+  "Clave pública maestra": "Master public key",
+  "La semilla y las claves privadas se quedan en Electrum.": "Your seed and private keys stay in Electrum.",
+  "Las aplicaciones de este ordenador pueden consultar las cuentas emparejadas mientras el servidor está activo y Nido está desbloqueado.": "Applications on this computer can query your paired accounts while the server is enabled and Nido is unlocked.",
+  "Tipo de dirección": "Address type",
+  "Según la clave pública": "From the public key",
+  "Con xpub o tpub se asume p2pkh. Si Electrum muestra otro tipo de dirección, selecciónalo aquí.": "An xpub or tpub defaults to p2pkh. If Electrum shows another address type, select it here.",
+  "Emparejar cuenta": "Pair account",
+  "En Electrum, abre Herramientas → Red → Servidor, elige conectar solo a un único servidor e introduce esta dirección.": "In Electrum, open Tools → Network → Server, choose Connect only to a single server, and enter this address.",
+  "Emparejando la cuenta…": "Pairing the account…",
+  "Cuenta emparejada. Consulta el avance del escaneo en Wallets.": "Account paired. Check scanning progress in Wallets.",
+  "Usa una clave pública maestra de una cuenta Electrum de firma única.": "Use the master public key of a single-signature Electrum account.",
+  "La clave pública corresponde a otra red de Bitcoin.": "The public key belongs to another Bitcoin network.",
+  "El tipo de dirección elegido es incompatible con el prefijo de la clave pública.": "The selected address type conflicts with the public-key prefix.",
   "## nodo Bitcoin": "## Bitcoin node",
   "Modo de conexión": "Connection mode",
   "Automático": "Automatic",
@@ -1441,7 +1488,63 @@ function renderWallets() {
   renderSummary();
 }
 
+function renderElectrum() {
+  const bridge = view.app?.electrum;
+  $("electrum-panel").hidden = !bridge || view.app.locked;
+  if (!bridge) return;
+  $("electrum-toggle").textContent = t(bridge.enabled ? "Desactivar servidor Electrum" : "Activar servidor Electrum");
+  $("electrum-toggle").setAttribute("aria-pressed", String(bridge.enabled));
+  $("electrum-details").hidden = !bridge.enabled;
+  $("electrum-address").textContent = `127.0.0.1:${bridge.port}:t`;
+}
+
+$("electrum-copy").onclick = () => copy($("electrum-address").textContent);
+$("electrum-toggle").onclick = async () => {
+  const toggle = $("electrum-toggle");
+  toggle.disabled = true;
+  $("electrum-result").textContent = "";
+  try {
+    view.app.electrum = await rpc("setelectrumbridge", [!view.app.electrum.enabled]);
+    if (!view.app.electrum.enabled) $("electrum-key").value = "";
+    renderElectrum();
+  } catch (error) {
+    $("electrum-result").textContent = error.message;
+  } finally {
+    toggle.disabled = false;
+  }
+};
+$("electrum-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const field = $("electrum-key");
+  const key = field.value.trim();
+  if (!/^(xpub|ypub|zpub|tpub|upub|vpub)[1-9A-HJ-NP-Za-km-z]{107}$/.test(key)) {
+    $("electrum-result").textContent = t("Usa una clave pública maestra de una cuenta Electrum de firma única.");
+    field.focus();
+    return;
+  }
+  const kind = $("electrum-type").value;
+  const controls = form.querySelector("fieldset");
+  controls.disabled = true;
+  $("electrum-result").textContent = t("Emparejando la cuenta…");
+  try {
+    await rpc("importelectrumaccount", kind ? [key, kind] : [key]);
+    form.reset();
+    $("electrum-result").textContent = t("Cuenta emparejada. Consulta el avance del escaneo en Wallets.");
+  } catch (error) {
+    const messages = {
+      "Expected an Electrum single-signature master public key": "Usa una clave pública maestra de una cuenta Electrum de firma única.",
+      "Public key belongs to another Bitcoin network": "La clave pública corresponde a otra red de Bitcoin.",
+      "Address type conflicts with the Electrum public-key prefix": "El tipo de dirección elegido es incompatible con el prefijo de la clave pública.",
+    };
+    $("electrum-result").textContent = messages[error.message] ? t(messages[error.message]) : error.message;
+  } finally {
+    controls.disabled = false;
+  }
+};
+
 function renderNode() {
+  renderElectrum();
   const c = view.chain;
   const chain = el("div", "kv");
   if (c) {
@@ -2554,6 +2657,8 @@ async function refresh() {
     showLock(app.locked);
     if (app.locked) {
       view.app = app;
+      $("electrum-key").value = "";
+      renderElectrum();
       refresh.failed = false;
       refresh.timer = setTimeout(refresh, POLL_MS);
       return;
@@ -2660,7 +2765,7 @@ document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" || e.key === "?") $("help-close").click();
     return;
   }
-  if (e.target.closest?.("#node-form")) return;
+  if (e.target.closest?.("#node-form, #electrum-form")) return;
   const w = selectedWallet();
   switch (e.key) {
     case "1": case "2": case "3":
