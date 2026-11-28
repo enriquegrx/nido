@@ -9,7 +9,7 @@ license = "MIT"
 app = []
 
 [dependencies]
-anyhow = "1.0.104"
+anyhow = "1.0.105"
 argon2 = { version = "0.6.0", default-features = false, features = ["alloc", "zeroize"] }
 arti-client = { version = "0.48.0", default-features = false, features = ["tokio", "rustls", "compression", "onion-service-client", "static-sqlite"] }
 # Arti's compression: xz built in, never a system liblzma (on macOS, Homebrew's is found
@@ -27,6 +27,8 @@ bip157 = "0.8.1"
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 futures = "0.3.34"
+hyper = { version = "1.12.0", features = ["client", "http1"] }
+hyper-util = { version = "0.1.21", features = ["tokio"] }
 getrandom = "0.4.3"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 safelog = "0.10.1"
@@ -37,7 +39,7 @@ tor-hscrypto = "0.48.0"
 tor-rtcompat = { version = "0.48.0", default-features = false, features = ["tokio", "rustls"] }
 tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
-zeroize = "1.9.1"
+zeroize = "1.9.2"
 
 # Fork de bip157 (Kyoto) con los cambios de Semilla y la corrección para filtros truncados:
 # sobre el fix de conexiones repetidas al mismo peer (93f8830, fix/peer-selection), añade la

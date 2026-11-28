@@ -135,6 +135,20 @@ import sys,json
 r=json.load(sys.stdin)['result']
 print('conf=%s trusted=%s walletconflicts=%s' % (r['confirmations'], r.get('trusted'), ','.join(r['walletconflicts'])))"; }
 
+# The activity detail exposes the two ends of the same local fee replacement.
+check_activity_link() {
+  local id="$1" field="$2" expected="$3" status="$4"
+  SRV / "{\"id\":1,\"method\":\"gettransactionactivitydetail\",\"params\":[\"$id\"]}" |
+    python3 -I -c '
+import json, sys
+row = json.load(sys.stdin)["result"]
+txid, field, target, status = sys.argv[1:]
+opposite = "replaces" if field == "replaced_by" else "replaced_by"
+assert row["txid"] == txid and row["state"] == status, (row["txid"], row["state"])
+assert row[field] == [target] and row[opposite] == [], (row[field], row[opposite])
+' "$id" "$field" "$expected" "$status"
+}
+
 echo "### 8. antes de minar: forma de Core"
 for i in $(seq 1 20); do [ "$(nido_shape "$A")" != "missing" ] && break; sleep 0.5; done
 NA=$(nido_shape "$A"); NB=$(nido_shape "$B"); CA=$(core_shape "$A"); CB=$(core_shape "$B")
@@ -147,6 +161,9 @@ echo "  Nido A: $NA"; echo "  Core A: $CA"; echo "  Nido B: $NB"; echo "  Core B
 [ "$(gt "$B")" = "conf=0 trusted=True walletconflicts=$A" ] || fail "gettransaction B: $(gt "$B")"
 SRV /wallet/cormorant "{\"id\":1,\"method\":\"getmempoolentry\",\"params\":[\"$A\"]}" | grep -q '"code":-5' || fail "getmempoolentry de A no da -5"
 SRV /wallet/cormorant "{\"id\":1,\"method\":\"getmempoolentry\",\"params\":[\"$B\"]}" | grep -q '"vsize"' || fail "getmempoolentry de B falla"
+
+check_activity_link "$A" replaced_by "$B" replaced || fail "Actividad no enlaza A con B"
+check_activity_link "$B" replaces "$A" unconfirmed || fail "Actividad no enlaza B con A"
 
 echo "### 9. minar B y esperar a que Nido lo vea"
 BCLI generatetoaddress 1 "$MADDR" >/dev/null
@@ -162,6 +179,9 @@ echo "  Nido A: $NA"; echo "  Core A: $CA"; echo "  Nido B: $NB"; echo "  Core B
 [ "$NB" = "$CB" ] || fail "B tras minar difiere de Core"
 [ "$(gt "$A")" = "conf=-1 trusted=False walletconflicts=$B" ] || fail "gettransaction A: $(gt "$A")"
 [ "$(gt "$B")" = "conf=1 trusted=None walletconflicts=$A" ] || fail "gettransaction B: $(gt "$B")"
+
+check_activity_link "$A" replaced_by "$B" replaced || fail "Actividad perdió el enlace de A al confirmar B"
+check_activity_link "$B" replaces "$A" confirmed || fail "Actividad perdió el enlace de B a A"
 
 TXS=$(SRV / '{"id":1,"method":"getscanstatus","params":[]}' | python3 -I -c "import sys,json; print(json.load(sys.stdin)['result'][0]['txs'])")
 [ "$TXS" = "2" ] || fail "la página cuenta $TXS txs; esperaba 2 (ingreso y B)"

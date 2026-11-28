@@ -100,7 +100,7 @@ claves privadas y firma las transacciones.
 2. En Electrum, abre **Cartera → Información**. Copia la **clave pública maestra** de tu cuenta
    y pégala en Nido. Usa el tipo de dirección que muestra Electrum. Nido reconoce las cuentas
    SegWit por el prefijo de su clave y asume Legacy para `xpub` o `tpub` si dejas la selección automática.
-3. Pulsa **Emparejar cuenta**. Nido escanea las ramas de recepción y cambio. Puedes consultar el
+3. Pulsa **Ver primera dirección**. En la pestaña **Direcciones** de Electrum, coteja la dirección de recepción del índice 0 de esa cuenta. Si coincide, pulsa **Emparejar cuenta**. Nido escanea las ramas de recepción y cambio. Puedes consultar el
    progreso en el escritorio **1 → Wallets**. Para cuentas antiguas, espera a que termine el escaneo.
 4. En Electrum, abre **Herramientas → Red → Servidor**, selecciona **Conectar solo a un único
    servidor** e introduce la dirección que muestra Nido, por ejemplo `127.0.0.1:50001:t` en
@@ -116,6 +116,27 @@ equipo. Las aplicaciones locales pueden consultar las cuentas emparejadas mientr
 esté activo y Nido esté desbloqueado. En el modo **Solo mi nodo**, si tu nodo podado ya descartó
 el bloque de un pago antiguo, Nido no podrá entregar a Electrum la prueba de inclusión de ese pago.
 
+## Actividad de transacciones
+
+En **4 → Actividad** puedes consultar las transacciones de la red seleccionada mientras usas
+Electrum o Sparrow. El origen indica si el envío llegó a Nido por Electrum o por el RPC de Bitcoin
+Core, o si una cartera de Nido detectó la transacción durante el escaneo. **Retransmitida** indica
+que el mecanismo de retransmisión de Nido aceptó el envío. Las confirmaciones se muestran cuando la transacción entra en un bloque.
+
+Selecciona una fila para ver las entradas, salidas, cambio identificado, comisión en sats y tasa
+en sat/vB. «Sin identificar por Nido» indica que ninguna cartera vinculada reconoce esa salida. Si un
+reintento tiene otro origen o resultado, el detalle muestra también su fecha y estado. Algunos
+datos solo están disponibles cuando Nido conoce las salidas anteriores.
+**Ocultar actividad** o la tecla **O** activa la vista privada. La pestaña es de solo lectura.
+
+Cada fila muestra el número de confirmaciones conocido. Para seguir un pago, ábrelo, elige el
+objetivo de confirmaciones y pulsa **Guardar aviso**. Mientras Nido sigue abierto en esa red, el
+aviso permanece activo incluso si usas otra ventana. Al alcanzar el objetivo aparece un aviso
+genérico en la barra. En el escritorio también se solicita la atención del sistema. Puedes quitar
+el aviso desde Actividad. Al cerrar el servicio o eliminar una cartera se borran los avisos.
+Si el pago es reemplazado, su aviso cambia a **Pago reemplazado**. Abre **Reemplazada por** para
+ver el gasto que lo sustituye y crearle su propio aviso. **Reemplaza a** vuelve al pago anterior.
+
 ## Conectar tu nodo Bitcoin
 
 En el escritorio 2 de la app, abre **Peers**, selecciona **Solo mi nodo** e introduce
@@ -123,6 +144,18 @@ el nombre o la IP de tu nodo y su puerto P2P (8333 en mainnet). Pulsa **Probar c
 para comprobar la red y los filtros compactos. Al guardar, Nido se reinicia. Usará ese nodo
 para cabeceras, filtros, bloques y transacciones. Si el nodo se desconecta, Nido esperará y
 volverá a intentarlo. La selección se guarda por red. En **Preferir mi nodo**, Nido probará primero ese destino para cabeceras y filtros y podrá usar peers públicos. En ese panel también puedes añadir, editar y quitar destinos guardados.
+
+### Comisiones de tu Bitcoin Core
+
+En **2 → Peers** puedes activar la estimación por RPC para la red actual. Introduce la dirección
+loopback y el puerto RPC de Core (8332 en mainnet) y selecciona la ruta absoluta de su archivo
+`.cookie`. También puedes iniciar Nido con `NIDO_CORE_RPC_USER` y `NIDO_CORE_RPC_PASSWORD` y
+elegir las credenciales del entorno. Para un Core en otro equipo, usa un túnel SSH con un extremo
+local. La pantalla muestra sat/vB para objetivos de 2, 6 y 12 bloques y el puente Electrum sirve
+la estimación para el objetivo solicitado. Cuando Core carece de observaciones suficientes, la
+estimación figura como no disponible. La configuración P2P de **Solo mi nodo** es independiente.
+El puente Electrum anuncia un mínimo de retransmisión fijo de 1 sat/vB. Un cliente que aplique
+ese mínimo puede elegir una tasa superior a la estimada por Core.
 
 ## Compilar
 

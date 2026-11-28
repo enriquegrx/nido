@@ -26,6 +26,8 @@ pub struct AppState {
     pub network: String,
     pub network_kind: Network,
     pub rpc_user: String,
+    pub core_fees: crate::core_fees::FeeSource,
+    pub activity: crate::activity::Activity,
     pub electrum: crate::electrum::Bridge,
     /// Changed at run time from the app's interface (setrpcpassword).
     pub rpc_password: std::sync::RwLock<String>,
@@ -140,6 +142,8 @@ impl AppState {
             network: network.to_string(),
             network_kind,
             rpc_user: user.to_string(),
+            core_fees: crate::core_fees::FeeSource::new(network_kind, data_dir.as_deref()),
+            activity: crate::activity::Activity::default(),
             electrum: crate::electrum::Bridge::new(network_kind, data_dir.as_deref()),
             rpc_password: std::sync::RwLock::new(pass.to_string()),
             password_dir: None,

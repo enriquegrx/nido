@@ -4326,6 +4326,33 @@ SOFTWARE.
 MIT License (MIT)
 
 Used by:
+- want 0.3.2 <https://github.com/seanmonstar/want>
+
+Copyright (c) 2018-2019 Sean McArthur
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
+
+--------------------------------------------------------------------------------
+MIT License (MIT)
+
+Used by:
 - block-buffer 0.10.4 <https://github.com/RustCrypto/utils>
 
 Copyright (c) 2018-2019 The RustCrypto Project Developers
@@ -4445,6 +4472,34 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+MIT License (MIT)
+
+Used by:
+- try-lock 0.2.5 <https://github.com/seanmonstar/try-lock>
+
+Copyright (c) 2018-2023 Sean McArthur
+Copyright (c) 2016 Alex Crichton
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+
 
 --------------------------------------------------------------------------------
 MIT License (MIT)
@@ -4647,7 +4702,7 @@ MIT License (MIT)
 
 Used by:
 - keccak 0.2.2 <https://github.com/RustCrypto/sponges>
-- zeroize 1.9.1 <https://github.com/RustCrypto/utils>
+- zeroize 1.9.2 <https://github.com/RustCrypto/utils>
 
 Copyright (c) 2018-2026 The RustCrypto Project Developers
 
@@ -7555,7 +7610,7 @@ MIT License (MIT)
 
 Used by:
 - adler2 2.0.1 <https://github.com/oyvindln/adler2>
-- anyhow 1.0.104 <https://github.com/dtolnay/anyhow>
+- anyhow 1.0.105 <https://github.com/dtolnay/anyhow>
 - async-trait 0.1.92 <https://github.com/dtolnay/async-trait>
 - atomic-waker 1.1.2 <https://github.com/smol-rs/atomic-waker>
 - curve25519-dalek-derive 0.1.1 <https://github.com/dalek-cryptography/curve25519-dalek>
@@ -12709,7 +12764,7 @@ MIT License (MIT)
 
 Used by:
 - adler2 2.0.1 <https://github.com/oyvindln/adler2>
-- anyhow 1.0.104 <https://github.com/dtolnay/anyhow>
+- anyhow 1.0.105 <https://github.com/dtolnay/anyhow>
 - async-channel 2.5.0 <https://github.com/smol-rs/async-channel>
 - atomic-waker 1.1.2 <https://github.com/smol-rs/atomic-waker>
 - camino 1.2.6 <https://github.com/camino-rs/camino>

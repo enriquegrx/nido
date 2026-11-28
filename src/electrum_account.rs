@@ -1,6 +1,7 @@
 //! Translate an Electrum single-signature master public key into the two
 //! watch-only descriptors used by Nido's existing wallet scanner.
-use bdk_wallet::bitcoin::{Network, base58, bip32::Xpub};
+use bdk_wallet::bitcoin::{Network, base58, bip32::Xpub, secp256k1::Secp256k1};
+use bdk_wallet::descriptor::IntoWalletDescriptor;
 use serde_json::{Value, json};
 
 use crate::methods::{RpcError, dispatch};
@@ -91,6 +92,9 @@ fn descriptors(params: &Value, network: Network) -> Result<(AddressType, [Value;
     }
     data[..4].copy_from_slice(&standard.to_be_bytes());
     let public = Xpub::decode(&data).map_err(|_| invalid())?;
+    if public.depth > u8::MAX - 2 {
+        return Err(invalid());
+    }
     let range = DescriptorRange::DEFAULT;
     let pair = [0, 1].map(|branch| {
         json!({
@@ -100,6 +104,28 @@ fn descriptors(params: &Value, network: Network) -> Result<(AddressType, [Value;
         })
     });
     Ok((kind, pair))
+}
+
+/// Preview precisely the receive descriptor that import will enroll, at index 0.
+pub fn preview(state: &AppState, params: &Value) -> Result<Value, RpcError> {
+    let (kind, [receive, _]) = descriptors(params, state.network_kind)?;
+    let invalid = || RpcError::new(-8, "Could not derive the first Electrum receiving address");
+    let secp = Secp256k1::new();
+    let (descriptor, _) = receive["desc"]
+        .as_str()
+        .ok_or_else(invalid)?
+        .into_wallet_descriptor(&secp, state.network_kind.into())
+        .map_err(|_| invalid())?;
+    let address = descriptor
+        .at_derivation_index(0)
+        .map_err(|_| invalid())?
+        .derived_descriptor(&secp)
+        .map_err(|_| invalid())?
+        .address(state.network_kind)
+        .map_err(|_| invalid())?;
+    Ok(
+        json!({"address": address.to_string(), "type": kind.name(), "network": state.network, "index": 0}),
+    )
 }
 
 pub async fn import(state: &AppState, params: &Value) -> Result<Value, RpcError> {
@@ -182,6 +208,61 @@ mod tests {
                     assert_eq!(wallet.peek_address(chain, 5).address, expected);
                 }
             }
+        }
+    }
+
+    #[tokio::test]
+    async fn preview_matches_first_receive_address_and_never_creates_a_wallet() {
+        for chain in ["mainnet", "signet", "testnet4", "regtest"] {
+            let state = AppState::new(chain, "u", "p", vec![], None, None, None);
+            let network = state.network_kind;
+            let (_, key) = keys(network);
+            let child = key
+                .derive_pub(&Secp256k1::new(), &"0/0".parse::<DerivationPath>().unwrap())
+                .unwrap();
+            let key_at_zero = CompressedPublicKey(child.public_key);
+            let versions = if network == Network::Bitcoin {
+                [XPUB, 0x049d_7cb2, 0x04b2_4746]
+            } else {
+                [TPUB, 0x044a_5262, 0x045f_1cf6]
+            };
+            for (version, kind, expected) in [
+                (versions[0], "p2pkh", Address::p2pkh(key_at_zero, network)),
+                (
+                    versions[1],
+                    "p2wpkh-p2sh",
+                    Address::p2shwpkh(&key_at_zero, network),
+                ),
+                (
+                    versions[2],
+                    "p2wpkh",
+                    Address::p2wpkh(&key_at_zero, network),
+                ),
+            ] {
+                for args in [
+                    json!([encode(key, version)]),
+                    json!([key.to_string(), kind]),
+                ] {
+                    let value = dispatch(&state, None, "previewelectrumaccount", &args)
+                        .await
+                        .unwrap();
+                    assert_eq!(
+                        value,
+                        json!({"address":expected.to_string(), "type":kind, "network":chain, "index":0})
+                    );
+                }
+            }
+            let opposite = if network == Network::Bitcoin {
+                Network::Regtest
+            } else {
+                Network::Bitcoin
+            };
+            assert!(preview(&state, &json!([keys(opposite).1.to_string()])).is_err());
+            assert!(preview(&state, &json!([keys(network).0.to_string()])).is_err());
+            assert!(preview(&state, &json!([encode(key, versions[2]), "p2pkh"])).is_err());
+            assert!(state.list_wallets().is_empty());
+            assert!(state.all_descriptors().is_empty());
+            assert!(state.engines.read().await.is_empty());
         }
     }
 

@@ -299,7 +299,18 @@ impl Session {
                 "server_version":concat!("Nido ",env!("CARGO_PKG_VERSION")), "pruning":Value::Null
             })),
             "blockchain.relayfee" => Ok(json!(0.00001)),
-            "blockchain.estimatefee" => Ok(json!(-1)),
+            "blockchain.estimatefee" => {
+                let target = args
+                    .get(0)
+                    .and_then(crate::core_fees::target)
+                    .filter(|_| args.as_array().is_some_and(|p| p.len() == 1))
+                    .context("Expected one confirmation target between 1 and 1008 blocks")?;
+                let quote = state
+                    .core_fees
+                    .estimate(target, crate::core_fees::Mode::Economical)
+                    .await;
+                Ok(quote.get("feerate").cloned().unwrap_or(json!(-1)))
+            }
             "blockchain.headers.subscribe" => {
                 let tip = electrum_chain::tip(state).await?;
                 self.header = Some(tip.clone());
@@ -389,7 +400,7 @@ impl Session {
                     return Err(accounts.missing("No paired wallet available"));
                 }
                 let hex = args[0].as_str().context("Expected a signed transaction")?;
-                crate::methods::broadcast(state, hex)
+                crate::activity::broadcast(state, hex, crate::activity::Origin::Electrum)
                     .await
                     .map_err(|e| anyhow!(e.message))
             }
@@ -583,6 +594,9 @@ async fn session(stream: TcpStream, state: &AppState, proofs: &Proofs) -> Result
 }
 
 #[cfg(test)]
+mod fee_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use tokio::io::AsyncBufReadExt;
@@ -677,7 +691,7 @@ mod tests {
             .unwrap(),
         );
         async fn first_hash(engine: &Engine) -> String {
-            let wallet = engine.electrum_wallet().await;
+            let wallet = engine.read_wallet().await;
             let script = wallet
                 .peek_address(bdk_wallet::KeychainKind::External, 0)
                 .script_pubkey();
@@ -758,7 +772,7 @@ mod tests {
         state.engines.write().await.push(second.clone());
         rbf_support::fund(&first, 7).await;
         let next = first
-            .electrum_wallet()
+            .read_wallet()
             .await
             .latest_checkpoint()
             .insert(rbf_support::block_id(8));

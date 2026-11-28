@@ -136,7 +136,8 @@ impl ScanLink {
 pub struct Engine {
     wallet: Arc<Mutex<Wallet>>,
     pub(crate) electrum_cache: Mutex<crate::electrum_wallet::Cache>,
-    electrum_revision: AtomicU64,
+    wallet_revision: AtomicU64,
+    pub(crate) activity_recent: Mutex<Option<crate::activity_detail::HistoryCache>>,
     link: Arc<ScanLink>,
     external: String,
     synced: AtomicBool,
@@ -441,7 +442,8 @@ impl Engine {
         Ok(Engine {
             wallet: Arc::new(Mutex::new(wallet)),
             electrum_cache: Mutex::default(),
-            electrum_revision: AtomicU64::new(0),
+            wallet_revision: AtomicU64::new(0),
+            activity_recent: Mutex::default(),
             link,
             external: external.to_string(),
             synced: AtomicBool::new(false),
@@ -534,11 +536,14 @@ impl Engine {
     }
 
     pub(crate) fn electrum_revision(&self) -> Option<u64> {
-        (!self.stopped.load(Ordering::Acquire) && self.is_synced())
-            .then(|| self.electrum_revision.load(Ordering::Acquire))
+        (!self.stopped.load(Ordering::Acquire) && self.is_synced()).then(|| self.wallet_revision())
     }
 
-    pub(crate) async fn electrum_wallet(&self) -> tokio::sync::MutexGuard<'_, Wallet> {
+    pub(crate) fn wallet_revision(&self) -> u64 {
+        self.wallet_revision.load(Ordering::Acquire)
+    }
+
+    pub(crate) async fn read_wallet(&self) -> tokio::sync::MutexGuard<'_, Wallet> {
         self.wallet.lock().await
     }
 
@@ -765,7 +770,7 @@ impl Engine {
                 .any(|(&k, &i)| wallet.derivation_index(k).is_none_or(|last| i > last));
         wallet.apply_update(update).map_err(UpdateError::Chain)?;
         if changed {
-            self.electrum_revision.fetch_add(1, Ordering::Release);
+            self.wallet_revision.fetch_add(1, Ordering::Release);
         }
         let Some(p) = &self.persist else {
             return Ok(());
@@ -792,7 +797,7 @@ impl Engine {
             moved_at: now_unix(),
         };
         *self.gap.lock().unwrap() = Some(gap);
-        self.electrum_revision.fetch_add(1, Ordering::Release);
+        self.wallet_revision.fetch_add(1, Ordering::Release);
         self.save_meta();
         tracing::info!("wallet en cola para rellenar las alturas {from} a {until}");
         gap
@@ -1103,7 +1108,7 @@ impl Engine {
         let txid = tx.compute_txid();
         for (keychain, index) in indices {
             if g.derivation_index(keychain).is_none_or(|last| index > last) {
-                self.electrum_revision.fetch_add(1, Ordering::Release);
+                self.wallet_revision.fetch_add(1, Ordering::Release);
             }
             drop(g.reveal_addresses_to(keychain, index));
         }
@@ -1121,7 +1126,7 @@ impl Engine {
             .fold(now_unix(), u64::max);
         g.apply_unconfirmed_txs(vec![(tx, seen)]);
         if g.tx_graph().get_tx(txid).is_some() {
-            self.electrum_revision.fetch_add(1, Ordering::Release);
+            self.wallet_revision.fetch_add(1, Ordering::Release);
         }
     }
 
@@ -1222,8 +1227,11 @@ fn wallet_conflicts(w: &Wallet, tx: &Transaction) -> Vec<Txid> {
 
 /// For a tx out of the wallet's view: the txs in it that put it out, by spending an input
 /// of it or of one of its ancestors.
-fn replaced_by(w: &Wallet, tx: &Transaction, canonical: &HashMap<Txid, i64>) -> Vec<Txid> {
-    let graph = w.tx_graph();
+pub(crate) fn replaced_by<T>(
+    graph: &bdk_wallet::chain::TxGraph<ConfirmationBlockTime>,
+    tx: &Transaction,
+    canonical: &HashMap<Txid, T>,
+) -> Vec<Txid> {
     let mut line: Vec<Arc<Transaction>> = vec![Arc::new(tx.clone())];
     line.extend(graph.walk_ancestors(tx.clone(), |_, ancestor| Some(ancestor)));
     let mut txids: Vec<Txid> = line
@@ -1290,7 +1298,7 @@ fn standing_entries(
             }
         }
         None => {
-            let by = replaced_by(w, tx, canonical);
+            let by = replaced_by(w.tx_graph(), tx, canonical);
             if by.is_empty() && walletconflicts.is_empty() {
                 return Vec::new();
             }
