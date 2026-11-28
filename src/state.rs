@@ -22,9 +22,6 @@ use crate::peer_book;
 use crate::peer_book::PeerBook;
 use crate::scanner::Scanner;
 
-/// Regtest genesis block hash (height 0), as returned by `getblockhash 0`.
-const REGTEST_GENESIS: &str = "0f9188f13cb7b2c71f2a335e3a4fc328bf5beb436012afca590b1a11466e2206";
-
 pub struct AppState {
     pub network: String,
     pub network_kind: Network,
@@ -183,19 +180,6 @@ impl AppState {
 
     pub fn uptime_secs(&self) -> u64 {
         self.start.elapsed().as_secs()
-    }
-
-    /// Fallback chain tip when no engine is running (skeleton behaviour).
-    pub fn stub_tip(&self) -> (u64, String) {
-        (0, REGTEST_GENESIS.to_string())
-    }
-
-    pub fn stub_block_hash(&self, height: u64) -> String {
-        if height == 0 {
-            REGTEST_GENESIS.to_string()
-        } else {
-            format!("{height:064x}")
-        }
     }
 
     pub fn list_wallets(&self) -> Vec<String> {

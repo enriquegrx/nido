@@ -11,7 +11,7 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use bdk_kyoto::HashCheckpoint;
-use bdk_wallet::bitcoin::{consensus, BlockHash, Network, Transaction, Txid};
+use bdk_wallet::bitcoin::{block::Header, blockdata::constants::genesis_block, consensus, BlockHash, Network, Transaction, Txid};
 use serde_json::{json, Value};
 
 use crate::engine::{Engine, ScanState, TxInfo};
@@ -33,10 +33,6 @@ impl RpcError {
     fn no_wallet() -> Self {
         Self::new(-18, "Requested wallet does not exist or is not loaded")
     }
-}
-
-fn param_u64(params: &Value, idx: usize) -> u64 {
-    params.get(idx).and_then(Value::as_u64).unwrap_or(0)
 }
 
 fn param_str<'a>(params: &'a Value, idx: usize) -> &'a str {
@@ -84,7 +80,46 @@ async fn reported_tip(state: &AppState, engs: &[Arc<Engine>]) -> (u32, BlockHash
             best = Some(tip);
         }
     }
-    best.expect("reported_tip needs the header chain or a wallet")
+    best.unwrap_or_else(|| (0, genesis_block(state.network_kind).block_hash()))
+}
+
+fn rpc_block_hash(value: &Value) -> Result<BlockHash, RpcError> {
+    let text = value.as_str().ok_or_else(|| RpcError::new(-3, "Expected a block hash string"))?;
+    BlockHash::from_str(text).map_err(|_| RpcError::new(-8, "Block hash must be 64 hexadecimal characters"))
+}
+
+async fn hash_at(state: &AppState, value: &Value) -> Result<BlockHash, RpcError> {
+    if !value.is_number() { return Err(RpcError::new(-3, "Expected a numeric block height")); }
+    let missing = || RpcError::new(-8, "Block height out of range");
+    let height = value.as_u64().and_then(|h| u32::try_from(h).ok()).ok_or_else(missing)?;
+    if height == 0 { return Ok(genesis_block(state.network_kind).block_hash()); }
+    if let Some(headers) = &state.headers {
+        if let Some(hash) = headers.block_hash(height).await { return Ok(hash); }
+    }
+    for wallet in engines(state).await {
+        if let Some(hash) = wallet.block_hash(height).await { return Ok(hash); }
+    }
+    Err(missing())
+}
+
+async fn lookup_header(state: &AppState, hash: BlockHash) -> Result<(u32, Header, u32), RpcError> {
+    if let Some(headers) = &state.headers {
+        if let Some(info) = headers.header(hash).await { return Ok(info); }
+    }
+    let wallets = engines(state).await;
+    let genesis = genesis_block(state.network_kind).header;
+    if hash == genesis.block_hash() {
+        let tip = reported_tip(state, &wallets).await.0;
+        return Ok((0, genesis, tip));
+    }
+    for wallet in wallets {
+        if let Some((height, h)) = wallet.get_header(hash).await {
+            if h.block_hash() == hash {
+                return Ok((height, h, wallet.tip().await.0.max(height)));
+            }
+        }
+    }
+    Err(RpcError::new(-5, "Block not found"))
 }
 
 /// One listsinceblock entry. Matches Core: `parent_descs` only on `receive` entries
@@ -728,7 +763,7 @@ pub async fn dispatch(
                 }));
             }
             if engs.is_empty() {
-                let (h, hash) = state.stub_tip();
+                let (h, hash) = reported_tip(state, &engs).await;
                 return Ok(json!({
                     "chain": state.network, "blocks": h, "headers": h, "bestblockhash": hash,
                     "difficulty": 4.656542373906925e-10, "time": 1296688602, "mediantime": 1296688602,
@@ -1283,73 +1318,60 @@ pub async fn dispatch(
             state.shutdown.notify_one();
             Ok(json!("Nido stopping"))
         }
-        "getblockhash" => {
-            let height = param_u64(params, 0);
-            if let Some(headers) = &state.headers {
-                if let Some(h) = headers.block_hash(height as u32).await {
-                    return Ok(json!(h.to_string()));
-                }
-            }
-            for e in engines(state).await {
-                if let Some(h) = e.block_hash(height as u32).await {
-                    return Ok(json!(h.to_string()));
-                }
-            }
-            Ok(json!(state.stub_block_hash(height)))
-        }
+        "getblockhash" => Ok(json!(hash_at(state, &params[0]).await?)),
         "getblockheader" => {
-            let hash_str = param_str(params, 0);
-            let verbose = params.get(1).and_then(Value::as_bool).unwrap_or(true);
-            if let Ok(hash) = BlockHash::from_str(hash_str) {
-                let mut found = match &state.headers {
-                    Some(headers) => headers.header(hash).await,
-                    None => None,
-                };
-                if found.is_none() {
-                    for e in engines(state).await {
-                        if let Some((height, h)) = e.get_header(hash).await {
-                            found = Some((height, h, e.tip().await.0));
-                            break;
-                        }
-                    }
-                }
-                if let Some((height, h, tip_h)) = found {
-                    if !verbose {
-                        return Ok(json!(consensus::encode::serialize_hex(&h)));
-                    }
-                    return Ok(json!({
-                        "hash": hash_str,
-                        "confirmations": (tip_h as i64 - height as i64 + 1).max(0),
-                        "height": height,
-                        "version": h.version.to_consensus(),
-                        "versionHex": format!("{:08x}", h.version.to_consensus()),
-                        "merkleroot": h.merkle_root.to_string(),
-                        "time": h.time,
-                        "mediantime": h.time,
-                        "nonce": h.nonce,
-                        "bits": format!("{:08x}", h.bits.to_consensus()),
-                        "previousblockhash": h.prev_blockhash.to_string(),
-                        "nTx": 0,
-                    }));
-                }
+            let hash = rpc_block_hash(&params[0])?;
+            let verbose = match params.get(1) {
+                None | Some(Value::Null) => true,
+                Some(v) => v.as_bool().ok_or_else(|| RpcError::new(-3, "Expected a boolean for verbose"))?,
+            };
+            let (height, h, tip) = lookup_header(state, hash).await?;
+            if !verbose { return Ok(json!(consensus::encode::serialize_hex(&h))); }
+            let mut result = json!({
+                "hash": hash, "confirmations": tip.saturating_sub(height) + 1, "height": height,
+                "version": h.version.to_consensus(), "versionHex": format!("{:08x}", h.version.to_consensus()),
+                "merkleroot": h.merkle_root, "time": h.time, "nonce": h.nonce,
+                "bits": format!("{:08x}", h.bits.to_consensus()), "difficulty": h.target().difficulty_float(),
+            });
+            if height == 0 {
+                result["nTx"] = json!(genesis_block(state.network_kind).txdata.len());
+                result["mediantime"] = json!(h.time);
+                result["chainwork"] = json!(format!("{:064x}", h.work()));
+            } else {
+                result["previousblockhash"] = json!(h.prev_blockhash);
             }
-            // Fallback (no engine / unknown hash): genesis-ish stub.
-            Ok(json!({
-                "hash": hash_str,
-                "confirmations": 1, "height": 0, "version": 1, "versionHex": "00000001",
-                "merkleroot": "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b",
-                "time": 1296688602, "mediantime": 1296688602, "nonce": 2, "bits": "207fffff",
-                "difficulty": 4.656542373906925e-10,
-                "chainwork": "0000000000000000000000000000000000000000000000000000000000000002",
-                "nTx": 1,
-            }))
+            if let Some(headers) = &state.headers {
+                if let Some((_, median)) = headers.times(height).await { result["mediantime"] = json!(median); }
+                if let Some(next) = headers.block_hash(height.saturating_add(1)).await { result["nextblockhash"] = json!(next); }
+            }
+            Ok(result)
         }
-        "getblockstats" => Ok(json!({
-            "height": param_u64(params, 0),
-            "blockhash": state.stub_block_hash(param_u64(params, 0)),
-            "avgfeerate": 0,
-            "feerate_percentiles": [0, 0, 0, 0, 0],
-        })),
+        "getblockstats" => {
+            let hash = if params[0].is_string() { rpc_block_hash(&params[0])? } else { hash_at(state, &params[0]).await? };
+            let (height, h, _) = lookup_header(state, hash).await?;
+            let unavailable = || RpcError::new(-1, "Full block and undo data unavailable in Nido");
+            let fields = match params.get(1) {
+                None | Some(Value::Null) => return Err(unavailable()),
+                Some(fields) => fields.as_array().ok_or_else(|| RpcError::new(-3, "Expected an array of statistic names"))?,
+            };
+            if fields.is_empty() { return Err(unavailable()); }
+            let mut data = json!({});
+            for field in fields {
+                let name = field.as_str().ok_or_else(|| RpcError::new(-3, "Expected a statistic name"))?;
+                data[name] = match name {
+                    "height" => json!(height),
+                    "blockhash" => json!(hash),
+                    "time" => json!(h.time),
+                    "mediantime" if height == 0 => json!(h.time),
+                    "mediantime" => json!(match &state.headers {
+                        Some(headers) => headers.times(height).await.ok_or_else(unavailable)?.1,
+                        None => return Err(unavailable()),
+                    }),
+                    _ => return Err(unavailable()),
+                };
+            }
+            Ok(data)
+        }
 
         // --- wallet lifecycle ---
         "listwallets" => Ok(json!(state.list_wallets())),
@@ -1440,7 +1462,7 @@ pub async fn dispatch(
             require_wallet(state, wallet)?;
             let engs = engines(state).await;
             if engs.is_empty() {
-                let (_, hash) = state.stub_tip();
+                let (_, hash) = reported_tip(state, &engs).await;
                 return Ok(json!({"transactions": [], "removed": [], "lastblock": hash}));
             }
             let mut txs = Vec::new();
@@ -2164,6 +2186,28 @@ mod tests {
         ];
         let pairs = descriptor_pairs(&entries);
         assert_eq!(pairs, vec![vec![entries[0].clone(), entries[1].clone()], vec![entries[3].clone(), entries[4].clone()]]);
+    }
+
+    #[tokio::test]
+    async fn block_rpcs_only_return_data_from_the_selected_chain() {
+        for name in ["mainnet", "signet", "testnet4", "regtest"] {
+            let s = AppState::new(name, "u", "p", vec![], None, None, None);
+            let genesis = genesis_block(s.network_kind);
+            let hash = json!(genesis.block_hash());
+            assert_eq!(dispatch(&s, None, "getblockhash", &json!([0])).await.unwrap(), hash);
+            let header = dispatch(&s, None, "getblockheader", &json!([hash])).await.unwrap();
+            assert_eq!(header["time"], json!(genesis.header.time));
+            assert_eq!(dispatch(&s, None, "getblockheader", &json!([hash,false])).await.unwrap(), consensus::encode::serialize_hex(&genesis.header));
+            assert!(header.get("previousblockhash").is_none());
+            assert_eq!(dispatch(&s, None, "getblockstats", &json!([hash,["height","blockhash"]])).await.unwrap(), json!({"height":0,"blockhash":hash}));
+            assert!(dispatch(&s, None, "getblockstats", &json!([0])).await.is_err());
+            for height in [json!(-1), json!(1), json!(4294967296_u64)] {
+                assert_eq!(dispatch(&s, None, "getblockhash", &json!([height])).await.unwrap_err().code, -8);
+            }
+            for (text, code) in [("bad".to_owned(), -8), ("01".repeat(32), -5)] {
+                assert_eq!(dispatch(&s, None, "getblockheader", &json!([text])).await.unwrap_err().code, code);
+            }
+        }
     }
 
     #[tokio::test]

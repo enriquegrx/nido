@@ -62,7 +62,7 @@ Todos en `POST /wallet/cormorant`, JSON-RPC 1.0/2.0, auth HTTP Basic.
 | `uptime` | `[]` | liveness | entero (segundos) |
 | `getblockhash` | `[height]` | altura→hash; detección de reorg | hash (string) |
 | `getblockheader` | `[hash]` | contexto de bloque | `height`, `time`, `previousblockhash`, `confirmations`, `nTx` |
-| `getblockstats` | `[height]` | comisiones por bloque | `feerate_percentiles`, `avgfeerate`, `height`, `blockhash` |
+| `getblockstats` | `[height]` | Cormorant consulta comisiones por bloque | Nido admite la selección explícita de `height`, `blockhash`, `time` y `mediantime`. Indica que faltan datos si se solicitan comisiones o las estadísticas completas. |
 
 ### Wallet / ciclo de vida
 | Método | Params (ejemplo) | Notas |
