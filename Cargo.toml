@@ -22,10 +22,10 @@ base64 = "0.23.1"
 # bip157 0.8 y los aplica en orden. El escaneo compartido no usa su `UpdateSubscriber`:
 # `WalletScan` y `Prefetch` viven en Nido (src/wallet_scan.rs, src/prefetch.rs).
 bdk_kyoto = { git = "https://github.com/bitcoindevkit/bdk-kyoto", rev = "669aedc45676e2268f87e57b4a2fd2c6385c85a6" }
-bdk_wallet = "3.2"
+bdk_wallet = "3.2.1"
 bip157 = "0.8.1"
 chacha20poly1305 = "0.10.1"
-clap = { version = "4.6.7", features = ["derive", "env"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 futures = "0.3.34"
 getrandom = "0.3.4"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
@@ -47,7 +47,7 @@ zeroize = "1.9.1"
 # principal que se desconecta. Pendiente de PR upstream. Para probar cambios en ../kyoto,
 # cambia esta línea por `bip157 = { path = "../kyoto" }`.
 [patch.crates-io]
-bip157 = { git = "https://github.com/enriquegrx/kyoto", rev = "4cb2d7f2007ad447432c3a1165aab59fd8740039" }
+bip157 = { git = "https://github.com/enriquegrx/kyoto", rev = "797d5fe5017604de8a7856cc18c273fbf29343a2" }
 
 # malloc_trim: hand freed memory back to the OS after replacing a Kyoto node.
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
