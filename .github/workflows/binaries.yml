@@ -72,11 +72,14 @@ jobs:
           }
           rpc getblockchaininfo | grep -q '"chain":"mainnet"'
           log="$HOME/Library/Application Support/Nido/mainnet/nido.log"
-          # A second double click only opens the tab of the one already running.
+          # A second launch must leave the original server answering on the same PID.
+          original=$(pgrep -x nido)
           "$app/Contents/MacOS/launch"
-          for i in $(seq 20); do grep -q "ya está en marcha" "$log" && break; sleep 1; done
-          grep "ya está en marcha" "$log"
-          test "$(pgrep -x nido | wc -l)" -eq 1
+          "$app/Contents/MacOS/nido" --app --no-browser 2>"$RUNNER_TEMP/nido-second-launch.log"
+          grep -q "ya está en marcha" "$RUNNER_TEMP/nido-second-launch.log"
+          for i in $(seq 20); do [ "$(pgrep -x nido)" = "$original" ] && break; sleep 1; done
+          test "$(pgrep -x nido)" = "$original"
+          rpc getblockchaininfo | grep -q '"chain":"mainnet"'
           rpc stop
           for i in $(seq 20); do pgrep -x nido >/dev/null || break; sleep 1; done
           if pgrep -x nido; then echo 'nido is still running'; exit 1; fi
@@ -143,8 +146,9 @@ jobs:
           rpc getblockchaininfo | grep -q '"chain":"mainnet"'
           log="$LOCALAPPDATA/Nido/mainnet/nido.log"
           # Opened again: it only opens the tab of the one already running, and exits.
-          timeout 20 dist/app/Nido.exe
-          grep "ya está en marcha" "$log"
+          timeout 20 dist/app/Nido.exe 2>"$RUNNER_TEMP/nido-second-launch.log"
+          grep -q "ya está en marcha" "$RUNNER_TEMP/nido-second-launch.log"
+          rpc getblockchaininfo | grep -q '"chain":"mainnet"'
           rpc stop
           for i in $(seq 20); do tasklist //FI "IMAGENAME eq Nido.exe" | grep -qi nido.exe || break; sleep 1; done
           if tasklist //FI "IMAGENAME eq Nido.exe" | grep -qi nido.exe; then echo 'Nido.exe is still running'; exit 1; fi
