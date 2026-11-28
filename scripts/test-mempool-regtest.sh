@@ -68,7 +68,7 @@ MADDR=$(BCLI -rpcwallet=miner getnewaddress)
 BCLI generatetoaddress 101 "$MADDR" >/dev/null
 CS=$(cks "$DESC_EXT")
 ADDR0=$(BCLI deriveaddresses "$DESC_EXT#$CS" '[0,0]' | python3 -I -c "import sys,json;print(json.load(sys.stdin)[0])")
-ADDR1=$(BCLI deriveaddresses "$DESC_EXT#$CS" '[1,1]' | python3 -I -c "import sys,json;print(json.load(sys.stdin)[0])")
+ADDR100=$(BCLI deriveaddresses "$DESC_EXT#$CS" '[100,100]' | python3 -I -c "import sys,json;print(json.load(sys.stdin)[0])")
 BCLI -rpcwallet=miner sendtoaddress "$ADDR0" 0.5 >/dev/null
 BCLI generatetoaddress 6 "$MADDR" >/dev/null
 
@@ -97,8 +97,8 @@ done
 [ "$SYNCED" = "1" ] || fail "el motor no sincronizó la tx confirmada (sync base falló)"
 echo "  motor sincronizado, txs confirmadas=$N"
 
-echo "### 6. broadcast de tx NO confirmada a la dir 1 (sin minar)"
-UTXID=$(BCLI -rpcwallet=miner sendtoaddress "$ADDR1" "$UNCONF_BTC")
+echo "### 6. broadcast de tx NO confirmada a la dir 100 (sin minar)"
+UTXID=$(BCLI -rpcwallet=miner sendtoaddress "$ADDR100" "$UNCONF_BTC")
 [ -n "$UTXID" ] || fail "sendtoaddress no devolvió txid"
 echo "  txid no confirmada=$UTXID (en mempool de bitcoind, NO minada)"
 

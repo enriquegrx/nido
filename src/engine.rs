@@ -5,7 +5,7 @@
 //! transactions, balance) to answer Cormorant, and broadcasts through the scanner's node.
 //! No full node.
 
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
@@ -15,7 +15,7 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{anyhow, Result};
 use bdk_kyoto::{HashCheckpoint, Requester};
 use bdk_wallet::bitcoin::hashes::{sha256, Hash};
-use bdk_wallet::bitcoin::{consensus, Address, BlockHash, Network, ScriptBuf, Transaction, Txid};
+use bdk_wallet::bitcoin::{consensus, Address, BlockHash, Network, Transaction, Txid};
 use bdk_wallet::chain::{ChainPosition, ConfirmationBlockTime, Indexer, Merge};
 use bdk_wallet::{ChangeSet, KeychainKind, Wallet};
 
@@ -26,8 +26,6 @@ use crate::wallet_scan::{ScanRanges, WalletScan};
 #[cfg(test)]
 use crate::wallet_scan::DescriptorRange;
 
-/// Addresses per keychain whose scripts we watch for unconfirmed (mempool) payments.
-const GOSSIP_LOOKAHEAD: usize = 100;
 /// Blocks a scan resumes below a saved tip, in case that tip was reorganized away.
 const REORG_DEPTH: usize = 7;
 /// Half-second waits for the shared node before a broadcast fails: up to 20 s.
@@ -156,7 +154,6 @@ pub struct Engine {
     persist: Option<Persist>,
     /// Set by `shutdown` so a replaced wallet stops applying and persisting updates.
     stopped: AtomicBool,
-    gossip_spks: Vec<ScriptBuf>,
     /// The descriptors, to load the saved wallet again when a checkpoint is written.
     descriptors: (&'static str, &'static str),
     /// The checkpoint saved on disk for the pass in progress, kept in the meta file.
@@ -371,18 +368,6 @@ impl Engine {
         };
         let recovering = !loaded || saved.as_ref().is_some_and(|s| s.recovering);
 
-        // Scripts to watch for unconfirmed (mempool) payments via gossip (C3):
-        // the first GOSSIP_LOOKAHEAD addresses of each keychain.
-        let mut gossip_spks: Vec<ScriptBuf> = Vec::new();
-        for kc in [KeychainKind::External, KeychainKind::Internal] {
-            gossip_spks.extend(
-                wallet
-                    .unbounded_spk_iter(kc)
-                    .take(GOSSIP_LOOKAHEAD)
-                    .map(|(_, spk)| spk),
-            );
-        }
-
         Ok(Engine {
             wallet: Arc::new(Mutex::new(wallet)),
             link,
@@ -397,7 +382,6 @@ impl Engine {
             recovering: AtomicBool::new(recovering),
             persist: persist_path.map(|path| Persist { path, changes: std::sync::Mutex::new(full_cs) }),
             stopped: AtomicBool::new(false),
-            gossip_spks,
             descriptors: (ext, chg),
             saved: std::sync::Mutex::new(saved.clone()),
             resume: std::sync::Mutex::new(resume_from),
@@ -454,9 +438,10 @@ impl Engine {
         self.recovering.load(Ordering::Relaxed)
     }
 
-    /// Scripts to watch for unconfirmed payments.
-    pub fn gossip_spks(&self) -> &[ScriptBuf] {
-        &self.gossip_spks
+    /// Include previously spent outputs as well, so a conflicting unconfirmed
+    /// transaction is delivered even if it pays none of our scripts.
+    pub async fn gossip_outpoints(&self) -> Vec<bdk_wallet::bitcoin::OutPoint> {
+        self.wallet.lock().await.list_output().map(|o| o.outpoint).collect()
     }
 
     pub fn ranges(&self) -> ScanRanges {
@@ -866,7 +851,17 @@ impl Engine {
     /// A tx sent after one it conflicts with replaced it: it is seen later than that one,
     /// even within the same second, so the wallet's view keeps the replacement.
     pub async fn track_unconfirmed(&self, tx: Transaction) {
+        self.track_gossip(tx, BTreeMap::new()).await;
+    }
+
+    pub async fn track_gossip(&self, tx: Transaction, indices: BTreeMap<KeychainKind, u32>) {
         let mut g = self.wallet.lock().await;
+        for (keychain, index) in indices {
+            drop(g.reveal_addresses_to(keychain, index));
+        }
+        if g.tx_graph().get_tx_node(tx.compute_txid()).is_some_and(|n| n.last_seen.is_some()) {
+            return;
+        }
         let graph = g.tx_graph();
         let seen = graph
             .direct_conflicts(&tx)
@@ -1480,6 +1475,27 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn gossip_reaches_the_imported_boundary_and_extends_the_lookahead() {
+        use bdk_wallet::bitcoin::{absolute, transaction, Amount, OutPoint, Transaction, TxIn, TxOut};
+        let mut e = test_engine();
+        e.ranges = [DescriptorRange { start: 0, end: 100 }; 2];
+        let mut scan = e.scan().await;
+        for i in [100, 101] {
+            let script = e.wallet.lock().await.peek_address(KeychainKind::External, i).script_pubkey();
+            assert!(scan.scripts().contains(&script));
+            let tx = Transaction {
+                version: transaction::Version::TWO, lock_time: absolute::LockTime::ZERO,
+                input: vec![TxIn { previous_output: OutPoint::new(Txid::from_byte_array([1; 32]), i), ..Default::default() }],
+                output: vec![TxOut { script_pubkey: script, value: Amount::from_sat(10_000) }],
+            };
+            let point = OutPoint::new(tx.compute_txid(), 0);
+            e.track_gossip(tx.clone(), scan.gossip_indices(&tx)).await;
+            assert!(e.gossip_outpoints().await.contains(&point));
+            assert!(e.mempool_entry(point.txid).await.is_some());
+        }
+    }
+
+    #[tokio::test]
     async fn a_wallet_waiting_for_its_gap_is_queued_synced_or_not() {
         let engine = test_engine();
         engine.begin_gap(100);
@@ -1979,7 +1995,7 @@ pub(crate) mod rbf_support {
     /// to the wallet's change.
     pub async fn spend(engine: &Engine, prev: OutPoint, fee: u64) -> Transaction {
         let change = engine.wallet.lock().await.peek_address(KeychainKind::Internal, 0).script_pubkey();
-        let away = ScriptBuf::from_hex("00140000000000000000000000000000000000000001").unwrap();
+        let away = bdk_wallet::bitcoin::ScriptBuf::from_hex("00140000000000000000000000000000000000000001").unwrap();
         Transaction {
             version: transaction::Version::TWO,
             lock_time: absolute::LockTime::ZERO,

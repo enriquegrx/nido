@@ -19,7 +19,7 @@ use bdk_kyoto::bip157::tokio::sync::oneshot;
 use bdk_kyoto::builder::Builder;
 use bdk_kyoto::{HashCheckpoint, Info, Requester};
 use bdk_wallet::bitcoin::bip158::BlockFilter;
-use bdk_wallet::bitcoin::{BlockHash, Network, ScriptBuf, Transaction};
+use bdk_wallet::bitcoin::{BlockHash, Network, OutPoint, ScriptBuf, Transaction};
 use bip157::chain::{BlockHeaderChanges, ChainState};
 use bip157::error::FetchBlockError;
 use bip157::{Event, GossipMonitorRequestBuilder, IndexedBlock, IndexedFilter, SyncUpdate};
@@ -165,6 +165,10 @@ impl Scanner {
     /// Stop scanning for this wallet (it was replaced, e.g. to rescan from earlier).
     pub fn leave(&self, engine: Arc<Engine>) {
         let _ = self.tx.send(Command::Leave(engine));
+    }
+
+    pub fn observe_transaction(&self, tx: Transaction) {
+        let _ = self.tx.send(Command::Gossip(tx));
     }
 
     /// Save where the pass in progress is for each wallet, as Nido shuts down. Gives up after
@@ -334,7 +338,8 @@ struct Node {
     chain_events: Vec<BlockHeaderChanges>,
     /// Every wallet's scripts, checked first so most filters need one check.
     union: HashSet<ScriptBuf>,
-    gossip: bool,
+    gossip: mpsc::UnboundedSender<GossipChange>,
+    gossip_outpoints: HashSet<OutPoint>,
     /// The last time the filters reached the tip, while no filter came after it.
     at_tip: Option<SyncUpdate>,
     /// The wallets in this node's pass: checked from their start, or from where they joined.
@@ -461,13 +466,15 @@ impl Task {
                 self.slots.retain(|s| !Arc::ptr_eq(&s.engine, &engine));
                 self.gaps.retain(|e| !Arc::ptr_eq(e, &engine));
                 self.gap_carry.retain(|c| !Arc::ptr_eq(&c.engine, &engine));
-                self.rebuild_union();
+                self.rebuild_union().await;
             }
             Command::Gossip(tx) => {
                 // Each wallet keeps it only if it is relevant to it.
-                for slot in &self.slots {
-                    slot.engine.track_unconfirmed(tx.clone()).await;
+                for slot in &mut self.slots {
+                    let indices = slot.scan.gossip_indices(&tx);
+                    slot.engine.track_gossip(tx.clone(), indices).await;
                 }
+                self.rebuild_union().await;
             }
             Command::GapDone(engine, filled) => self.gap_done(engine, filled).await,
             Command::NextGap => self.next_gap(),
@@ -556,8 +563,7 @@ impl Task {
         }
         node.slots.push(slot.id);
         self.slots.push(slot);
-        self.subscribe_gossip(engine.gossip_spks().to_vec());
-        self.rebuild_union();
+        self.rebuild_union().await;
         self.next_gap();
     }
 
@@ -653,6 +659,7 @@ impl Task {
                 matched.len()
             );
         }
+        let gossip = gossip_worker(started.requester.clone(), self.tx.clone());
         self.node = Some(Node {
             requester: started.requester,
             source: started.source,
@@ -662,7 +669,8 @@ impl Task {
             matched,
             chain_events: Vec::new(),
             union: HashSet::new(),
-            gossip: false,
+            gossip,
+            gossip_outpoints: HashSet::new(),
             at_tip: None,
             slots: self.slots.iter().map(|s| s.id).collect(),
             checked_below,
@@ -671,9 +679,7 @@ impl Task {
             applied_early: 0,
             saved_at: Instant::now(),
         });
-        self.rebuild_union();
-        let spks = self.slots.iter().flat_map(|s| s.engine.gossip_spks().iter().cloned()).collect();
-        self.subscribe_gossip(spks);
+        self.rebuild_union().await;
         tracing::info!(
             "nodo Kyoto compartido arrancado desde la altura {} para {} wallets",
             start.height,
@@ -1045,7 +1051,7 @@ impl Task {
                 slot.start = slot.engine.near_tip().await;
             }
         }
-        self.rebuild_union();
+        self.rebuild_union().await;
         self.link.set_filter_height(update.tip.height);
         self.link.set_chain_tip(update.tip.height);
         let all_synced = self.slots.iter().all(|s| s.engine.is_synced());
@@ -1141,34 +1147,60 @@ impl Task {
         slot.replayed = 0;
         slot.start = engine.near_tip().await;
         tracing::info!("relleno aplicado; {} bloques del escaneo compartido aplicados de nuevo", replay.len());
+        self.rebuild_union().await;
     }
 
-    fn rebuild_union(&mut self) {
-        if let Some(node) = &mut self.node {
-            node.union = self.slots.iter().flat_map(|s| s.scan.scripts().iter().cloned()).collect();
-        }
-    }
-
-    /// Watch the mempool for payments to these scripts. The node keeps one subscription:
-    /// the first request opens it and receives the transactions, later ones add their
-    /// scripts to it.
-    fn subscribe_gossip(&mut self, spks: Vec<ScriptBuf>) {
+    async fn rebuild_union(&mut self) {
         let Some(node) = &mut self.node else { return };
-        node.gossip = true;
-        let requester = node.requester.clone();
-        let tx = self.tx.clone();
-        tokio::spawn(async move {
-            let request = GossipMonitorRequestBuilder::from_expected_output_scripts(spks).build();
-            // Whichever request reaches the node first gets the receiver.
-            if let Ok(Some(mut rx)) = requester.subscribe_to_gossip(request).await {
-                while let Some(gossiped) = rx.recv().await {
-                    if tx.send(Command::Gossip(gossiped)).is_err() {
-                        return;
-                    }
-                }
-            }
-        });
+        let scripts: HashSet<_> = self.slots.iter().flat_map(|s| s.scan.scripts().iter().cloned()).collect();
+        let mut outpoints = HashSet::new();
+        for slot in &self.slots {
+            outpoints.extend(slot.engine.gossip_outpoints().await);
+        }
+        // Kyoto extends a subscription; explicitly replace it when a wallet leaves.
+        let reset = !scripts.is_superset(&node.union) || !outpoints.is_superset(&node.gossip_outpoints);
+        let added = if reset { scripts.iter().cloned().collect() } else { scripts.difference(&node.union).cloned().collect() };
+        let spent = if reset { outpoints.iter().copied().collect() } else { outpoints.difference(&node.gossip_outpoints).copied().collect() };
+        let change = GossipChange { reset, scripts: added, outpoints: spent };
+        if change.reset || !change.scripts.is_empty() || !change.outpoints.is_empty() {
+            let _ = node.gossip.send(change);
+        }
+        node.union = scripts;
+        node.gossip_outpoints = outpoints;
     }
+}
+
+struct GossipChange {
+    reset: bool,
+    scripts: Vec<ScriptBuf>,
+    outpoints: Vec<OutPoint>,
+}
+
+// Keep subscription changes ordered off the scan loop: Kyoto can be waiting for that
+// loop to consume events while the request to extend the local monitor is pending.
+fn gossip_worker(requester: Requester, tx: mpsc::UnboundedSender<Command>) -> mpsc::UnboundedSender<GossipChange> {
+    let (send, mut changes) = mpsc::unbounded_channel::<GossipChange>();
+    tokio::spawn(async move {
+        while let Some(change) = changes.recv().await {
+            if change.reset && requester.unsubscribe_from_gossip().is_err() { break; }
+            if change.scripts.is_empty() && change.outpoints.is_empty() { continue; }
+            let request = GossipMonitorRequestBuilder::from_expected_output_scripts(change.scripts)
+                .add_outpoints(change.outpoints).build();
+            match requester.subscribe_to_gossip(request).await {
+                Ok(Some(mut rx)) => {
+                    let tx = tx.clone();
+                    tokio::spawn(async move {
+                        while let Some(transaction) = rx.recv().await {
+                            if tx.send(Command::Gossip(transaction)).is_err() { break; }
+                        }
+                    });
+                }
+                Ok(None) => {}
+                Err(_) => break,
+            }
+        }
+    });
+    send
 }
 
 /// Fill the gap of a wallet with a node of its own that scans from the wallet's start, or

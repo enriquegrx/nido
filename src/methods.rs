@@ -1671,6 +1671,7 @@ pub async fn dispatch(
             for eng in &engs {
                 eng.track_unconfirmed(tx.clone()).await;
             }
+            state.scanner.observe_transaction(tx);
             Ok(json!(txid.to_string()))
         }
 

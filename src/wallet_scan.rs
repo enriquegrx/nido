@@ -4,7 +4,7 @@
 //! Official bdk_kyoto drives the node itself (`UpdateSubscriber`) and keeps this part
 //! private, so Nido holds its own copy: the same steps bdk_kyoto takes for each event.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use bdk_wallet::chain::keychain_txout::KeychainTxOutIndex;
 use bdk_wallet::chain::{BlockId, CheckPoint, ConfirmationBlockTime, IndexedTxGraph, TxUpdate};
@@ -77,6 +77,23 @@ impl WalletScan {
     /// The scripts filters are checked against.
     pub fn scripts(&self) -> &HashSet<ScriptBuf> {
         &self.scripts
+    }
+
+    /// Reveal outputs announced by gossip in the already watched range. Keep the
+    /// in-flight filter scan and the live wallet on the same derivation indices.
+    pub fn gossip_indices(&mut self, tx: &bdk_wallet::bitcoin::Transaction) -> BTreeMap<KeychainKind, u32> {
+        let mut hits = BTreeMap::<KeychainKind, u32>::new();
+        for out in &tx.output {
+            if !self.scripts.contains(&out.script_pubkey) { continue; }
+            if let Some(&(kc, child)) = self.graph.index.index_of_spk(out.script_pubkey.clone()) {
+                hits.entry(kc).and_modify(|i| *i = (*i).max(child)).or_insert(child);
+            }
+        }
+        if hits.iter().any(|(kc, child)| self.graph.index.last_revealed_index(*kc).is_none_or(|i| i < *child)) {
+            let _ = self.graph.index.reveal_to_target_multi(&hits);
+            self.refresh_scripts();
+        }
+        hits
     }
 
     /// Whether the filter may hold a transaction of the wallet.
