@@ -4,4 +4,6 @@ Nido usa el código de `tor-dirmgr 0.48.0` publicado por Tor Project. El único 
 
 Los directorios `src` y `testdata` y el archivo `README.md` se conservan byte a byte. El archivo publicado `tor-dirmgr-0.48.0.crate` tiene SHA-256 `86f7ac56b491b26a6f2b73f0f16fa7a0c66b507163e0f0ed850334b86169b326`. Las licencias se copiaron del commit `7c038125baef924a4bf287429c192c5af606f79c` correspondiente a esa publicación. La resolución reproducible de dependencias está en el `Cargo.lock` raíz de Nido. [Paquete original](https://static.crates.io/crates/tor-dirmgr/tor-dirmgr-0.48.0.crate) · [Fuentes y licencias](https://gitlab.torproject.org/tpo/core/arti/-/tree/7c038125baef924a4bf287429c192c5af606f79c)
 
+RustSec comprueba las dependencias distribuidas con el lock raíz. Para cubrir también el propio crate local, la CI ejecuta `python3 scripts/audit-tor-dirmgr.py`. Verifica el SHA-256 del archivo publicado y pasa a `cargo audit` un inventario temporal que contiene únicamente esa identidad de crates.io. Los paquetes SQLite se auditan en las versiones del lock de Nido.
+
 Cuando una versión publicada de Arti admita una versión corregida de SQLite, actualizar Arti, retirar la entrada de `[patch.crates-io]` y este directorio, y repetir la auditoría y la prueba de reapertura de caché de Tor.

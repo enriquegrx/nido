@@ -32,3 +32,6 @@ jobs:
         run: cargo fetch --locked --manifest-path "${{ matrix.manifest }}"
       - name: Check advisories and yanked releases
         run: cargo audit --deny yanked --file "${{ matrix.lock }}"
+      - name: Check the published tor-dirmgr behind the local backport
+        if: ${{ !cancelled() && matrix.manifest == 'Cargo.toml' }}
+        run: python3 scripts/audit-tor-dirmgr.py
