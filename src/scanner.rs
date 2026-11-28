@@ -526,6 +526,7 @@ impl Task {
             tracing::info!("el escaneo ya estaba en marcha; la wallet no puede seguir desde su punto de control");
         }
         // Below `checked_below` a node that went on checks nothing, even for a new wallet.
+        let mut retry_update = false;
         match node.next_filter.map(|next| next.max(node.checked_below)) {
             // Nothing scanned yet: starting the node lower costs nothing.
             None if start.height < node.from => {
@@ -557,12 +558,13 @@ impl Task {
                 if let Some(at_tip) = &node.at_tip {
                     slot.scan.insert_synced(at_tip);
                     let update = slot.scan.finish();
-                    engine.apply_update(update).await;
+                    retry_update = engine.apply_update(update).await.is_err();
                 }
             }
         }
         node.slots.push(slot.id);
         self.slots.push(slot);
+        if retry_update { self.node_stopped(); return; }
         self.rebuild_union().await;
         self.next_gap();
     }
@@ -1038,6 +1040,7 @@ impl Task {
         let node_from = node.from;
         node.at_tip = Some(update.clone());
         self.scanned = true;
+        let mut retry_update = false;
         for slot in &mut self.slots {
             slot.went_on = false;
             for event in &events {
@@ -1045,12 +1048,17 @@ impl Task {
             }
             slot.scan.insert_synced(&update);
             let wallet_update = slot.scan.finish();
-            slot.engine.apply_update(wallet_update).await;
+            if slot.engine.apply_update(wallet_update).await.is_err() {
+                slot.scan = slot.engine.scan().await;
+                retry_update = true;
+                continue;
+            }
             // A later node starts near its tip instead of from its birthday again.
             if slot.replay.is_none() {
                 slot.start = slot.engine.near_tip().await;
             }
         }
+        if retry_update { self.node_stopped(); return; }
         self.rebuild_union().await;
         self.link.set_filter_height(update.tip.height);
         self.link.set_chain_tip(update.tip.height);
@@ -1104,7 +1112,11 @@ impl Task {
                 return;
             }
         };
-        engine.apply_gap(update).await;
+        if engine.apply_gap(update).await.is_err() {
+            self.gaps.push_front(engine);
+            retry(&self.tx, Command::NextGap);
+            return;
+        }
         slot.scan = engine.scan().await;
         self.replay(engine).await;
         self.next_gap();
@@ -1141,8 +1153,12 @@ impl Task {
             slot.scan.insert_synced(at_tip);
         }
         let wallet_update = slot.scan.finish();
-        engine.apply_update(wallet_update).await;
-        engine.end_gap();
+        if engine.apply_update(wallet_update).await.is_err() || engine.end_gap().await.is_err() {
+            slot.scan = engine.scan().await;
+            slot.replayed = 0;
+            retry(&self.tx, Command::Replay(engine));
+            return;
+        }
         slot.replay = None;
         slot.replayed = 0;
         slot.start = engine.near_tip().await;

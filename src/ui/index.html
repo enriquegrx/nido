@@ -589,6 +589,9 @@ const EN = {
   "Error al sincronizar cabeceras": "Header synchronization failed",
   "Cabeceras pendientes de guardar en disco": "Header changes are waiting to be written to disk",
   "al día": "up to date",
+  "Error de escaneo": "Scan error",
+  "La actualización de la cadena no se pudo aplicar. Nido volverá a intentarlo.": "The chain update could not be applied. Nido will retry.",
+  "No se pudo guardar el escaneo en disco. Nido volverá a intentarlo.": "The scan could not be saved to disk. Nido will retry.",
   "Al día": "Up to date",
   "hasta el bloque {n}": "up to block {n}",
   "sincronizada {ago}": "synced {ago}",
@@ -1014,6 +1017,10 @@ function downloading(w, scan) {
 
 function describe(w) {
   switch (w.state) {
+    case "error":
+      return { short: t("Error de escaneo"), what: t("Error de escaneo"), cls: "bad", pct: 0,
+        when: w.reason === "persistence" ? t("No se pudo guardar el escaneo en disco. Nido volverá a intentarlo.")
+          : t("La actualización de la cadena no se pudo aplicar. Nido volverá a intentarlo.") };
     case "synced":
       return {
         short: t("al día"), what: t("Al día"), cls: "ok", pct: 100, kind: "done",
@@ -1319,6 +1326,8 @@ function overall() {
     return { cls: "warn", label: t("cabeceras"), text: t("Descargando las cabeceras de la cadena. Después Nido podrá buscar las transacciones de tus wallets.") };
   }
   // Still looking for a filter peer is slow, not broken: say so, or it looks hung.
+  const failure = busy.find((w) => w.state === "error");
+  if (failure) return { cls: "bad", label: t("Error de escaneo"), text: describe(failure).when };
   if (busy.length && view.peers?.searching) {
     return { cls: "warn", label: t("buscando nodos"), text: view.peers.proxy
       ? t("Nido sigue buscando nodos que den filtros compactos por Tor. En Tails o Whonix puede tardar varios minutos; no se ha colgado.")

@@ -14,7 +14,7 @@ use bdk_kyoto::HashCheckpoint;
 use bdk_wallet::bitcoin::{block::Header, blockdata::constants::genesis_block, consensus, BlockHash, Network, Transaction, Txid};
 use serde_json::{json, Value};
 
-use crate::engine::{Engine, ScanState, TxInfo};
+use crate::engine::{Engine, ScanState, SyncProblem, TxInfo};
 use crate::headers::{Birthday, SyncState};
 use crate::state::{canonical_desc, AppState};
 use crate::wallet_scan::DescriptorRange;
@@ -776,6 +776,14 @@ pub async fn dispatch(
                 _ => {}
             }
             if pending { warnings.push("Header changes are in memory pending a disk write"); }
+            for reason in [SyncProblem::InvalidChain, SyncProblem::Persistence] {
+                if engs.iter().any(|wallet| wallet.sync_problem() == Some(reason)) {
+                    warnings.push(match reason {
+                        SyncProblem::InvalidChain => "Wallet chain update rejected",
+                        SyncProblem::Persistence => "Wallet update pending a disk write",
+                    });
+                }
+            }
             let mut info = json!({
                 "chain": state.network, "blocks": best_h, "headers": header_height.max(best_h),
                 "bestblockhash": best_hash, "header_status": status, "header_writes_pending": pending,
@@ -797,6 +805,7 @@ pub async fn dispatch(
             let stored = state.all_descriptors();
             for e in engines(state).await {
                 let mut v = match e.scan_state().await {
+                    ScanState::Failed(reason) => json!({"state":"error", "reason": reason}),
                     ScanState::Scanning { from, height, tip } => {
                         json!({ "state": "scanning", "from": from, "height": height, "tip": tip })
                     }
@@ -1970,7 +1979,7 @@ mod tests {
         let left: Vec<&str> = status.as_array().unwrap().iter().map(|w| w["wallet"].as_str().unwrap()).collect();
         assert_eq!(left, ids.iter().filter(|i| **i != id).map(String::as_str).collect::<Vec<_>>());
         assert!(!dir.join(format!("{id}.json")).exists() && !dir.join(format!("{id}.meta.json")).exists());
-        old.end_gap();
+        let _ = old.end_gap().await;
         assert!(!dir.join(format!("{id}.meta.json")).exists(), "a scan still finishing writes nothing back");
         assert_eq!(s.names.get(&id), None);
         let descs = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false])).await.unwrap();
