@@ -80,13 +80,14 @@ connections. On upgrades with local settings, review `NIDO_LISTEN_PORT` and
 4. Open your wallets in Sparrow. Nido scans them, and Sparrow shows the balance and history when
    it is done.
 
-| Network | Port |
+| Network | Default port |
 |---|---|
 | mainnet | 8335 |
 | testnet4 | 48335 |
 | signet | 38335 |
 
 The ports differ from Bitcoin Core's, so both can run side by side.
+If another application or user session occupies the port, Nido Desktop picks an available one and remembers it for that network. In Sparrow, use the URL shown on the Connect screen.
 
 ## Connect Electrum Desktop
 

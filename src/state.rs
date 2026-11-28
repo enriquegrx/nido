@@ -96,6 +96,16 @@ pub struct Desktop {
     pub supervised: bool,
 }
 
+impl Desktop {
+    pub fn rpc_port(&self, network: &str) -> u16 {
+        if self.supervised {
+            crate::desktop::preferred_rpc_port(&self.base, network)
+        } else {
+            crate::desktop::default_port(network)
+        }
+    }
+}
+
 /// The network named by `--network`; anything unknown is regtest.
 pub fn network_kind(network: &str) -> Network {
     match network {

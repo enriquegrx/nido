@@ -26,6 +26,22 @@ pub fn default_port(network: &str) -> u16 {
     }
 }
 
+/// Keep the RPC address usable by wallets after a desktop port collision.
+pub fn preferred_rpc_port(base: &Path, network: &str) -> u16 {
+    std::fs::read_to_string(base.join(format!("rpc-port-{network}")))
+        .ok()
+        .and_then(|s| s.trim().parse::<u16>().ok())
+        .filter(|&port| port >= 1024)
+        .unwrap_or_else(|| default_port(network))
+}
+
+pub fn save_rpc_port(base: &Path, network: &str, port: u16) -> std::io::Result<()> {
+    let path = base.join(format!("rpc-port-{network}"));
+    let temp = path.with_extension("tmp");
+    std::fs::write(&temp, format!("{port}\n"))?;
+    std::fs::rename(temp, path)
+}
+
 /// The app's per-user folder, as each system expects: Application Support on macOS, the
 /// local (not roaming: the filters are large) AppData on Windows, the XDG data dir
 /// elsewhere. `env` reads an environment variable.

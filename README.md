@@ -81,13 +81,14 @@ Si cambias el puerto, actualiza también la conexión de Sparrow.
 4. Abre tus wallets en Sparrow. Nido las escanea y Sparrow muestra el saldo y el historial al
    terminar.
 
-| Red | Puerto |
+| Red | Puerto predeterminado |
 |---|---|
 | mainnet | 8335 |
 | testnet4 | 48335 |
 | signet | 38335 |
 
 Los puertos son distintos de los de Bitcoin Core para que los dos puedan convivir.
+Si otra aplicación o sesión de usuario ocupa el puerto, Nido de escritorio elige uno libre y lo recuerda para esa red. En Sparrow usa la URL que aparece en «conectar».
 
 ## Conectar Electrum de escritorio
 

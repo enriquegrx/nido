@@ -262,20 +262,42 @@ async fn main() {
     };
     // Bind first: loading the stored headers takes a few seconds, and clients that
     // connect meanwhile wait in the accept backlog instead of being refused.
-    let addr = (args.listen_host.as_str(), args.port());
-    let url = desktop::url(&args.listen_host, args.port());
+    let supervised = std::env::var_os("NIDO_SUPERVISED").is_some();
+    let port_profile = args.base.as_deref().filter(|_| {
+        supervised
+            && args.switchable
+            && args
+                .listen_host
+                .parse::<IpAddr>()
+                .is_ok_and(|ip| ip.is_loopback())
+    });
+    let preferred_port = port_profile.map_or_else(
+        || args.port(),
+        |base| desktop::preferred_rpc_port(base, args.network()),
+    );
+    let addr = (args.listen_host.as_str(), preferred_port);
     let listener = match tokio::net::TcpListener::bind(&addr).await {
         Ok(listener) => listener,
+        // The supervisor follows NIDO_URL. Keep this profile isolated from whoever
+        // owns the preferred port, including Nido in another desktop user's session.
+        Err(e) if port_profile.is_some() && e.kind() == std::io::ErrorKind::AddrInUse => {
+            tokio::net::TcpListener::bind((addr.0, 0))
+                .await
+                .expect("bind local desktop RPC")
+        }
         // Opened again while running: show the running one instead of failing.
         Err(e) if args.app && e.kind() == std::io::ErrorKind::AddrInUse => {
+            let url = desktop::url(&args.listen_host, preferred_port);
             eprintln!("Nido ya está en marcha en {url}");
             if !args.no_browser {
                 desktop::open(&url);
             }
             return;
         }
-        Err(e) => panic!("cannot bind {url}: {e}"),
+        Err(e) => panic!("cannot bind {}:{preferred_port}: {e}", args.listen_host),
     };
+    let bound = listener.local_addr().expect("bound TCP listener");
+    let url = desktop::url(&args.listen_host, bound.port());
 
     // The desktop vault and password are shared across its networks. Determine whether
     // this is a fresh install before creating its first network directory.
@@ -300,8 +322,12 @@ async fn main() {
         })
     };
     let _vault_lock = args.base.as_deref().map(hold);
+    if let Some(base) = port_profile
+        && bound.port() != preferred_port
+    {
+        desktop::save_rpc_port(base, args.network(), bound.port()).expect("save desktop RPC port");
+    }
     init_app_password(&mut args);
-    let bound = listener.local_addr().expect("bound TCP listener");
     let legacy = args.app
         && args
             .password_dir
@@ -433,7 +459,6 @@ async fn main() {
         *state.node_settings.get_mut().unwrap() = node_settings;
         state.node_settings_dir = args.data_dir.clone();
     }
-    let supervised = std::env::var_os("NIDO_SUPERVISED").is_some();
     if let (true, Some(base)) = (args.switchable, args.base.clone()) {
         state.desktop = Some(state::Desktop { base, supervised });
         state.system_tor = desktop::system_tor(std::path::Path::new("/"));

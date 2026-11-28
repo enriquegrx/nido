@@ -1529,7 +1529,13 @@ pub async fn dispatch(
         "getappinfo" => {
             let ports: serde_json::Map<String, Value> = crate::desktop::NETWORKS
                 .iter()
-                .map(|n| (n.to_string(), json!(crate::desktop::default_port(n))))
+                .map(|n| {
+                    let port = state.desktop.as_ref().map_or_else(
+                        || crate::desktop::default_port(n),
+                        |desktop| desktop.rpc_port(n),
+                    );
+                    (n.to_string(), json!(port))
+                })
                 .collect();
             use crate::vault::Encryption;
             let encryption = state
@@ -1819,7 +1825,7 @@ pub async fn dispatch(
                     format!("Unknown network for the app: {network}"),
                 ));
             }
-            let port = crate::desktop::default_port(network);
+            let port = desktop.rpc_port(network);
             if network == state.network {
                 return Ok(json!({"network": network, "port": port, "restarting": false}));
             }

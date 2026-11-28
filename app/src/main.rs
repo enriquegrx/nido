@@ -33,6 +33,13 @@ use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder,
 
 const WINDOW: &str = "main";
 
+// Tauri serves the bundled startup page on a local protocol. WebView2 maps it to HTTP.
+const RECOVERY_PAGE: &str = if cfg!(windows) {
+    "http://tauri.localhost/"
+} else {
+    "tauri://localhost/"
+};
+
 /// Nido's exit code for "start me again": the interface switched network.
 const RESTART_CODE: i32 = 3;
 
@@ -52,6 +59,8 @@ fn new_token() -> String {
 /// Start the bundled nido as the app, on the network chosen in its interface, and wait for
 /// the address it announces once it listens. None when it exits first (its port is taken).
 fn start(app: &AppHandle, nido: &Nido) -> Option<Url> {
+    // The previous listener can already belong to another process during a restart.
+    *nido.url.lock().unwrap() = None;
     let exe = std::env::current_exe().ok()?;
     let mut cmd = Command::new(
         exe.parent()?
@@ -90,7 +99,7 @@ fn start(app: &AppHandle, nido: &Nido) -> Option<Url> {
     let start = Instant::now();
     while start.elapsed() < Duration::from_secs(30) {
         if let Ok(url) = rx.recv_timeout(Duration::from_millis(250)) {
-            let url = Url::parse(&url).ok()?;
+            let url = sidecar_url(&url)?;
             *nido.url.lock().unwrap() = Some(url.clone());
             return Some(url);
         }
@@ -99,6 +108,37 @@ fn start(app: &AppHandle, nido: &Nido) -> Option<Url> {
         }
     }
     None
+}
+
+/// The supervised sidecar binds to loopback and announces its listener through its own pipe.
+fn sidecar_url(announcement: &str) -> Option<Url> {
+    let url = Url::parse(announcement).ok()?;
+    (url.scheme() == "http"
+        && matches!(url.host_str(), Some("127.0.0.1" | "[::1]"))
+        && url.port().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.path() == "/"
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then_some(url)
+}
+
+#[cfg(test)]
+#[test]
+fn only_a_loopback_listener_can_receive_the_window_token() {
+    for url in ["http://127.0.0.1:38335/", "http://[::1]:49152/"] {
+        assert!(sidecar_url(url).is_some(), "{url}");
+    }
+    for url in [
+        "http://example.org:38335/",
+        "http://127.0.0.1.example.org:38335/",
+        "http://user@127.0.0.1:38335/",
+        "http://127.0.0.1:38335/other",
+        RECOVERY_PAGE,
+    ] {
+        assert!(sidecar_url(url).is_none(), "{url}");
+    }
 }
 
 /// Nido's exit code once it has exited (-1 without one), None while it runs.
@@ -159,6 +199,10 @@ fn shut_down(nido: &Nido) {
             std::thread::sleep(Duration::from_millis(100));
         }
     }
+    reap_child(nido);
+}
+
+fn reap_child(nido: &Nido) {
     if let Some(mut child) = nido.child.lock().unwrap().take() {
         let _ = child.kill();
         let _ = child.wait();
@@ -175,20 +219,25 @@ fn show_window(app: &AppHandle) {
 }
 
 /// Point the window at `url`, opening it the first time.
-fn point_window(app: &AppHandle, url: WebviewUrl) {
+fn point_window(app: &AppHandle, url: Url, retry: &mpsc::SyncSender<()>) {
     let handle = app.clone();
+    let retry = retry.clone();
     let _ = app.run_on_main_thread(move || {
         if let Some(window) = handle.get_webview_window(WINDOW) {
-            if let WebviewUrl::External(url) = url {
-                let _ = window.navigate(url);
-            }
+            let _ = window.navigate(url);
             return;
         }
-        let _ = WebviewWindowBuilder::new(&handle, WINDOW, url)
+        let retry_url = Url::parse(RECOVERY_PAGE).unwrap().join("retry").unwrap();
+        let _ = WebviewWindowBuilder::new(&handle, WINDOW, WebviewUrl::External(url))
             .title("Nido")
             .inner_size(1280.0, 820.0)
             .min_inner_size(720.0, 480.0)
-            .on_navigation(|url| {
+            .on_navigation(move |url| {
+                if url == &retry_url {
+                    // Only a supervisor waiting on its startup error page accepts a retry.
+                    let _ = retry.try_send(());
+                    return false;
+                }
                 if links::outside(url.as_str()) {
                     links::open(url.as_str());
                     return false;
@@ -202,20 +251,28 @@ fn point_window(app: &AppHandle, url: WebviewUrl) {
 /// Start nido, show it, and follow it: start it again when it switches network, and quit
 /// with it when it is shut down from its interface.
 fn run_nido(app: AppHandle, nido: Arc<Nido>) {
+    let (retry, requested) = mpsc::sync_channel(0);
     loop {
-        let Some(url) = start(&app, &nido) else {
-            point_window(&app, WebviewUrl::App("index.html".into()));
-            return;
-        };
-        point_window(&app, WebviewUrl::External(window_url(&nido, &url)));
-        let code = loop {
-            std::thread::sleep(Duration::from_millis(500));
-            if let Some(code) = exit_code(&nido) {
-                break code;
+        if let Some(url) = start(&app, &nido) {
+            point_window(&app, window_url(&nido, &url), &retry);
+            let code = loop {
+                std::thread::sleep(Duration::from_millis(500));
+                if let Some(code) = exit_code(&nido) {
+                    break code;
+                }
+            };
+            if code == RESTART_CODE {
+                continue;
             }
-        };
-        if code != RESTART_CODE {
-            app.exit(0);
+            if code == 0 {
+                app.exit(0);
+                return;
+            }
+        }
+        *nido.url.lock().unwrap() = None;
+        reap_child(&nido);
+        point_window(&app, Url::parse(RECOVERY_PAGE).unwrap(), &retry);
+        if requested.recv().is_err() {
             return;
         }
     }

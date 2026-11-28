@@ -950,6 +950,8 @@ const EN = {
   "borrar y empezar de cero": "delete and start over",
   "Wallets borradas: Nido empieza de cero": "Wallets deleted: Nido starts over",
   "Nido se reiniciará en {net}, en el puerto {port}. En Sparrow cambia también a {net} y pon ese puerto.": "Nido will restart on {net}, on port {port}. In Sparrow, switch to {net} too and set that port.",
+  "Nido se reiniciará en {net}. Para conectar Sparrow, copia la URL que mostrará Nido al volver a abrirse.": "Nido will restart on {net}. To connect Sparrow, copy the URL shown when Nido reopens.",
+  "Se perdió la conexión con el servicio local de Nido. Si el problema continúa, cierra y vuelve a abrir Nido.": "Lost connection to the local Nido service. If this continues, quit and reopen Nido.",
   "cambiar a {net}": "switch to {net}",
   "Reiniciando Nido en {net}…": "Restarting Nido on {net}…",
   "Nido se apagará y Sparrow no podrá conectarse hasta que lo vuelvas a abrir.": "Nido will shut down and Sparrow cannot connect until you open it again.",
@@ -1218,6 +1220,9 @@ async function rpc(method, params = [], signal) {
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ jsonrpc: "1.0", id: method, method, params }),
     signal,
+  }).catch((error) => {
+    if (error.name === "AbortError") throw error;
+    throw new Error(t("Se perdió la conexión con el servicio local de Nido. Si el problema continúa, cierra y vuelve a abrir Nido."));
   });
   if (r.status === 401) throw new Error(t("La sesión ha caducado: recarga la página para entrar otra vez."));
   if (!r.ok) throw new Error(t("Nido respondió {status}", { status: r.status }));
@@ -3213,7 +3218,10 @@ function ask(text, yes, input = false, form = null) {
 
 async function switchNetwork(net) {
   const port = view.app.ports[net];
-  if (!(await ask(t("Nido se reiniciará en {net}, en el puerto {port}. En Sparrow cambia también a {net} y pon ese puerto.", { net, port }), t("cambiar a {net}", { net })))) return;
+  const message = view.app.supervised
+    ? t("Nido se reiniciará en {net}. Para conectar Sparrow, copia la URL que mostrará Nido al volver a abrirse.", { net })
+    : t("Nido se reiniciará en {net}, en el puerto {port}. En Sparrow cambia también a {net} y pon ese puerto.", { net, port });
+  if (!(await ask(message, t("cambiar a {net}", { net })))) return;
   let r;
   try {
     activity.switching = true;
