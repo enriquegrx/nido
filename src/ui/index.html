@@ -10,42 +10,42 @@
    focus, monospace everywhere, colours from a switchable theme (t). */
 :root, [data-theme="tokyo-night"] {
   --bg: #1a1b26; --bg-dark: #13141c; --bg-darker: #0e0e14; --bg-light: #24283b;
-  --fg: #a9b1d6; --fg-dim: #565f89; --fg-bright: #c0caf5;
+  --fg: #a9b1d6; --fg-dim: #9197b2; --fg-bright: #c0caf5;
   --accent: #7aa2f7; --selection: #292e42; --muted: #414868;
   --red: #f7768e; --yellow: #e0af68; --green: #9ece6a; --cyan: #449dab; --magenta: #bb9af7;
   color-scheme: dark;
 }
 [data-theme="catppuccin"] {
   --bg: #1e1e2e; --bg-dark: #181825; --bg-darker: #11111b; --bg-light: #313244;
-  --fg: #cdd6f4; --fg-dim: #7f849c; --fg-bright: #f5e0dc;
+  --fg: #cdd6f4; --fg-dim: #999db0; --fg-bright: #f5e0dc;
   --accent: #89b4fa; --selection: #313244; --muted: #45475a;
   --red: #f38ba8; --yellow: #f9e2af; --green: #a6e3a1; --cyan: #94e2d5; --magenta: #cba6f7;
   color-scheme: dark;
 }
 [data-theme="gruvbox"] {
   --bg: #282828; --bg-dark: #1d2021; --bg-darker: #141617; --bg-light: #32302f;
-  --fg: #d4be98; --fg-dim: #928374; --fg-bright: #ddc7a1;
+  --fg: #d4be98; --fg-dim: #aea398; --fg-bright: #ddc7a1;
   --accent: #7daea3; --selection: #3c3836; --muted: #504945;
   --red: #ea6962; --yellow: #d8a657; --green: #a9b665; --cyan: #89b482; --magenta: #d3869b;
   color-scheme: dark;
 }
 [data-theme="everforest"] {
   --bg: #2d353b; --bg-dark: #232a2e; --bg-darker: #1e2326; --bg-light: #343f44;
-  --fg: #d3c6aa; --fg-dim: #859289; --fg-bright: #e4dcc8;
+  --fg: #d3c6aa; --fg-dim: #b1b9b3; --fg-bright: #e4dcc8;
   --accent: #a7c080; --selection: #3d484d; --muted: #475258;
   --red: #e67e80; --yellow: #dbbc7f; --green: #a7c080; --cyan: #83c092; --magenta: #d699b6;
   color-scheme: dark;
 }
 [data-theme="matte-black"] {
   --bg: #121212; --bg-dark: #0b0b0b; --bg-darker: #050505; --bg-light: #1c1c1c;
-  --fg: #bebebe; --fg-dim: #6c6c6c; --fg-bright: #eaeaea;
+  --fg: #bebebe; --fg-dim: #8f8f8f; --fg-bright: #eaeaea;
   --accent: #f7931a; --selection: #262626; --muted: #333333;
   --red: #d35f5f; --yellow: #e5a50a; --green: #8aa66b; --cyan: #6f9fa6; --magenta: #b18cb5;
   color-scheme: dark;
 }
 [data-theme="flexoki-light"] {
   --bg: #fffcf0; --bg-dark: #f2f0e5; --bg-darker: #e6e4d9; --bg-light: #f2f0e5;
-  --fg: #100f0f; --fg-dim: #6f6e69; --fg-bright: #100f0f;
+  --fg: #100f0f; --fg-dim: #64635e; --fg-bright: #100f0f;
   --accent: #205ea6; --selection: #e6e4d9; --muted: #cecdc3;
   --red: #af3029; --yellow: #ad8301; --green: #66800b; --cyan: #24837b; --magenta: #5e409d;
   color-scheme: light;
@@ -65,6 +65,8 @@ body {
   overflow: hidden;
 }
 button, input { font: inherit; color: inherit; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+input::placeholder { color: var(--fg-dim); opacity: 1; }
 b, strong { color: var(--fg-bright); font-weight: 600; }
 
 /* --- top bar --- */
@@ -83,9 +85,8 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 }
 .ws button:hover { color: var(--fg-bright); }
 .ws button.on { color: var(--bg); background: var(--accent); font-weight: 700; }
-.ws button .n { opacity: .75; margin-right: 4px; }
-.ws button.on .n { opacity: 1; }
-.ver { opacity: .6; font-size: .9em; white-space: nowrap; }
+.ws button .n { margin-right: 4px; }
+.ver { color: var(--fg-dim); font-size: .9em; white-space: nowrap; }
 .clock { position: absolute; left: 50%; transform: translateX(-50%); color: var(--fg-bright); }
 .tray { margin-left: auto; display: flex; gap: 14px; color: var(--fg-dim); }
 .tray span b { color: var(--fg); font-weight: 400; }
@@ -124,14 +125,14 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 #node-form label { display: block; margin: 6px 0; }
 #node-form select, #node-host, #node-port, .range-form input {
   max-width: 100%; padding: 2px 6px; background: var(--bg-dark); color: var(--fg-bright);
-  border: 1px solid var(--muted); font: inherit;
+  border: 1px solid var(--fg-dim); font: inherit;
 }
 #node-host { width: 25ch; } #node-port { width: 9ch; }
 .range-form fieldset { margin: 8px 0; border: 1px solid var(--muted); }
 .range-form label { display: inline-block; margin: 3px 8px 3px 0; }
 .range-form input { width: 9ch; }
-#node-form button:disabled { opacity: .55; cursor: default; }
-#node-result:empty { display: none; }
+#node-form button:disabled, #node-test[aria-disabled="true"] { opacity: .55; cursor: default; }
+#node-result:empty { margin: 0; }
 .level { margin-top: 12px; }
 .level p { margin: 4px 0 0; color: var(--fg-dim); }
 #ws3 { grid-template-columns: minmax(0, 1fr); }
@@ -190,11 +191,11 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 .name-row h1.unnamed { color: var(--fg-dim); font-style: italic; font-weight: 400; }
 .name-row input {
   font-size: 18px; background: var(--bg-dark); border: 1px solid var(--accent);
-  padding: 2px 6px; outline: none; color: var(--fg-bright); width: min(32ch, 100%);
+  padding: 2px 6px; color: var(--fg-bright); width: min(32ch, 100%);
 }
 #ask-input, #lock-input, #protect .pass {
   background: var(--bg-dark); border: 1px solid var(--accent); padding: 2px 6px;
-  outline: none; color: var(--fg-bright); width: 100%;
+  color: var(--fg-bright); width: 100%;
 }
 .key {
   display: inline-block; padding: 0 5px; border: 1px solid var(--muted); color: var(--fg-dim);
@@ -257,7 +258,8 @@ a.out:hover { text-decoration: underline; }
 
 @media (max-width: 760px) {
   body { overflow: auto; }
-  .clock, .ws button .t { display: none; }
+  .clock { display: none; }
+  .ws button .t { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   .tray .opt { display: none; }
   .desk { position: static; padding: 40px 16px 16px; }
   .desk.on { display: grid; grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: none !important; }
@@ -270,9 +272,9 @@ a.out:hover { text-decoration: underline; }
 <nav class="bar">
   <img id="bar-logo" src="/logo-vacio.png" alt="Nido">
   <div class="ws" id="ws">
-    <button data-ws="1"><span class="n">1</span><span class="t">wallets</span></button>
-    <button data-ws="2"><span class="n">2</span><span class="t">nido</span></button>
-    <button data-ws="3"><span class="n">3</span><span class="t">conectar</span></button>
+    <button data-ws="1" aria-controls="ws1"><span class="n">1</span><span class="t">wallets</span></button>
+    <button data-ws="2" aria-controls="ws2"><span class="n">2</span><span class="t">nido</span></button>
+    <button data-ws="3" aria-controls="ws3"><span class="n">3</span><span class="t">conectar</span></button>
   </div>
   <span class="ver" id="bar-version"></span>
   <div class="clock" id="clock"></div>
@@ -297,10 +299,10 @@ a.out:hover { text-decoration: underline; }
   <section class="win" data-win="peers"><div class="title"><span class="k">²</span>peers</div>
     <div>
       <section id="node-settings" hidden>
-        <div class="section">## nodo Bitcoin</div>
+        <div class="section" id="node-title">## nodo Bitcoin</div>
         <p id="node-active"></p>
         <form id="node-form" hidden>
-          <fieldset id="node-controls">
+          <fieldset id="node-controls" aria-labelledby="node-title">
             <label>Modo de conexión
               <select id="node-mode">
                 <option value="auto">Automático</option>
@@ -354,25 +356,28 @@ a.out:hover { text-decoration: underline; }
   </section>
 </main>
 
-<div class="float" id="help">
-  <section class="win focus"><div class="title">atajos</div>
-    <div class="kv">
-      <span>1 · 2 · 3</span><span>cambiar de escritorio</span>
-      <span>j · k · ↑ · ↓</span><span>elegir wallet</span>
-      <span>h · l · ← · →</span><span>elegir cuenta de la wallet</span>
-      <span>e</span><span>cambiar el nombre de la wallet</span>
-      <span>c</span><span>copiar su primera dirección</span>
-      <span>o</span><span>ocultar o mostrar nombres, saldos, direcciones y huellas (para compartir la pantalla)</span>
-      <span>x</span><span>borrar la wallet de Nido</span>
-      <span>r</span><span>escanear toda la historia de la wallet</span>
-      <span>t</span><span>cambiar de tema</span>
-      <span id="zoom-keys" hidden>ctrl + · − · 0</span><span id="zoom-help" hidden>más grande, más pequeño, normal</span>
-      <span>? · esc</span><span>mostrar u ocultar esta ayuda</span>
+<div class="float" id="help" role="dialog" aria-modal="true" aria-labelledby="help-title">
+  <section class="win focus"><div class="title" id="help-title">atajos</div>
+    <div>
+      <div class="kv">
+        <span>1 · 2 · 3</span><span>cambiar de escritorio</span>
+        <span>j · k · ↑ · ↓</span><span>elegir wallet</span>
+        <span>h · l · ← · →</span><span>elegir cuenta de la wallet</span>
+        <span>e</span><span>cambiar el nombre de la wallet</span>
+        <span>c</span><span>copiar su primera dirección</span>
+        <span>o</span><span>ocultar o mostrar nombres, saldos, direcciones y huellas (para compartir la pantalla)</span>
+        <span>x</span><span>borrar la wallet de Nido</span>
+        <span>r</span><span>escanear toda la historia de la wallet</span>
+        <span>t</span><span>cambiar de tema</span>
+        <span id="zoom-keys" hidden>ctrl + · − · 0</span><span id="zoom-help" hidden>más grande, más pequeño, normal</span>
+        <span>? · esc</span><span>mostrar u ocultar esta ayuda</span>
+      </div>
+      <div class="choices"><button class="key" id="help-close">cerrar</button></div>
     </div>
   </section>
 </div>
-<div class="float" id="lock">
-  <section class="win focus"><div class="title">nido bloqueado</div>
+<div class="float" id="lock" role="dialog" aria-modal="true" aria-labelledby="lock-title">
+  <section class="win focus"><div class="title" id="lock-title">nido bloqueado</div>
     <div>
       <p id="lock-message">Las wallets de Nido están cifradas. Escribe su contraseña para abrirlas.</p>
       <p><input id="lock-input" type="password" autocomplete="current-password" aria-label="contraseña de las wallets"></p>
@@ -381,8 +386,8 @@ a.out:hover { text-decoration: underline; }
   </section>
   <div class="credit"></div>
 </div>
-<div class="float" id="tails">
-  <section class="win focus"><div class="title">tails</div>
+<div class="float" id="tails" role="dialog" aria-modal="true" aria-labelledby="tails-title">
+  <section class="win focus"><div class="title" id="tails-title">tails</div>
     <div>
       <p id="tails-available">Tails borra todo al reiniciar: también lo que Nido ha descargado, tus wallets y la contraseña que Sparrow usa para conectarse. Si guardas los datos de Nido en la carpeta persistente de Tails, los conservarás. Nido se reiniciará.</p>
       <p id="tails-missing" hidden>Tails borrará al reiniciar lo que Nido ha descargado, tus wallets y la contraseña que Sparrow usa para conectarse. Para conservarlos, activa el almacenamiento persistente de Tails con la carpeta persistente, desbloquéalo al arrancar y vuelve a abrir Nido.</p>
@@ -391,8 +396,8 @@ a.out:hover { text-decoration: underline; }
   </section>
   <div class="credit"></div>
 </div>
-<div class="float" id="welcome">
-  <section class="win focus"><div class="title">bienvenida</div>
+<div class="float" id="welcome" role="dialog" aria-modal="true" aria-labelledby="welcome-title">
+  <section class="win focus"><div class="title" id="welcome-title">bienvenida</div>
     <button class="title lang" id="welcome-lang" title="idioma · language"></button>
     <div>
       <p>Bienvenido a Nido, tu compañero de Sparrow Wallet.</p>
@@ -403,8 +408,8 @@ a.out:hover { text-decoration: underline; }
   </section>
   <div class="credit"></div>
 </div>
-<div class="float" id="privacy">
-  <section class="win focus"><div class="title">privacidad</div>
+<div class="float" id="privacy" role="dialog" aria-modal="true" aria-labelledby="privacy-title">
+  <section class="win focus"><div class="title" id="privacy-title">privacidad</div>
     <div id="privacy-own">
       <p>¿Por dónde bajará Nido los bloques de tus wallets? Las cabeceras y los filtros son iguales para todos y llegan por la red normal. Las transacciones que envíes saldrán siempre por Tor, que va dentro de Nido.</p>
       <div class="level"><button class="key" id="privacy-all">bloques por Tor (recomendado)</button>
@@ -420,8 +425,8 @@ a.out:hover { text-decoration: underline; }
   </section>
   <div class="credit"></div>
 </div>
-<div class="float" id="protect">
-  <section class="win focus"><div class="title">protege tus wallets</div>
+<div class="float" id="protect" role="dialog" aria-modal="true" aria-labelledby="protect-title">
+  <section class="win focus"><div class="title" id="protect-title">protege tus wallets</div>
     <div>
       <p>Con una contraseña, quien use este ordenador con Nido cerrado no podrá ver tus wallets: Nido te la pedirá cada vez que lo abras. Si la olvidas, solo podrás borrar lo que Nido sabe de ellas y volver a escanearlas; tus claves y tus fondos siguen en Sparrow.</p>
       <p class="notice" id="protect-plain" hidden></p>
@@ -432,16 +437,16 @@ a.out:hover { text-decoration: underline; }
   </section>
   <div class="credit"></div>
 </div>
-<div class="float" id="ask">
-  <section class="win focus"><div class="title">confirmar</div>
+<div class="float" id="ask" role="dialog" aria-modal="true" aria-labelledby="ask-title" aria-describedby="ask-text">
+  <section class="win focus"><div class="title" id="ask-title">confirmar</div>
     <div>
       <p id="ask-text"></p>
-      <p><input id="ask-input" type="password" autocomplete="new-password" hidden></p>
+      <p><input id="ask-input" aria-labelledby="ask-text" type="password" autocomplete="new-password" hidden></p>
       <div class="choices"><button class="key" id="ask-yes"></button> <button class="key" id="ask-no">cancelar</button></div>
     </div>
   </section>
 </div>
-<div class="float" id="pick">
+<div class="float" id="pick" role="dialog" aria-modal="true" aria-labelledby="pick-title">
   <section class="win focus"><div class="title" id="pick-title"></div>
     <div>
       <div class="choices" id="pick-options"></div>
@@ -457,7 +462,7 @@ a.out:hover { text-decoration: underline; }
     </div>
   </section>
 </div>
-<div class="toasts" id="toasts"></div>
+<div class="toasts" id="toasts" role="status"></div>
 
 <script>
 "use strict";
@@ -592,6 +597,7 @@ const EN = {
   "Rangos ampliados. Reescaneo solicitado.": "Ranges expanded. Rescan requested.",
   "confirmar": "confirm",
   "cancelar": "cancel",
+  "cerrar": "close",
   "Bloques y transacciones solo por Tor": "Blocks and transactions only through Tor",
   "cambiar de red": "switch network",
   // the code's texts
@@ -1090,7 +1096,12 @@ function setWorkspace(n) {
   view.ws = n;
   store.set("nido.ws", String(n));
   document.querySelectorAll(".desk").forEach((d) => d.classList.toggle("on", d.id === `ws${n}`));
-  document.querySelectorAll("#ws button").forEach((b) => b.classList.toggle("on", b.dataset.ws === String(n)));
+  document.querySelectorAll("#ws button").forEach((b) => {
+    const active = b.dataset.ws === String(n);
+    b.classList.toggle("on", active);
+    if (active) b.setAttribute("aria-current", "page");
+    else b.removeAttribute("aria-current");
+  });
   paintFocus();
 }
 
@@ -1479,6 +1490,7 @@ function updateNodeControls() {
   const active = view.app?.node ?? view.app?.preferred_node;
   const changed = node ? node.host !== active?.host || node.port !== active?.port : !!active;
   const preferred = $("node-mode").value === "preferred";
+  $("node-mode").setAttribute("aria-describedby", !node ? "node-auto-help" : preferred ? "node-prefer-help" : "node-exclusive-help");
   $("node-prefer-help").hidden = !preferred;
   $("node-exclusive-help").hidden = preferred;
   const selected = $("node-book").value;
@@ -1487,7 +1499,7 @@ function updateNodeControls() {
   $("node-auto-help").hidden = !!node;
   $("node-host").disabled = $("node-port").disabled = !node;
   $("node-controls").disabled = savingNode || !view.app?.node_editable || !view.chain || view.stopped;
-  $("node-test").disabled = testingNode;
+  $("node-test").setAttribute("aria-disabled", String(testingNode));
   $("node-save").disabled = (!changed && preferred === !!view.app?.preferred_node) || testingNode;
 }
 
@@ -1559,7 +1571,7 @@ $("node-remove").onclick = () => editNodeBook("remove");
 $("node-mode").onchange = nodeEdited;
 $("node-host").oninput = $("node-port").oninput = nodeEdited;
 $("node-test").onclick = async () => {
-  if (!$("node-form").reportValidity()) return;
+  if (testingNode || !$("node-form").reportValidity()) return;
   const id = ++nodeTestId;
   testingNode = true;
   updateNodeControls();
@@ -1712,7 +1724,19 @@ function renderNido() {
   const made = el("p", "label made", `${t("Nido está hecho por")} `);
   made.append(makerLink(), ".");
   box.append(el("div", "hr"), made);
-  $("system").replaceChildren(box);
+  // Polling rebuilds this panel. Keep the current button or link, including a dialog's
+  // opener while its confirmation is on top.
+  const panel = $("system");
+  const front = frontDialog();
+  const previous = front ? dialogOpeners.get(front) : document.activeElement;
+  const replacement = previous && panel.contains(previous)
+    ? [...box.querySelectorAll("button, a[href]")].find((c) => c.tagName === previous.tagName && c.textContent === previous.textContent)
+    : null;
+  panel.replaceChildren(box);
+  if (replacement) {
+    if (front) dialogOpeners.set(front, replacement);
+    else replacement.focus({ preventScroll: true });
+  }
 }
 
 // Tor runs inside Nido: its state, and the switch the app keeps for every network.
@@ -1942,6 +1966,48 @@ async function removeWalletsPassword() {
 
 const PLAIN_WALLETS = "Nido ya tenía wallets guardadas sin cifrar. Se cifrarán ahora, pero pueden quedar restos en claro en el espacio libre del disco y en copias de seguridad antiguas (Time Machine, copias de Windows). Para cubrirlo, activa el cifrado del disco: FileVault en Mac, BitLocker en Windows.";
 
+// The frontmost overlay owns the keyboard even when a confirmation opens over the lock.
+const dialogOpeners = new WeakMap();
+function frontDialog() {
+  const open = document.querySelectorAll(".float.on");
+  return open[open.length - 1];
+}
+function dialogControls(box) {
+  return [...box.querySelectorAll("button:enabled, input:enabled, a[href]")]
+    .filter((control) => control.getClientRects().length);
+}
+function setDialog(box, open) {
+  if (box.classList.contains("on") === open) return false;
+  const wasFront = frontDialog() === box;
+  if (open) dialogOpeners.set(box, document.activeElement);
+  box.classList.toggle("on", open);
+  const front = frontDialog();
+  for (const panel of document.querySelectorAll(".bar, .desk, .float, .tour")) {
+    const blocked = !!front && panel !== front;
+    panel.toggleAttribute("inert", blocked);
+    // Older WebKit uses the keyboard trap and aria-hidden in place of native inert.
+    if (blocked) panel.setAttribute("aria-hidden", "true");
+    else panel.removeAttribute("aria-hidden");
+  }
+  if (!open && wasFront) {
+    const opener = dialogOpeners.get(box);
+    if (opener && opener !== document.body && opener.getClientRects().length && !opener.closest("[inert]")) opener.focus();
+    else (front ? dialogControls(front)[0] : document.querySelector("#ws .on"))?.focus();
+  }
+  return true;
+}
+document.addEventListener("keydown", (e) => {
+  if (e.key !== "Tab") return;
+  const box = frontDialog();
+  if (!box) return;
+  const controls = dialogControls(box);
+  const first = controls[0], last = controls[controls.length - 1];
+  if (!box.contains(document.activeElement) || document.activeElement === (e.shiftKey ? first : last)) {
+    e.preventDefault();
+    (e.shiftKey ? last : first)?.focus();
+  }
+});
+
 // The app's window offers a password while the wallets have none, until «ahora no».
 function showProtect(app) {
   const on = !!app.offerpassword;
@@ -1957,10 +2023,10 @@ function showProtect(app) {
   const shown = tails ? "tails" : welcome ? "welcome" : privacy ? "privacy" : on ? "protect" : null;
   const was = view.protectShown;
   view.protectShown = shown;
-  $("tails").classList.toggle("on", shown === "tails");
-  $("welcome").classList.toggle("on", shown === "welcome");
-  $("privacy").classList.toggle("on", shown === "privacy");
-  $("protect").classList.toggle("on", shown === "protect");
+  if (shown !== was) {
+    if (was) setDialog($(was), false);
+    if (shown) setDialog($(shown), true);
+  }
   const system = app.tor?.system;
   $("privacy-own").hidden = !!system;
   $("privacy-system").hidden = !system;
@@ -2099,8 +2165,7 @@ $("protect-again").addEventListener("keydown", (e) => { if (e.key === "Enter") {
 // Encrypted wallets: only the password opens Nido.
 function showLock(on) {
   view.locked = on;
-  $("lock").classList.toggle("on", on);
-  if (on && !view.asking) $("lock-input").focus();
+  if (setDialog($("lock"), !!on) && on && !view.asking) $("lock-input").focus();
 }
 
 async function unlock() {
@@ -2228,10 +2293,7 @@ async function scanAll(w) {
 }
 
 async function forgetWallets() {
-  if (!(await ask(t("Se borrará todo lo que Nido sabe de tus wallets y su contraseña. Tus claves y tus fondos no se tocan: están en Sparrow. Después cierra Sparrow y vuelve a abrirlo: importará tus wallets otra vez y Nido las escaneará de nuevo."), t("borrar y empezar de cero")))) {
-    $("lock-input").focus();
-    return;
-  }
+  if (!(await ask(t("Se borrará todo lo que Nido sabe de tus wallets y su contraseña. Tus claves y tus fondos no se tocan: están en Sparrow. Después cierra Sparrow y vuelve a abrirlo: importará tus wallets otra vez y Nido las escaneará de nuevo."), t("borrar y empezar de cero")))) return;
   try {
     await rpc("forgetwallets");
   } catch (e) {
@@ -2250,7 +2312,7 @@ $("lock-stop").onclick = async () => { await stopNido(); if (view.stopped) showL
 $("lock-input").addEventListener("keydown", (e) => { if (e.key === "Enter") { e.preventDefault(); unlock(); } });
 
 // Asks inside the page: the app's window (macOS WKWebView) answers confirm() and prompt()
-// with "no" without showing anything. Enter accepts, Esc or a click outside cancels. With
+// with "no" without showing anything. Esc or a click outside cancels. With
 // `input`, it asks for a text too and answers it (null when cancelled).
 function ask(text, yes, input = false, form = null) {
   return new Promise((resolve) => {
@@ -2262,7 +2324,7 @@ function ask(text, yes, input = false, form = null) {
     field.hidden = !input;
     field.value = "";
     const onKey = (e) => {
-      if (e.key === "Escape" || e.key === "Enter") {
+      if (e.key === "Escape" || (e.key === "Enter" && e.target === field && !e.isComposing)) {
         e.preventDefault();
         e.stopPropagation();
         done(e.key === "Enter" && document.activeElement !== $("ask-no"));
@@ -2271,7 +2333,7 @@ function ask(text, yes, input = false, form = null) {
     const done = (answer) => {
       if (answer && form && !form.reportValidity()) return;
       form?.remove();
-      box.classList.remove("on");
+      setDialog(box, false);
       view.asking = false;
       document.removeEventListener("keydown", onKey, true);
       resolve(input ? (answer ? field.value : null) : answer);
@@ -2282,8 +2344,8 @@ function ask(text, yes, input = false, form = null) {
     box.onclick = (e) => { if (e.target === box) done(false); };
     document.addEventListener("keydown", onKey, true);
     view.asking = true;
-    box.classList.add("on");
-    (form?.querySelector("input:not([readonly])") || (input ? field : $("ask-yes"))).focus();
+    setDialog(box, true);
+    (form?.querySelector("input:not([readonly])") || (input ? field : $("ask-no"))).focus();
   });
 }
 
@@ -2314,7 +2376,7 @@ function pick(title, options) {
     const box = $("pick");
     $("pick-title").textContent = title;
     const done = (value) => {
-      box.classList.remove("on");
+      setDialog(box, false);
       view.asking = false;
       document.removeEventListener("keydown", onKey, true);
       resolve(value);
@@ -2334,7 +2396,7 @@ function pick(title, options) {
     box.onclick = (e) => { if (e.target === box) done(null); };
     document.addEventListener("keydown", onKey, true);
     view.asking = true;
-    box.classList.add("on");
+    setDialog(box, true);
     $("pick-options").querySelector("button")?.focus();
   });
 }
@@ -2478,9 +2540,12 @@ async function refresh() {
 // --- input ---
 document.querySelectorAll("#ws button").forEach((b) => { b.onclick = () => setWorkspace(Number(b.dataset.ws)); });
 document.querySelectorAll(".desk .win").forEach((w) => {
-  w.addEventListener("mousedown", () => { view.focus[view.ws] = w.dataset.win; paintFocus(); });
+  const focusWindow = () => { view.focus[view.ws] = w.dataset.win; paintFocus(); };
+  w.addEventListener("mousedown", focusWindow);
+  w.addEventListener("focusin", focusWindow);
 });
-$("help").onclick = (e) => { if (e.target === $("help")) $("help").classList.remove("on"); };
+$("help-close").onclick = () => setDialog($("help"), false);
+$("help").onclick = (e) => { if (e.target === $("help")) $("help-close").click(); };
 $("tray-lang").onclick = $("welcome-lang").onclick = () => setLanguage(lang === "en" ? "es" : "en");
 $("tray-net").onclick = pickNetwork;
 $("tray-tor").onclick = pickTorLevel;
@@ -2541,10 +2606,17 @@ function moveAccount(step) {
 
 document.addEventListener("keydown", (e) => {
   if (e.ctrlKey || e.metaKey || e.altKey || view.editing || view.asking || view.locked || view.protecting || view.tour !== null) return;
+  if ($("help").classList.contains("on")) {
+    if (e.key === "Escape" || e.key === "?") $("help-close").click();
+    return;
+  }
   if (e.target.closest?.("#node-form")) return;
   const w = selectedWallet();
   switch (e.key) {
-    case "1": case "2": case "3": setWorkspace(Number(e.key)); break;
+    case "1": case "2": case "3":
+      setWorkspace(Number(e.key));
+      document.querySelector("#ws .on").focus();
+      break;
     case "j": case "ArrowDown": if (view.ws === 1) moveSelection(1); break;
     case "k": case "ArrowUp": if (view.ws === 1) moveSelection(-1); break;
     case "h": case "ArrowLeft": if (view.ws === 1) moveAccount(-1); break;
@@ -2560,8 +2632,7 @@ document.addEventListener("keydown", (e) => {
       renderNode();
       break;
     }
-    case "?": $("help").classList.toggle("on"); break;
-    case "Escape": $("help").classList.remove("on"); break;
+    case "?": setDialog($("help"), true); $("help-close").focus(); break;
     default: return;
   }
 });
