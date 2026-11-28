@@ -56,7 +56,7 @@ jobs:
             target/x86_64-apple-darwin/release/neutrino
       - name: Build Nido.app and the .dmg
         working-directory: app
-        run: npx --yes "$TAURI_CLI" build --ci --target universal-apple-darwin --bundles app,dmg
+        run: npx --yes "$TAURI_CLI" build --ci --target universal-apple-darwin --bundles app,dmg -- --locked
       - name: Verify the Rust locks used for the desktop bundle
         run: git diff --exit-code HEAD -- Cargo.lock app/Cargo.lock
       - name: Open the app, quit it, open it again and shut Nido down from its RPC
@@ -154,7 +154,7 @@ jobs:
           cp target/release/neutrino.exe app/binaries/nido-x86_64-pc-windows-msvc.exe
       - name: Build the .msi and the setup .exe
         working-directory: app
-        run: npx --yes "$TAURI_CLI" build --ci --bundles msi,nsis
+        run: npx --yes "$TAURI_CLI" build --ci --bundles msi,nsis -- --locked
       - name: Verify the Rust locks used for the desktop bundle
         run: git diff --exit-code HEAD -- Cargo.lock app/Cargo.lock
       - name: Open the app and shut Nido down from its RPC
@@ -253,7 +253,7 @@ jobs:
         working-directory: app
         env:
           APPIMAGE_EXTRACT_AND_RUN: "1"
-        run: npx --yes "$TAURI_CLI" build --ci --bundles deb,appimage
+        run: npx --yes "$TAURI_CLI" build --ci --bundles deb,appimage -- --locked
       - name: Verify the Rust locks used for the desktop bundle
         run: git diff --exit-code HEAD -- Cargo.lock app/Cargo.lock
       - name: Install the .deb, open the app, close its window, open it again and shut Nido down

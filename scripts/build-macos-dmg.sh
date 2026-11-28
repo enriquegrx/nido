@@ -25,5 +25,5 @@ done
 lipo -create -output app/binaries/nido-universal-apple-darwin \
   target/aarch64-apple-darwin/release/neutrino \
   target/x86_64-apple-darwin/release/neutrino
-(cd app && npx --yes "$TAURI_CLI" build --ci --target universal-apple-darwin --bundles app,dmg)
+(cd app && npx --yes "$TAURI_CLI" build --ci --target universal-apple-darwin --bundles app,dmg -- --locked)
 ls -la app/target/universal-apple-darwin/release/bundle/dmg/
