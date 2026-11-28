@@ -1,32 +1,55 @@
 # Revisión de Nido y Kyoto
 
-Esta revisión parte de Nido `1d061d4` y Kyoto `0349750` de Semilla Bitcoin. Cada propuesta se compara con la rama `main` de su copia. Los cambios están en desarrollo.
+La comparación parte de los commits públicos `1d061d4` de Nido y `0349750` de Kyoto de Semilla Bitcoin. El trabajo se publica en la rama `mejoras` de cada copia. Los borradores permiten revisar los cambios por commit o descargar el diff completo. El formato automático de Nido está en un commit independiente. [Revisar Nido](https://github.com/enriquegrx/nido/pull/1) · [Revisar Kyoto](https://github.com/enriquegrx/kyoto/pull/1)
 
-[Comparar Nido](https://github.com/enriquegrx/nido/compare/main...mejoras) · [Comparar Kyoto](https://github.com/enriquegrx/kyoto/compare/main...mejoras)
+## Conectar un nodo propio
 
-## Cambios disponibles para revisar
+En el escritorio 2, abre **Peers**. Puedes guardar, editar o quitar destinos y elegir una política por red. **Automático** descubre peers públicos. **Preferir mi nodo** prueba primero el destino elegido para cabeceras y filtros y permite usar peers públicos. **Solo mi nodo** dirige las conexiones Bitcoin al destino elegido y reintenta cuando se cae. Esta última opción deposita la confianza de los filtros en ese nodo.
 
-| Hallazgo | Comportamiento en la rama `mejoras` |
+Introduce el nombre, IP o dirección onion y el **puerto P2P**, normalmente 8333 en mainnet. **Probar conexión** comprueba la red y los servicios de bloques, witness y filtros compactos que anuncia el peer. Muestra la altura anunciada y el tiempo del intento. El RPC local que usa Sparrow tiene su propio puerto, 8335 en mainnet. Los destinos guardados se pueden gestionar sin editar archivos ni pasar parámetros al arrancar.
+
+## Resultados de los 16 hallazgos
+
+| Hallazgo | Cambio verificable en la propuesta |
 |---|---|
-| A01 · Rango de descriptores | El escaneo confirmado incluye ambos extremos de cada rango. Si se amplía, Nido vuelve a revisar el historial conservando las transacciones conocidas. Una prueba comprueba que el pago en el último índice llegue al saldo. |
-| A02 · Estado del cifrado | Una conversión incompleta se muestra como pendiente. Se puede reintentar con la misma contraseña después de reiniciar. |
-| A03 · Resultado de importación | Nido valida cada entrada antes de guardarla. Devuelve el error de las inválidas y avisa si falta el descriptor de recepción o cambio para empezar el escaneo. |
-| A04 · Lectura de filtros | Ante un error de lectura, Kyoto permite comunicar el error o tratar el bloque como posible coincidencia para verificarlo. Nido fija la revisión corregida de Kyoto. |
+| A01 · Rangos | Se conservan por separado los rangos inclusivos de recepción y cambio. En regtest se encontraron pagos en los índices 999, 1000, 1001 y 1500, incluido uno de cambio en 1500. La ampliación recuperó los cinco pagos históricos y los 15.000.000 sat se conservaron tras reiniciar. |
+| A02 · Cifrado | Una conversión interrumpida conserva un estado pendiente y comunica el error. La siguiente apertura permite reintentarlo. El formato v1 se comprobó con ambas versiones del programa. |
+| A03 · Importación | Se validan los descriptores y rangos antes de persistirlos. Cada entrada tiene su resultado y el cliente recibe el error de creación del motor. |
+| A04 · Filtros incompletos | Un error de lectura desde Kyoto o desde el almacén de filtros trata el bloque como una posible coincidencia para verificarlo. Se añadieron pruebas de regresión del decodificador. |
+| A05 · Confianza de filtros | Nido requiere dos testigos de grupos de red distintos en redes públicas con descubrimiento. Kyoto conserva un solo descargador para el contenido ya comprometido. En regtest y en modo exclusivo basta el nodo elegido. La comprobación se aplica a nuevos compromisos procesados. Un historial previamente escaneado requiere un reescaneo para volver a contrastarlo. |
+| A06 · Privacidad Debian | El servicio usa Tor integrado por defecto para solicitar bloques de la cartera y transmitir transacciones. Las cabeceras y los filtros del modo híbrido siguen usando conexiones directas. |
+| A07 · Actualización de cartera | Si BDK rechaza la cadena o falla la escritura, Nido comunica un estado degradado y conserva el punto de recuperación. El escáner reintenta el trabajo pendiente. |
+| A08 · Estado de cadena | Una punta antigua, una desconexión o un fallo de cabeceras se indican en el RPC y la interfaz. Solo una punta sincronizada y reciente figura como actualizada. |
+| A09 · Dependencias | Se actualizaron URL, Cookie y la pila gráfica de Tauri. Auditoría de los locks distribuidos y del árbol de Kyoto. Quedan tres coincidencias en el lock del servicio, con análisis de características y plataforma. [Detalle de RustSec](dependencias-rustsec.md) |
+| A10 · RPC de bloques | Las cabeceras y hashes proceden de la cadena conocida. Las solicitudes inválidas o desconocidas devuelven errores. Se compararon siete consultas y diez campos de génesis directamente con Core 32.1. |
+| A11 · Mempool | Nido actualiza la suscripción de scripts y salidas vigiladas. El pago al índice 100 se observó antes de minarlo y el reemplazo RBF se contrastó con Core. La visibilidad de mempool de un cliente ligero depende de los anuncios de los peers conectados. |
+| A12 · Persistencia de cabeceras | La cadena en memoria sigue avanzando al fallar una escritura. Una cola conserva los cambios pendientes, incluidas reorganizaciones, hasta que pueden guardarse. |
+| A13 · Exclusión de procesos | Un bloqueo del sistema operativo reserva el directorio. Se verificaron dos procesos con puertos diferentes, dos directorios independientes y la liberación al terminar el proceso. |
+| A14 · Integración continua | Ambas copias prueban cambios dirigidos a `main` y `mejoras`. Se añadieron comprobaciones de formato, Clippy, pruebas y regtest. La configuración de Forgejo y las reglas de protección de las ramas del equipo corresponden a sus administradores. |
+| A15 · Puerto de servicio | En instalaciones nuevas el servicio Debian escucha en 8335. `dpkg` conserva las configuraciones modificadas. La prueba de instalación reserva antes el puerto 8332. |
+| A16 · Memoria | Kyoto limita la caché de hashes de bloques terminados. Las pruebas comprueban el límite y la clasificación de respuestas tardías. |
 
-**Propuesta de interfaz.** En el escritorio 2, el panel Peers ofrece **Automático** y **Solo mi nodo**. La conexión de prueba comprueba la red y los servicios anunciados. En el modo exclusivo, la pérdida de conexión deja a Nido esperando al destino elegido. La vuelta al descubrimiento público requiere seleccionar Automático. El modo preferente con respaldo público y la edición de una lista de nodos quedan como propuestas posteriores.
+## Versiones y pruebas
 
-## Hallazgos pendientes
+El servidor se escribe en Rust 2024. La interfaz es HTML, CSS y JavaScript embebidos, servidos por Axum. El escritorio Tauri abre esa misma interfaz y lanza el servicio como proceso auxiliar. Nido usa Kyoto y BDK para trabajar como cliente ligero de Bitcoin. Bitcoin Core es el nodo compatible y la referencia de las pruebas de extremo a extremo.
 
-| Área | Qué conviene cambiar o comprobar |
-|---|---|
-| A05 · Confianza en los filtros públicos | Evaluar el acuerdo entre proveedores independientes para los filtros del modo automático. El modo de nodo propio tiene un modelo de confianza distinto. |
-| A06 y A15 · Servicio Debian | Alinear y documentar el transporte predeterminado de bloques y el puerto RPC con lo que ofrece la app. El paquete del servicio usa el puerto habitual de Bitcoin Core. |
-| A07 y A08 · Sincronización | Reflejar en el RPC y en la interfaz cuándo BDK rechaza una actualización o cuándo falla la descarga de cabeceras. |
-| A09 · Dependencias | Revisar los avisos RustSec de los lockfiles de Nido y de la app por plataforma y características activas. La coincidencia de una versión por sí sola no demuestra exposición en ejecución. |
-| A10 · Compatibilidad RPC | Devolver errores explícitos cuando se solicita información de bloques que Nido desconoce. |
-| A11 · Transacciones pendientes | Ampliar la vigilancia del mempool conforme se usan nuevas direcciones. La corrección de A01 cubre las transacciones confirmadas. |
-| A12 y A13 · Almacenamiento | Mantener coherente la vista en memoria tras un error de escritura de cabeceras y reservar el directorio de datos para una sola instancia. |
-| A14 · Integración continua | El workflow de Kyoto revisado apunta a `master`. Configurarlo para `main` y resolver los resultados de formato y Clippy en ambos proyectos. |
-| A16 · Memoria de Kyoto | Acotar la retención de identificadores de bloques cuyo procesamiento ya terminó. |
+| Componente | Base de Semilla | Rama de revisión |
+|---|---|---|
+| Bitcoin Core en el entorno de pruebas | 31.1 en los scripts | CI configurada con 31.1 y 32.1, descargas verificadas por SHA-256. Regtest local con 31.0 y 32.1. |
+| BDK Wallet | 3.2.0 | 3.2.1. Las pruebas de transacciones sin confirmar firman sus inputs de regtest. |
+| Kyoto / adaptador BDK | fork bip157 0.8.1 / bdk_kyoto 0.18.1 | Fork revisado fijado a `797d5fe`, adaptador fijado a `669aedc`. Se preservan las extensiones de Semilla. |
+| Escritorio | Tauri 2.12.5 y tauri-build 2.7.4 | Tauri 2.13.0 y tauri-build 2.8.0 |
+| Cifrado de cartera | Argon2 0.5.3 y chacha20poly1305 0.10.1 | Argon2 0.6.0 y chacha20poly1305 0.11.0, conservando el formato, los parámetros y el algoritmo XChaCha20-Poly1305 |
+| Red y ejecución | Axum 0.8.9, Tokio 1.54.1, Arti 0.48.0, Rustls 0.23.46 | Mismas versiones, con configuración y pruebas revisadas |
+| CLI | Clap 4.6.7 | Clap 4.6.10 |
 
-Las pruebas locales incluyeron nodos P2P simulados en regtest. Queda pendiente una prueba de extremo a extremo con Sparrow y un Bitcoin Core real.
+Core 32.1 es la versión estable publicada por el proyecto el día de esta revisión, 28 de noviembre de 2026. Las pruebas locales usaron directorios temporales y fondos ficticios de regtest. [Descarga oficial](https://bitcoincore.org/en/download/) · [Versión en GitHub](https://github.com/bitcoin/bitcoin/releases/tag/v32.1)
+
+- **Sparrow 2.5.7 con Core 32.1**. Pasaron pagos en vivo, ampliación del límite de direcciones, recuperación de cartera cifrada y cuatro tipos de dirección. Para los cuatro tipos se compararon ocho operaciones y 186.000.000 sat con Core, incluido Taproot.
+- **Kyoto**. Pasaron 85 pruebas unitarias, cuatro de documentación y 16 de integración con Core 31.0. Una unitaria y una de integración ya estaban marcadas para omitir. GitHub Actions completó sus diez trabajos, incluidos Windows, Linux y macOS. [Ejecución de Kyoto](https://github.com/enriquegrx/kyoto/actions/runs/46150971277)
+- **Cifrado de escritorio**. Una cartera ficticia creada con el formato anterior se abrió con la versión actualizada y se comprobó también el sentido inverso. En Sparrow se verificaron el estado bloqueado, la contraseña incorrecta, el desbloqueo y la recuperación posterior del historial.
+- **Auditoría continua**. El lock de la app registra cero coincidencias de vulnerabilidad y un aviso de mantenimiento. El servicio mantiene tres coincidencias, dos en dependencias activas de Arti. La comprobación de RustSec falla mientras estén presentes. [Análisis por dependencia](dependencias-rustsec.md)
+
+## Alcance pendiente antes de distribuir
+
+La firma con Developer ID y la notarización de macOS, así como la firma de Windows, requieren las identidades de publicación del equipo. Continúan abiertas la validación de privacidad en una red Tor real, una prueba prolongada de fuzzing y la medición sostenida del consumo en mainnet. El panel de peers permite gestionar destinos guardados. La desconexión manual y el bloqueo temporal de peers públicos se pueden revisar como mejoras posteriores. La extracción de una biblioteca interna del servicio y el rediseño de colas por presupuesto de bytes requieren otra revisión con medidas de rendimiento.
