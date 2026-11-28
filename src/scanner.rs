@@ -22,7 +22,9 @@ use bdk_wallet::bitcoin::bip158::BlockFilter;
 use bdk_wallet::bitcoin::{BlockHash, Network, OutPoint, ScriptBuf, Transaction};
 use bip157::chain::{BlockHeaderChanges, ChainState};
 use bip157::error::FetchBlockError;
-use bip157::{Event, GossipMonitorRequestBuilder, IndexedBlock, IndexedFilter, SyncUpdate};
+use bip157::{
+    Event, EventReceiver, GossipMonitorRequestBuilder, IndexedBlock, IndexedFilter, SyncUpdate,
+};
 use tokio::sync::mpsc;
 use tokio::time::Instant;
 
@@ -225,7 +227,7 @@ struct GapSave {
 pub struct Started {
     pub requester: Requester,
     pub source: BlockSource,
-    pub events: mpsc::UnboundedReceiver<Event>,
+    pub events: EventReceiver,
     pub info: mpsc::Receiver<Info>,
 }
 
@@ -441,7 +443,7 @@ struct Task {
     slots: Vec<Slot>,
     next_id: u64,
     node: Option<Node>,
-    events: Option<mpsc::UnboundedReceiver<Event>>,
+    events: Option<EventReceiver>,
     info: Option<mpsc::Receiver<Info>>,
     /// When to start a node for the wallets waiting for one.
     start_at: Option<Instant>,
@@ -2214,8 +2216,8 @@ impl<T> Receive<T> for mpsc::Receiver<T> {
     }
 }
 
-impl<T> Receive<T> for mpsc::UnboundedReceiver<T> {
-    async fn receive(&mut self) -> Option<T> {
+impl Receive<Event> for EventReceiver {
+    async fn receive(&mut self) -> Option<Event> {
         self.recv().await
     }
 }

@@ -7758,8 +7758,8 @@ SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- bdk_kyoto 0.18.1 <https://github.com/bitcoindevkit/bdk-kyoto>
-- bip157 0.8.1 <https://github.com/2140-dev/kyoto>
+- bip157 0.9.0 <https://github.com/2140-dev/kyoto>
+- bdk_kyoto 0.19.0 <https://github.com/bitcoindevkit/bdk-kyoto>
 
 Permission is hereby granted, free of charge, to any person obtaining a copy of
 this software and associated documentation files (the "Software"), to deal in

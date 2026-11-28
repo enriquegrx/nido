@@ -495,7 +495,7 @@ async fn fill(
     next: u32,
     anchor: Option<FilterHeader>,
     requester: &bdk_kyoto::Requester,
-    mut events: tokio::sync::mpsc::UnboundedReceiver<Event>,
+    mut events: bip157::EventReceiver,
 ) -> Result<()> {
     let mut checked = false;
     loop {

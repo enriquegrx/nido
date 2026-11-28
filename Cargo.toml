@@ -17,13 +17,10 @@ arti-client = { version = "0.48.0", default-features = false, features = ["tokio
 liblzma-sys = { version = "0.4.9", features = ["static"] }
 axum = "0.8.9"
 base64 = "0.23.1"
-# bdk_kyoto oficial, git main fijado: la 0.18 publicada fija bip157 0.7 y aplica los
-# bloques del más nuevo al más antiguo (UTXOs fantasma al recuperar), y main ya usa
-# bip157 0.8 y los aplica en orden. El escaneo compartido no usa su `UpdateSubscriber`:
-# `WalletScan` y `Prefetch` viven en Nido (src/wallet_scan.rs, src/prefetch.rs).
-bdk_kyoto = { git = "https://github.com/bitcoindevkit/bdk-kyoto", rev = "669aedc45676e2268f87e57b4a2fd2c6385c85a6" }
+# WalletScan and Prefetch remain in Nido. The published BDK adapter uses Kyoto 0.9.
+bdk_kyoto = "0.19.0"
 bdk_wallet = "3.2.1"
-bip157 = "0.8.1"
+bip157 = "0.9.0"
 chacha20poly1305 = { version = "0.11.0", default-features = false, features = ["alloc", "zeroize"] }
 clap = { version = "4.6.10", features = ["derive", "env"] }
 futures = "0.3.34"
@@ -41,17 +38,12 @@ tracing = "0.1.44"
 tracing-subscriber = "0.3.23"
 zeroize = "1.9.2"
 
-# Fork de bip157 (Kyoto) con los cambios de Semilla y la corrección para filtros truncados:
-# sobre el fix de conexiones repetidas al mismo peer (93f8830, fix/peer-selection), añade la
-# carrera de peers para los filtros, las cabeceras de filtros por checkpoints, el reintento
-# de los peers configurados, varios bloques en vuelo, el tope en bytes de los filtros por
-# delante, la consulta de la cabecera de filtro de una altura y no volver a marcar a un
-# principal que se desconecta. Pendiente de PR upstream. Para probar cambios en ../kyoto,
-# cambia esta línea por `bip157 = { path = "../kyoto" }`.
 [patch.crates-io]
 # Arti 0.48.0 plus the upstream rusqlite bound fix (see vendor/tor-dirmgr/UPSTREAM.md).
 tor-dirmgr = { path = "vendor/tor-dirmgr" }
-bip157 = { git = "https://github.com/enriquegrx/kyoto", rev = "797d5fe5017604de8a7856cc18c273fbf29343a2" }
+# The local trial pairs this checkout with Semilla's Kyoto fork at
+# 573841261244cebde92bb08ecfed5779bb9b863a for the filter quorum and peer selection.
+bip157 = { path = "../kyoto" }
 
 # malloc_trim: hand freed memory back to the OS after replacing a Kyoto node.
 [target.'cfg(all(target_os = "linux", target_env = "gnu"))'.dependencies]
