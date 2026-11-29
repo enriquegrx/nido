@@ -348,7 +348,8 @@ pub async fn restore_wallets(state: &AppState) {
         tracing::info!("wallet {name} recuperada del disco con {} wallets", pairs.len());
         let wanted = pairs.len();
         for pair in pairs {
-            maybe_start_engine(state, &pair).await;
+            // Its error is logged where it happens.
+            let _ = maybe_start_engine(state, &pair).await;
         }
         // Said in the anonymous log too: a wallet that does not come back is otherwise seen
         // nowhere once the wallets are encrypted.
@@ -383,6 +384,58 @@ fn without_keys(text: &str) -> String {
     out
 }
 
+/// Check an `importdescriptors` entry before it is kept, with the error Core gives for it:
+/// a ranged watch-only descriptor of this network Nido can open as a wallet, or an
+/// `addr()` (Sparrow sends one beside each wallet's pair, kept without being scanned).
+fn validate_import(entry: &Value, network: Network) -> Result<(), RpcError> {
+    use bdk_wallet::descriptor::{calc_checksum, IntoWalletDescriptor};
+    let desc = entry.get("desc").and_then(Value::as_str).ok_or_else(|| RpcError::new(-8, "Descriptor not found."))?;
+    match entry.get("timestamp") {
+        None => {}
+        Some(t) if t.is_i64() || t.as_str() == Some("now") => {}
+        Some(_) => return Err(RpcError::new(-3, "Expected number or \"now\" timestamp value for key")),
+    }
+    for flag in ["active", "internal"] {
+        if entry.get(flag).is_some_and(|v| !v.is_boolean()) {
+            return Err(RpcError::new(-3, format!("JSON value of {flag} is not a boolean as expected")));
+        }
+    }
+    if let Some(body) = desc.strip_prefix("addr(") {
+        let (body, checksum) = body.split_once('#').map_or((body, None), |(b, c)| (b, Some(c)));
+        let address = body.strip_suffix(')').and_then(|a| a.parse::<bdk_wallet::bitcoin::Address<_>>().ok());
+        if !address.is_some_and(|a| a.is_valid_for_network(network)) {
+            return Err(RpcError::new(-5, "Invalid address for this network in addr() descriptor"));
+        }
+        if checksum.is_some_and(|c| calc_checksum(&format!("addr({body}")).ok().as_deref() != Some(c)) {
+            return Err(RpcError::new(-5, "Provided checksum does not match computed checksum"));
+        }
+        if entry.get("range").is_some() {
+            return Err(RpcError::new(-8, "Range should not be specified for an un-ranged descriptor"));
+        }
+        if entry.get("active") == Some(&json!(true)) {
+            return Err(RpcError::new(-8, "Active descriptors must be ranged"));
+        }
+        return Ok(());
+    }
+    DescriptorRange::from_entry(entry).map_err(|e| RpcError::new(-8, e))?;
+    let secp = bdk_wallet::bitcoin::secp256k1::Secp256k1::new();
+    let invalid = || RpcError::new(-5, "Invalid descriptor for this network");
+    let (parsed, keys) = desc.into_wallet_descriptor(&secp, network.into()).map_err(|_| invalid())?;
+    if !keys.is_empty() {
+        return Err(RpcError::new(-4, "Cannot import private keys to a wallet with private keys disabled"));
+    }
+    if !parsed.has_wildcard() {
+        return Err(RpcError::new(-5, "Nido only watches ranged descriptors (…/*) and addr()"));
+    }
+    // What opening its wallet checks: multipath descriptors, hardened steps after the key…
+    bdk_wallet::Wallet::create_single(parsed)
+        .network(network)
+        .lookahead(1)
+        .create_wallet_no_persist()
+        .map_err(|_| invalid())?;
+    Ok(())
+}
+
 /// The imported entries as external and change pairs, one per Sparrow wallet: the change
 /// descriptor is the external one with `/1/*` for `/0/*`, keys of a `sortedmulti` in any order.
 fn descriptor_pairs(entries: &[Value]) -> Vec<Vec<Value>> {
@@ -403,11 +456,11 @@ fn descriptor_pairs(entries: &[Value]) -> Vec<Vec<Value>> {
 /// exists for this external descriptor (dedup across repeated imports / multiple wallets).
 /// A re-import with an earlier birthday (Sparrow's "Scan for previous transactions?")
 /// replaces the wallet with one that recovers from the earlier checkpoint.
-async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
+async fn maybe_start_engine(state: &AppState, entries: &[Value]) -> Result<(), RpcError> {
     let (Some(external), Some(change)) = (extract_desc(entries, false), extract_desc(entries, true))
     else {
         tracing::warn!(target: crate::logs::SAFE, "importdescriptors sin par externo+cambio rangeado; motor no arrancado");
-        return;
+        return Ok(());
     };
 
     // The addresses Sparrow asked to watch of each keychain, ends included.
@@ -434,14 +487,14 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
     // Removed (removewallet) while this import waited for the lock: it stays removed.
     let kept = state.all_descriptors().iter().any(|e| e.get("desc").and_then(Value::as_str) == Some(external.as_str()));
     if !kept {
-        return;
+        return Ok(());
     }
     if let Some(pos) = guard.iter().position(|e| e.external() == external) {
         let current = guard[pos].start_height();
         let watched = guard[pos].ranges();
         let wider = !crate::wallet_scan::covers(watched, ranges);
         if !crate::engine::needs_rescan(current, cp.height) && !wider {
-            return;
+            return Ok(());
         }
         // What it watched stays watched.
         ranges = crate::wallet_scan::union(watched, ranges);
@@ -469,10 +522,12 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
             guard.push(eng.clone());
             state.scanner.join(eng, state.headers.clone());
             tracing::info!("motor Kyoto arrancado ({} en total) external={external}", guard.len());
+            Ok(())
         }
         Err(e) => {
             tracing::error!("no se pudo arrancar el motor: {e}");
             tracing::warn!(target: crate::logs::SAFE, "una wallet no arrancó: {}", without_keys(&e.to_string()));
+            Err(RpcError::new(-4, format!("Wallet could not be opened: {}", without_keys(&e.to_string()))))
         }
     }
 }
@@ -839,7 +894,7 @@ pub async fn dispatch(
             let Some(pair) = descriptor_pairs(&entries).into_iter().next() else {
                 return Err(RpcError::new(-4, "This wallet cannot be scanned again: import it again from Sparrow"));
             };
-            maybe_start_engine(state, &pair).await;
+            maybe_start_engine(state, &pair).await?;
             let from = engines(state).await.iter().find(|e| e.id() == id).map(|e| e.start_height());
             Ok(json!({ "wallet": id, "from": from }))
         }
@@ -1305,17 +1360,46 @@ pub async fn dispatch(
         "importdescriptors" => {
             let w = require_wallet(state, wallet)?;
             let entries = params.get(0).and_then(Value::as_array).cloned().unwrap_or_default();
-            let count = entries.len();
-            state.import_descriptors(w, entries.clone());
+            // Each entry is checked before it is kept: the ones Nido cannot open fail on
+            // their own, as in Core, and the others of the call go on.
+            let failure = |e: RpcError| json!({"success": false, "error": {"code": e.code, "message": e.message}});
+            let mut results: Vec<Value> = Vec::with_capacity(entries.len());
+            let mut valid = Vec::new();
+            for entry in &entries {
+                match validate_import(entry, state.network_kind) {
+                    Ok(()) => {
+                        valid.push(entry.clone());
+                        results.push(json!({"success": true}));
+                    }
+                    Err(e) => results.push(failure(e)),
+                }
+            }
+            if valid.is_empty() {
+                return Ok(Value::Array(results));
+            }
+            state.import_descriptors(w, valid.clone());
             // Sparrow imports every account of the wallets it opens in one call.
-            let pairs = descriptor_pairs(&entries);
-            if pairs.is_empty() {
-                maybe_start_engine(state, &entries).await;
+            let pairs = descriptor_pairs(&valid);
+            let outcomes = if pairs.is_empty() {
+                vec![(valid.clone(), maybe_start_engine(state, &valid).await)]
+            } else {
+                let mut outcomes = Vec::new();
+                for pair in pairs {
+                    let outcome = maybe_start_engine(state, &pair).await;
+                    outcomes.push((pair, outcome));
+                }
+                outcomes
+            };
+            // A wallet that could not be opened fails its entries.
+            for (pair, outcome) in outcomes {
+                let Err(e) = outcome else { continue };
+                for (i, entry) in entries.iter().enumerate() {
+                    if results[i]["success"] == true && pair.iter().any(|p| p.get("desc") == entry.get("desc")) {
+                        results[i] = failure(RpcError::new(e.code, e.message.clone()));
+                    }
+                }
             }
-            for pair in pairs {
-                maybe_start_engine(state, &pair).await;
-            }
-            Ok(Value::Array((0..count).map(|_| json!({"success": true})).collect()))
+            Ok(Value::Array(results))
         }
 
         // --- sync / history (aggregated across all engines) ---
@@ -1727,6 +1811,57 @@ mod tests {
         let list = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false])).await.unwrap();
         assert_eq!(list["descriptors"][0]["range"], json!([0, 1500]));
         assert_eq!(list["descriptors"][1]["range"], json!([0, 1000]));
+    }
+
+    #[tokio::test]
+    async fn every_import_sparrow_sent_is_accepted_whole() {
+        // Taken from captures/cormorant*.jsonl: single key with an addr() entry, taproot,
+        // and a sortedmulti multisig whose change keys come in another order.
+        let imports: Vec<Value> = serde_json::from_str(include_str!("fixtures/sparrow-imports.json")).unwrap();
+        assert_eq!(imports.len(), 5);
+        for import in imports {
+            let s = state();
+            dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+            let r = dispatch(&s, Some("cormorant"), "importdescriptors", &json!([import])).await.unwrap();
+            let n = import.as_array().unwrap().len();
+            assert_eq!(r, Value::Array(vec![json!({"success": true}); n]), "{import}");
+            assert_eq!(s.descriptors("cormorant").len(), n, "all of them kept");
+            assert_eq!(engines(&s).await.len(), 1, "its wallet scans: {import}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_import_answers_for_each_entry_and_keeps_only_those_nido_can_open() {
+        use bdk_wallet::bitcoin::bip32::Xpriv;
+        let s = state();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+        let pair = account(7, 0, json!(0));
+        let entry = |desc: String| json!({"desc": desc, "active": true, "internal": false, "timestamp": 0, "range": 1000});
+        let mut wrong_range = account(8, 0, json!(0))[0].clone();
+        wrong_range["range"] = json!([18, 10]);
+        let private = Xpriv::new_master(Network::Testnet, &[9; 32]).unwrap();
+        let mainnet = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
+        let batch = json!([[
+            pair[0],
+            entry("wpkh(tpubnot-a-key/0/*)".to_string()),
+            wrong_range,
+            entry(format!("wpkh({private}/0/*)")),
+            entry(format!("wpkh({mainnet}/0/*)")),
+            json!({"desc": "addr(bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq)", "timestamp": 0, "internal": true}),
+            json!({"desc": "wpkh(tpubnot-a-key/0/*)", "timestamp": "yesterday"}),
+            pair[1],
+        ]]);
+        let r = dispatch(&s, Some("cormorant"), "importdescriptors", &batch).await.unwrap();
+        let codes: Vec<Value> = r.as_array().unwrap().iter().map(|e| e["error"]["code"].clone()).collect();
+        let ok: Vec<Value> = r.as_array().unwrap().iter().map(|e| e["success"].clone()).collect();
+        assert_eq!(ok, vec![json!(true), json!(false), json!(false), json!(false), json!(false), json!(false), json!(false), json!(true)], "{r}");
+        assert_eq!(codes, vec![Value::Null, json!(-5), json!(-8), json!(-4), json!(-5), json!(-5), json!(-3), Value::Null], "{r}");
+        assert!(r[2]["error"]["message"].as_str().unwrap().contains("begin after end"), "{r}");
+        // Only the good ones are kept, and their wallet scans.
+        assert_eq!(s.descriptors("cormorant"), pair);
+        assert_eq!(engines(&s).await.len(), 1);
+        // A secret key is not repeated back.
+        assert!(!r.to_string().contains(&private.to_string()));
     }
 
     #[tokio::test]

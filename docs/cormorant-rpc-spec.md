@@ -225,7 +225,7 @@ campos que faltan rompen**.
   `address`, `parent_descs`, `category`, `confirmations`, `txid`,
   `walletconflicts`, `mempoolconflicts` (y `amount`/`blockheight`/… deserializados).
 - `listdescriptors` → por descriptor: `desc`, `timestamp` (scan date), `range` (`[inicio, fin]`, fin incluido: lo que Nido vigila de verdad).
-- `importdescriptors` → `success`, y `error` si falla.
+- `importdescriptors` → `success`, y `error` si falla. Nido comprueba cada entrada antes de guardarla y responde por entrada, como Core: `success:false` con `error {code, message}` en las que no puede abrir (descriptor inválido o de otra red `-5`, clave privada `-4`, rango mal formado `-8`, timestamp que no es número ni `"now"` `-3`); las válidas del mismo lote se guardan y escanean. Acepta los `addr()` que Sparrow manda junto a cada par (se guardan, no se escanean) y las multifirmas `sortedmulti`.
 - `getmempoolentry` → `vsize`, `ancestorsize`, `fees.base`, `bip125-replaceable`.
 - `getmempoolinfo` → `loaded`, `minrelaytxfee`.
 - `getwalletinfo` → `scanning{scanning,duration,progress}`.
