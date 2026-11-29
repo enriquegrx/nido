@@ -594,6 +594,10 @@ const EN = {
   "arrancando Tor": "starting Tor",
   "Tor está arrancando ({pct} %): los bloques de tus wallets y las transacciones saldrán solo por él.": "Tor is starting ({pct} %): your wallets' blocks and your transactions will go only through it.",
   "cabeceras": "headers",
+  "desconectado": "disconnected",
+  "atrasado": "behind",
+  "Nido no consigue conectar con ningún nodo de Bitcoin para descargar las cabeceras. Lo sigue intentando; revisa tu conexión a internet.": "Nido cannot reach any Bitcoin node to download the headers. It keeps trying; check your internet connection.",
+  "La última cabecera es de hace {d}: los nodos no traen bloques más recientes. Nido lo sigue intentando.": "The latest header is from {d} ago: the nodes bring nothing newer. Nido keeps trying.",
   "Descargando las cabeceras de la cadena. Después Nido podrá buscar las transacciones de tus wallets.": "Downloading the chain's headers. Then Nido can look for your wallets' transactions.",
   "esperando red": "waiting for network",
   "La red tarda en responder; Nido lo sigue intentando con otros nodos.": "The network is slow to answer; Nido keeps trying with other nodes.",
@@ -1216,6 +1220,12 @@ function overall() {
     return { cls: "warn", label: t("arrancando Tor"), text: t("Tor está arrancando ({pct} %): los bloques de tus wallets y las transacciones saldrán solo por él.", { pct: Math.round((tor.progress || 0) * 100) }) };
   }
   const busy = wallets.filter((w) => w.state !== "synced");
+  if (chain.header_status === "offline") {
+    return { cls: "bad", label: t("desconectado"), text: t("Nido no consigue conectar con ningún nodo de Bitcoin para descargar las cabeceras. Lo sigue intentando; revisa tu conexión a internet.") };
+  }
+  if (chain.header_status === "stale") {
+    return { cls: "warn", label: t("atrasado"), text: t("La última cabecera es de hace {d}: los nodos no traen bloques más recientes. Nido lo sigue intentando.", { d: duration(Date.now() / 1000 - chain.time) }) };
+  }
   if (chain.headers === 0 || (chain.initialblockdownload && !wallets.length)) {
     return { cls: "warn", label: t("cabeceras"), text: t("Descargando las cabeceras de la cadena. Después Nido podrá buscar las transacciones de tus wallets.") };
   }
@@ -1264,6 +1274,13 @@ function renderWallets() {
   renderSummary();
 }
 
+// The chain's state: offline and behind are told apart from still downloading.
+function chainState(c) {
+  if (c.header_status === "offline") return el("span", "bad", t("desconectado"));
+  if (c.header_status === "stale") return el("span", "warn", t("atrasado"));
+  return el("span", c.initialblockdownload ? "warn" : "ok", c.initialblockdownload ? t("sincronizando") : t("al día"));
+}
+
 function renderNode() {
   const c = view.chain;
   const chain = el("div", "kv");
@@ -1273,7 +1290,7 @@ function renderNode() {
       el("span", "", t("bloque")), el("span", "", num(c.blocks)),
       el("span", "", t("último")), el("span", "", c.time ? t("hace {d}", { d: duration(Date.now() / 1000 - c.time) }) : "—"),
       el("span", "", "hash"), el("code", "", c.bestblockhash || "—"),
-      el("span", "", t("estado")), el("span", c.initialblockdownload ? "warn" : "ok", c.initialblockdownload ? t("sincronizando") : t("al día")),
+      el("span", "", t("estado")), chainState(c),
     );
   }
   $("chain").replaceChildren(chain);

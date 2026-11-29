@@ -7,8 +7,11 @@
 //! kept in memory instead. On load every header must link to the previous one and
 //! satisfy its proof of work; the file is cut at the first one that does not, and
 //! the node downloads again from there. A reorg cuts the stored tail.
+//!
+//! A write that fails (disk full, say) does not stop the chain: the headers not yet on
+//! disk are kept in memory and written, in order, when a later write succeeds.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
 use std::io::{BufReader, Read};
 use std::path::{Path, PathBuf};
@@ -34,6 +37,11 @@ enum Records {
 /// The verified header chain: tip, headers by height and heights by hash.
 pub struct HeaderStore {
     records: Records,
+    /// Height of the last header on disk; the ones above it are in `pending`.
+    persisted: u32,
+    pending: VecDeque<Header>,
+    /// The disk holds headers above `persisted` that a reorg replaced: cut it first.
+    cut: bool,
     genesis: Header,
     /// Height of the last stored header (0 = only genesis).
     tip: u32,
@@ -71,6 +79,7 @@ impl HeaderStore {
             tracing::warn!(target: crate::logs::SAFE, "cabeceras en disco: descarto lo que sigue a la altura {}", store.tip);
             store.file()?.set_len(valid_len)?;
         }
+        store.persisted = store.tip;
         Ok(store)
     }
 
@@ -78,7 +87,7 @@ impl HeaderStore {
         let genesis = genesis_block(network).header;
         let mut by_hash = HashMap::new();
         by_hash.insert(key(&genesis.block_hash()), 0);
-        HeaderStore { records, genesis, tip: 0, by_hash }
+        HeaderStore { records, persisted: 0, pending: VecDeque::new(), cut: false, genesis, tip: 0, by_hash }
     }
 
     pub fn tip(&self) -> u32 {
@@ -95,6 +104,7 @@ impl HeaderStore {
         }
         match &self.records {
             Records::Memory(v) => v.get(height as usize - 1).copied(),
+            Records::File(_) if height > self.persisted => self.pending.get((height - self.persisted - 1) as usize).copied(),
             Records::File(f) => {
                 let mut buf = [0u8; RECORD as usize];
                 read_at(f, &mut buf, (height as u64 - 1) * RECORD).ok()?;
@@ -123,13 +133,14 @@ impl HeaderStore {
     }
 
     /// Record a header the chain now holds at `ih.height`, replacing the stored
-    /// header at that height and everything above it.
+    /// header at that height and everything above it. The chain holds it even when
+    /// writing it to disk fails (the error returned): it is written by a later `flush`.
     pub fn put(&mut self, ih: &IndexedHeader) -> Result<()> {
         if ih.height == 0 {
             return Ok(());
         }
         if ih.height <= self.tip {
-            self.truncate(ih.height - 1)?;
+            self.truncate(ih.height - 1);
         }
         if ih.height != self.tip + 1 {
             tracing::warn!(target: crate::logs::SAFE, "cabecera {} no sigue a la guardada {}; no se guarda", ih.height, self.tip);
@@ -137,15 +148,41 @@ impl HeaderStore {
         }
         match &mut self.records {
             Records::Memory(v) => v.push(ih.header),
-            Records::File(f) => write_at(f, &consensus::serialize(&ih.header), self.tip as u64 * RECORD)?,
+            Records::File(_) => self.pending.push_back(ih.header),
         }
         self.tip = ih.height;
         self.by_hash.insert(key(&ih.header.block_hash()), ih.height);
+        self.flush()
+    }
+
+    /// Whether some headers of the chain are not on disk yet.
+    pub fn unsaved(&self) -> bool {
+        self.cut || !self.pending.is_empty()
+    }
+
+    /// Write to disk the headers that are not there yet, in height order.
+    pub fn flush(&mut self) -> Result<()> {
+        let Records::File(f) = &self.records else { return Ok(()) };
+        if self.cut {
+            f.set_len(self.persisted as u64 * RECORD)?;
+            self.cut = false;
+        }
+        while let Some(header) = self.pending.front() {
+            write_at(f, &consensus::serialize(header), self.persisted as u64 * RECORD)?;
+            self.persisted += 1;
+            self.pending.pop_front();
+        }
         Ok(())
     }
 
-    /// Drop every header above `height`.
-    fn truncate(&mut self, height: u32) -> Result<()> {
+    /// Make every later write to the file at `path` fail, as a full disk does.
+    #[cfg(test)]
+    pub(crate) fn refuse_writes(&mut self, path: &Path) {
+        self.records = Records::File(File::open(path).unwrap());
+    }
+
+    /// Drop every header above `height`; on disk once the next `flush` succeeds.
+    fn truncate(&mut self, height: u32) {
         for h in height + 1..=self.tip {
             if let Some(header) = self.header_at(h) {
                 let k = key(&header.block_hash());
@@ -156,10 +193,14 @@ impl HeaderStore {
         }
         match &mut self.records {
             Records::Memory(v) => v.truncate(height as usize),
-            Records::File(f) => f.set_len(height as u64 * RECORD)?,
+            Records::File(_) if height >= self.persisted => self.pending.truncate((height - self.persisted) as usize),
+            Records::File(_) => {
+                self.pending.clear();
+                self.persisted = height;
+                self.cut = true;
+            }
         }
         self.tip = height;
-        Ok(())
     }
 
     fn file(&self) -> Result<&File> {
@@ -211,33 +252,38 @@ pub(crate) fn write_at(f: &File, mut buf: &[u8], mut offset: u64) -> std::io::Re
     Ok(())
 }
 
+/// A regtest chain of `n` headers on top of `prev`, with valid (easy) PoW.
+/// `salt` makes a different chain from the same parent.
+#[cfg(test)]
+pub(crate) fn test_chain(prev: BlockHash, first_height: u32, n: u32, salt: u32) -> Vec<IndexedHeader> {
+    use bdk_wallet::bitcoin::block::Version;
+    use bdk_wallet::bitcoin::{CompactTarget, TxMerkleNode};
+    let mut out = Vec::new();
+    let mut prev = prev;
+    for i in 0..n {
+        let mut header = Header {
+            version: Version::TWO,
+            prev_blockhash: prev,
+            merkle_root: TxMerkleNode::from_byte_array([salt as u8; 32]),
+            time: 1_700_000_000 + i,
+            bits: CompactTarget::from_consensus(0x207fffff),
+            nonce: 0,
+        };
+        while header.validate_pow(header.target()).is_err() {
+            header.nonce += 1;
+        }
+        prev = header.block_hash();
+        out.push(IndexedHeader { height: first_height + i, header });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bdk_wallet::bitcoin::block::Version;
-    use bdk_wallet::bitcoin::{CompactTarget, TxMerkleNode};
 
-    /// A regtest chain of `n` headers on top of genesis, with valid (easy) PoW.
-    /// `salt` makes a different chain from the same parent.
     fn chain_from(prev: BlockHash, first_height: u32, n: u32, salt: u32) -> Vec<IndexedHeader> {
-        let mut out = Vec::new();
-        let mut prev = prev;
-        for i in 0..n {
-            let mut header = Header {
-                version: Version::TWO,
-                prev_blockhash: prev,
-                merkle_root: TxMerkleNode::from_byte_array([salt as u8; 32]),
-                time: 1_700_000_000 + i,
-                bits: CompactTarget::from_consensus(0x207fffff),
-                nonce: 0,
-            };
-            while header.validate_pow(header.target()).is_err() {
-                header.nonce += 1;
-            }
-            prev = header.block_hash();
-            out.push(IndexedHeader { height: first_height + i, header });
-        }
-        out
+        test_chain(prev, first_height, n, salt)
     }
 
     fn genesis_hash() -> BlockHash {
@@ -281,6 +327,41 @@ mod tests {
 
     fn heights_and_hashes(v: &[IndexedHeader]) -> Vec<(u32, BlockHash)> {
         v.iter().map(|ih| (ih.height, ih.header.block_hash())).collect()
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_chain_in_memory_and_is_written_later() {
+        let dir = Scratch::new("write-fails");
+        let path = dir.path();
+        let mut s = open(&path);
+        let chain = chain_from(genesis_hash(), 1, 5, 1);
+        put_all(&mut s, &chain[..3]);
+        // The disk refuses writes (full, read-only): the headers still count.
+        s.refuse_writes(&path);
+        for ih in &chain[3..] {
+            assert!(s.put(ih).is_err());
+        }
+        assert_eq!(s.tip(), 5);
+        assert_eq!(stored(&s), heights_and_hashes(&chain));
+        assert_eq!(s.height_of(chain[4].header.block_hash()), Some(5));
+        assert!(s.unsaved());
+        // A reorg from height 2 while the disk still refuses.
+        let branch = chain_from(chain[0].header.block_hash(), 2, 5, 2);
+        for ih in &branch {
+            assert!(s.put(ih).is_err());
+        }
+        assert_eq!(s.tip(), 6);
+        assert_eq!(s.height_of(chain[2].header.block_hash()), None, "the replaced block is gone");
+        assert_eq!(s.header_at(6), Some(branch[4].header));
+        assert_eq!(open(&path).tip(), 3, "the disk still has the old chain");
+        // The disk is back: the retry writes what was missing, in order.
+        s.records = Records::File(OpenOptions::new().read(true).write(true).open(&path).unwrap());
+        s.flush().unwrap();
+        assert!(!s.unsaved());
+        let mut expected = heights_and_hashes(&chain[..1]);
+        expected.extend(heights_and_hashes(&branch));
+        assert_eq!(stored(&s), expected);
+        assert_eq!(stored(&open(&path)), expected);
     }
 
     #[test]
