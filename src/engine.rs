@@ -1119,10 +1119,12 @@ impl Engine {
             return;
         }
         let graph = g.tx_graph();
+        // BDK can select a parent through its most recently seen descendant.
+        // Order the replacement after the whole branch it displaces.
         let seen = graph
-            .direct_conflicts(&tx)
-            .filter_map(|(_, other)| graph.get_tx_node(other)?.last_seen)
-            .map(|last| last + 1)
+            .walk_conflicts(&tx, |_, txid| Some(txid))
+            .filter_map(|other| graph.get_tx_node(other)?.last_seen)
+            .map(|last| last.saturating_add(1))
             .fold(now_unix(), u64::max);
         g.apply_unconfirmed_txs(vec![(tx, seen)]);
         if g.tx_graph().get_tx(txid).is_some() {
@@ -2881,19 +2883,40 @@ mod rbf_tests {
     }
 
     #[tokio::test]
-    async fn a_send_sent_after_the_one_it_replaces_wins_even_in_the_same_second() {
+    async fn a_replacement_is_seen_after_both_the_original_and_its_child() {
+        use bdk_wallet::bitcoin::OutPoint;
+
         let e = engine();
         let prev = fund(&e, 1).await;
         let a = spend(&e, prev, 1_000).await;
         let b = spend(&e, prev, 2_000).await;
-        // The first one seen a little ahead of our clock (or in the same second).
-        seen_at(&e, &a, now_unix() + 100).await;
+        // Keep the clock below the fixture times. Looking only at A would give
+        // B the same timestamp as A's child, leaving the winner up to txid order.
+        let original_seen = now_unix() + 100;
+        seen_at(&e, &a, original_seen).await;
+        let child = spend(&e, OutPoint::new(a.compute_txid(), 1), 500).await;
+        let child_seen = original_seen + 1;
+        seen_at(&e, &child, child_seen).await;
         e.track_unconfirmed(b.clone()).await;
+        let replacement_seen = e
+            .wallet
+            .lock()
+            .await
+            .tx_graph()
+            .get_tx_node(b.compute_txid())
+            .unwrap()
+            .last_seen
+            .unwrap();
+        assert!(
+            replacement_seen > child_seen,
+            "the later replacement must win without a txid tie"
+        );
         assert!(
             e.mempool_entry(b.compute_txid()).await.is_some(),
             "the later broadcast is the one in the mempool"
         );
         assert!(e.mempool_entry(a.compute_txid()).await.is_none());
+        assert!(e.mempool_entry(child.compute_txid()).await.is_none());
     }
 
     #[tokio::test]
