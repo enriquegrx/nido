@@ -93,18 +93,26 @@ encryption = [
 ]
 getrandom = ["rand_core/getrandom"]
 p256 = [
+    "dep:rand_core_10",
+    "dep:signature_3",
     "dep:p256",
     "ecdsa",
 ]
 p384 = [
+    "dep:rand_core_10",
+    "dep:signature_3",
     "dep:p384",
     "ecdsa",
 ]
 p521 = [
+    "dep:rand_core_10",
+    "dep:signature_3",
     "dep:p521",
     "ecdsa",
 ]
 rsa = [
+    "dep:rand_core_10",
+    "dep:signature_3",
     "dep:bigint",
     "dep:rsa",
     "alloc",
@@ -165,19 +173,19 @@ features = [
 package = "ssh-encoding-fork-arti"
 
 [dependencies.p256]
-version = "0.13"
+version = "0.14"
 features = ["ecdsa"]
 optional = true
 default-features = false
 
 [dependencies.p384]
-version = "0.13"
+version = "0.14"
 features = ["ecdsa"]
 optional = true
 default-features = false
 
 [dependencies.p521]
-version = "0.13.3"
+version = "0.14"
 features = [
     "ecdsa",
     "getrandom",
@@ -190,6 +198,12 @@ version = "0.6.4"
 optional = true
 default-features = false
 
+[dependencies.rand_core_10]
+version = "0.10"
+package = "rand_core"
+optional = true
+default-features = false
+
 [dependencies.rsa]
 version = "0.10.0"
 features = ["pkcs1v15", "getrandom"]
@@ -197,7 +211,7 @@ optional = true
 default-features = false
 
 [dependencies.sec1]
-version = "0.7.3"
+version = "0.8.1"
 features = ["point"]
 optional = true
 default-features = false
@@ -217,6 +231,12 @@ default-features = false
 
 [dependencies.signature]
 version = "2"
+default-features = false
+
+[dependencies.signature_3]
+version = "3"
+package = "signature"
+optional = true
 default-features = false
 
 [dependencies.subtle]

@@ -1,20 +1,26 @@
 # Dependencias de Nido y la aplicación
 
-Revisión del 29 de noviembre de 2026 sobre los locks de `aporte/mejoras-nido` en `2530d39`. El nodo combina Arti 0.48.0 adaptado a RSA 0.10.0 con `bdk_kyoto 0.19.0`, `bdk_wallet 3.2.1` y `bip157 0.9.0` de Kyoto, fijado en `2ba6e76`. Se usaron Cargo 1.100.1 y cargo-audit 0.23.0. RustSec contenía 1571 avisos al actualizar su base. [Revisión de RustSec](https://github.com/RustSec/advisory-db/commit/3eebb903ba6c43f60c57dc0e15fa61eef06231d1)
+El 29 de noviembre de 2026 se revisó el ensayo de las curvas ECDSA del fork SSH a partir de `55e6df2`. El nodo usa Arti 0.48.0 con RSA 0.10.0, `bdk_kyoto 0.19.0`, `bdk_wallet 3.2.1` y `bip157 0.9.0` de Kyoto, fijado en `2ba6e76`. La auditoría usó Cargo 1.100.1, cargo-audit 0.23.0 y 1571 avisos de RustSec. [Base de avisos](https://github.com/RustSec/advisory-db/commit/3eebb903ba6c43f60c57dc0e15fa61eef06231d1)
 
-| Lock auditado | Paquetes | Vulnerabilidades en el lock | Avisos de mantenimiento | Paquetes retirados detectados | Código de salida |
+| Lock auditado | Paquetes | Vulnerabilidades | Avisos de mantenimiento | Paquetes retirados | Código de salida |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| `Cargo.lock` del nodo | 576 | 1 | 4 | 0 | 1 |
-| `app/Cargo.lock` de Tauri | 402 | 0 | 1 | 0 | 0 |
+| Nodo antes del ensayo, en `55e6df2` | 576 | 1 | 4 | 0 | 1 |
+| Nodo con las curvas actualizadas | 571 | 0 | 4 | 0 | 0 |
+| Escritorio con Tauri | 402 | 0 | 1 | 0 | 0 |
 
 SHA-256 de los archivos auditados
 
-- `Cargo.lock` · `70233be1839ca00cfdb30f419e06b0d8edc1bedf587c14599c26d8cd96a2b229`
+- `Cargo.lock` anterior · `70233be1839ca00cfdb30f419e06b0d8edc1bedf587c14599c26d8cd96a2b229`
+- `Cargo.lock` del ensayo · `58aea78dfdc4f4ede5397ee1aa743285788770b1292ef68f6dbc1d8ce5241198`
 - `app/Cargo.lock` · `4cadedf5c86ca7b149244d5592452bfa777042eafb0e0adbb60facb199caae1c`
 
-## Alcance del aviso abierto
+## Curvas opcionales del fork SSH
 
-RustSec señala `crypto-bigint 0.5.5`. El lock lo resuelve a través de `elliptic-curve 0.13.8`, en las curvas opcionales que declara el fork SSH de Arti. Los árboles de dependencias normales y de compilación del nodo dieron cero rutas activas a esa versión. En los mismos árboles se verificó la presencia de `rsa 0.10.0` y `crypto-bigint 0.7.11`. El mínimo corregido para el aviso es 0.7.6. La CI sigue señalando la entrada 0.5.5. Si se habilitan otras características de SSH, hay que volver a comprobar el árbol. [Aviso de crypto-bigint](https://rustsec.org/advisories/RUSTSEC-2026-0387.html)
+El lock anterior incluía `crypto-bigint 0.5.5` a través de `elliptic-curve 0.13.8`, aunque los binarios de Nido ya usaban 0.7.11. Se actualizaron las tres curvas opcionales de SSH, `p256 0.13.2`, `p384 0.13.1` y `p521 0.13.3`, a 0.14.0. Las tres resuelven `elliptic-curve 0.14.3` y `crypto-bigint 0.7.11`. El mínimo corregido para RUSTSEC-2026-0387 es 0.7.6. El ensayo conserva el soporte de generación, firma y verificación de las tres curvas. [Aviso de crypto-bigint](https://rustsec.org/advisories/RUSTSEC-2026-0387.html)
+
+El fork local usa `sec1 0.8.1` para los puntos de curva y adapta las interfaces de firma y de generación aleatoria de RustCrypto a las que expone SSH. Los tipos Rust de puntos SEC1 pasan a la nueva versión. El formato OpenSSH conserva la compatibilidad. Durante las pruebas se corrigió también la lectura de escalares privados positivos que OpenSSH codifica con menos bytes que el ancho de la curva. El lector admite las claves antiguas con relleno y el escritor usa el entero positivo de longitud mínima de RFC 4251. [Formato de enteros SSH](https://www.rfc-editor.org/rfc/rfc4251#section-5)
+
+En macOS arm64 se comprobaron las claves y firmas del archivo publicado del fork, la generación y reapertura de claves de las tres curvas, el rechazo de mensajes alterados y la propagación de un fallo de entropía. También se intercambiaron firmas en ambos sentidos con `ssh-keygen` usando cada curva. El ejecutable local de Nido abrió Tor desde una caché nueva y al reabrirla. El verificador HTTPS devolvió `IsTor=true` y el servicio onion del proyecto respondió HTTP 200 en ambos casos. Queda repetir la prueba de Tor del ensayo en Windows y Linux. [Vectores de SSH](../scripts/test-vendored-ssh.sh) · [Pruebas de compatibilidad](../vendor/ssh-key-fork-arti/tests/ecdsa_compat.rs)
 
 El port de `tor-llcrypto`, `tor-key-forge` y `ssh-key-fork-arti` permite que todo el nodo resuelva una única versión de RSA. El aviso Marvin que afectaba al nodo con `rsa 0.9.10` quedó resuelto al pasar a `rsa 0.10.0`. [Aviso de RSA](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)
 
@@ -24,7 +30,7 @@ Los cuatro avisos de mantenimiento del nodo corresponden a `bincode 2.0.1`, `chr
 
 El auditor adicional descargó los archivos publicados de `tor-dirmgr 0.48.0`, `tor-llcrypto 0.48.0`, `tor-key-forge 0.48.0` y `ssh-key-fork-arti 0.6.7`. Verificó sus cuatro SHA-256 y consultó RustSec para cada identidad de crates.io, con código de salida 0. Esta comprobación cubre los paquetes publicados de los que proceden las copias locales. La auditoría del lock raíz cubre la resolución de sus dependencias. [Script de comprobación](../scripts/audit-tor-dirmgr.py)
 
-Los paquetes `tor-llcrypto` y `tor-key-forge` proceden del commit `7c038125baef924a4bf287429c192c5af606f79c` de Arti. El fork de SSH declara `247ba8a90315089926cd4b67c786c8f901493dea` como revisión de origen. [tor-llcrypto](https://crates.io/crates/tor-llcrypto/0.48.0) · [tor-key-forge](https://crates.io/crates/tor-key-forge/0.48.0) · [ssh-key-fork-arti](https://crates.io/crates/ssh-key-fork-arti/0.6.7)
+Los paquetes `tor-llcrypto` y `tor-key-forge` proceden del commit `7c038125baef924a4bf287429c192c5af606f79c` de Arti. El fork de SSH declara `247ba8a90315089926cd4b67c786c8f901493dea` como revisión de origen. Su archivo publicado tiene SHA-256 `433782176b73ea7907763dc314c4a17438a231864d4aa683ba47c07c1cf0a388`. Se conservan los avisos y los textos originales de sus licencias Apache-2.0 y MIT. Los avisos de las dependencias distribuidas se regeneraron con `scripts/licencias-terceros.sh`. [Apache-2.0](../vendor/ssh-key-fork-arti/LICENSE-APACHE) · [MIT](../vendor/ssh-key-fork-arti/LICENSE-MIT) · [tor-llcrypto](https://crates.io/crates/tor-llcrypto/0.48.0) · [tor-key-forge](https://crates.io/crates/tor-key-forge/0.48.0) · [ssh-key-fork-arti](https://crates.io/crates/ssh-key-fork-arti/0.6.7)
 
 ## Parches aplicados
 
@@ -58,10 +64,10 @@ cargo audit --no-fetch --deny yanked --file app/Cargo.lock
 python3 scripts/audit-tor-dirmgr.py
 ```
 
-Se comprobaron los árboles con `--target all` y por separado para `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` y `x86_64-pc-windows-msvc`. En las tres consultas conviene especificar la versión del paquete para distinguir las dos entradas de `crypto-bigint`.
+Se comprobaron los árboles de compilación de `aarch64-apple-darwin`, `x86_64-apple-darwin`, `x86_64-unknown-linux-gnu`, `aarch64-unknown-linux-gnu` y `x86_64-pc-windows-msvc`. En cada uno aparecen RSA 0.10.0 y crypto-bigint 0.7.11. Los inventarios CycloneDX de ambos locks se generaron con el mismo código que usa la publicación. Para consultar las dependencias y repetir los vectores oficiales de claves, firmas y certificados de SSH, ejecutar desde la raíz del repositorio
 
 ```sh
-cargo tree --locked --target all -e normal,build -i crypto-bigint@0.5.5
 cargo tree --locked --target all -e normal,build -i crypto-bigint@0.7.11
 cargo tree --locked --target all -e normal,build -i rsa@0.10.0
+bash scripts/test-vendored-ssh.sh
 ```

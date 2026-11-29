@@ -111,6 +111,12 @@ mod error;
 mod fingerprint;
 mod kdf;
 
+#[cfg(all(
+    feature = "rand_core",
+    any(feature = "rsa", feature = "p256", feature = "p384", feature = "p521")
+))]
+mod rng;
+
 #[cfg(feature = "alloc")]
 mod mpint;
 #[cfg(feature = "alloc")]

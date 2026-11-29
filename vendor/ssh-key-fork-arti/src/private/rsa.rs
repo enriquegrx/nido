@@ -104,38 +104,9 @@ impl RsaKeypair {
     /// Generate a random RSA keypair of the given size.
     #[cfg(feature = "rsa")]
     pub fn random(rng: &mut impl CryptoRngCore, bit_size: usize) -> Result<Self> {
-        rsa::PrivateKey::new(&mut RsaRng(rng), bit_size)?.try_into()
+        rsa::PrivateKey::new(&mut crate::rng::LegacyRng(rng), bit_size)?.try_into()
     }
 }
-
-// The public SSH API accepts rand_core 0.6, while RSA expects rand_core 0.10.
-// Forward the caller's fallible entropy source without adding another generator.
-#[cfg(feature = "rsa")]
-struct RsaRng<'a, R>(&'a mut R);
-
-#[cfg(feature = "rsa")]
-impl<R: CryptoRngCore> rsa::rand_core::TryRng for RsaRng<'_, R> {
-    type Error = rsa::Error;
-
-    fn try_next_u32(&mut self) -> rsa::Result<u32> {
-        let mut bytes = [0; 4];
-        self.try_fill_bytes(&mut bytes)?;
-        Ok(u32::from_le_bytes(bytes))
-    }
-
-    fn try_next_u64(&mut self) -> rsa::Result<u64> {
-        let mut bytes = [0; 8];
-        self.try_fill_bytes(&mut bytes)?;
-        Ok(u64::from_le_bytes(bytes))
-    }
-
-    fn try_fill_bytes(&mut self, dest: &mut [u8]) -> rsa::Result<()> {
-        self.0.try_fill_bytes(dest).map_err(|_| rsa::Error::Rng)
-    }
-}
-
-#[cfg(feature = "rsa")]
-impl<R: CryptoRngCore> rsa::rand_core::TryCryptoRng for RsaRng<'_, R> {}
 
 impl ConstantTimeEq for RsaKeypair {
     fn ct_eq(&self, other: &Self) -> Choice {

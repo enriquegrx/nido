@@ -28,9 +28,18 @@ impl<const SIZE: usize> EcdsaPrivateKey<SIZE> {
         self.bytes
     }
 
-    /// Does this private key need to be prefixed with a leading zero?
-    fn needs_leading_zero(&self) -> bool {
-        self.bytes[0] >= 0x80
+    /// RFC 4251 positive mpint magnitude and its optional zero sign byte.
+    fn mpint_parts(&self) -> (bool, &[u8]) {
+        let start = self
+            .bytes
+            .iter()
+            .position(|&byte| byte != 0)
+            .unwrap_or(SIZE);
+        let magnitude = &self.bytes[start..];
+        (
+            magnitude.first().is_some_and(|&byte| byte >= 0x80),
+            magnitude,
+        )
     }
 }
 
@@ -39,37 +48,47 @@ impl<const SIZE: usize> Decode for EcdsaPrivateKey<SIZE> {
 
     fn decode(reader: &mut impl Reader) -> Result<Self> {
         reader.read_prefixed(|reader| {
-            if reader.remaining_len() == SIZE.checked_add(1).ok_or(encoding::Error::Length)? {
-                // Strip leading zero
-                // TODO(tarcieri): make sure leading zero was necessary
-                if u8::decode(reader)? != 0 {
-                    return Err(Error::FormatEncoding);
-                }
+            let mut key = Self { bytes: [0; SIZE] };
+            if reader.remaining_len() == 0 {
+                return Err(Error::FormatEncoding);
             }
-
-            let mut bytes = [0u8; SIZE];
-            reader.read(&mut bytes)?;
-            Ok(Self { bytes })
+            let first = u8::decode(reader)?;
+            if first >= 0x80 {
+                return Err(Error::FormatEncoding);
+            }
+            // OpenSSH writes the shortest positive mpint. Older versions of this
+            // crate also wrote fixed-width positive integers with leading zeros.
+            let start = SIZE
+                .checked_sub(reader.remaining_len())
+                .ok_or(encoding::Error::Length)?;
+            if first != 0 {
+                let index = start.checked_sub(1).ok_or(encoding::Error::Length)?;
+                key.bytes[index] = first;
+            }
+            reader.read(&mut key.bytes[start..])?;
+            if key.bytes.iter().all(|&byte| byte == 0) {
+                return Err(Error::FormatEncoding);
+            }
+            Ok(key)
         })
     }
 }
 
 impl<const SIZE: usize> Encode for EcdsaPrivateKey<SIZE> {
     fn encoded_len(&self) -> encoding::Result<usize> {
-        [4, self.needs_leading_zero().into(), SIZE].checked_sum()
+        let (sign_byte, magnitude) = self.mpint_parts();
+        [4, sign_byte.into(), magnitude.len()].checked_sum()
     }
 
     fn encode(&self, writer: &mut impl Writer) -> encoding::Result<()> {
-        [self.needs_leading_zero().into(), SIZE]
+        let (sign_byte, magnitude) = self.mpint_parts();
+        [sign_byte.into(), magnitude.len()]
             .checked_sum()?
             .encode(writer)?;
-
-        if self.needs_leading_zero() {
+        if sign_byte {
             writer.write(&[0])?;
         }
-
-        writer.write(&self.bytes)?;
-        Ok(())
+        writer.write(magnitude)
     }
 }
 
@@ -190,7 +209,10 @@ impl EcdsaKeypair {
         match curve {
             #[cfg(feature = "p256")]
             EcdsaCurve::NistP256 => {
-                let private = p256::SecretKey::random(rng);
+                use p256::elliptic_curve::Generate;
+                let private =
+                    p256::SecretKey::try_generate_from_rng(&mut crate::rng::LegacyRng(rng))
+                        .map_err(|_| Error::Crypto)?;
                 let public = private.public_key();
                 Ok(EcdsaKeypair::NistP256 {
                     private: private.into(),
@@ -199,7 +221,10 @@ impl EcdsaKeypair {
             }
             #[cfg(feature = "p384")]
             EcdsaCurve::NistP384 => {
-                let private = p384::SecretKey::random(rng);
+                use p384::elliptic_curve::Generate;
+                let private =
+                    p384::SecretKey::try_generate_from_rng(&mut crate::rng::LegacyRng(rng))
+                        .map_err(|_| Error::Crypto)?;
                 let public = private.public_key();
                 Ok(EcdsaKeypair::NistP384 {
                     private: private.into(),
@@ -208,7 +233,10 @@ impl EcdsaKeypair {
             }
             #[cfg(feature = "p521")]
             EcdsaCurve::NistP521 => {
-                let private = p521::SecretKey::random(rng);
+                use p521::elliptic_curve::Generate;
+                let private =
+                    p521::SecretKey::try_generate_from_rng(&mut crate::rng::LegacyRng(rng))
+                        .map_err(|_| Error::Crypto)?;
                 let public = private.public_key();
                 Ok(EcdsaKeypair::NistP521 {
                     private: private.into(),
