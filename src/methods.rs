@@ -1378,8 +1378,10 @@ pub async fn dispatch(
                 return Ok(Value::Array(results));
             }
             state.import_descriptors(w, valid.clone());
-            // Sparrow imports every account of the wallets it opens in one call.
-            let pairs = descriptor_pairs(&valid);
+            // Sparrow imports every account of the wallets it opens in one call. A pair is
+            // taken as kept, so one side imported alone (a wider range for it) counts too.
+            let in_call = |pair: &Vec<Value>| pair.iter().any(|p| valid.iter().any(|v| v.get("desc") == p.get("desc")));
+            let pairs: Vec<Vec<Value>> = descriptor_pairs(&state.descriptors(w)).into_iter().filter(in_call).collect();
             let outcomes = if pairs.is_empty() {
                 vec![(valid.clone(), maybe_start_engine(state, &valid).await)]
             } else {
@@ -1984,6 +1986,22 @@ mod tests {
         assert_eq!(wider.balance_sat().await, 50_000_000, "what it found stays");
         assert_eq!(wider.ranges(), [DescriptorRange { start: 0, end: 1500 }, DescriptorRange { start: 0, end: 1000 }]);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_wider_range_for_one_keychain_alone_scans_its_wallet_again() {
+        let s = state();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+        let mut pair = account(7, 0, json!(0));
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair])).await.unwrap();
+        let first = engines(&s).await[0].clone();
+        pair[0]["range"] = json!([0, 1500]);
+        let r = dispatch(&s, Some("cormorant"), "importdescriptors", &json!([[pair[0]]])).await.unwrap();
+        assert_eq!(r, json!([{"success": true}]));
+        let wider = engines(&s).await[0].clone();
+        assert!(!Arc::ptr_eq(&first, &wider), "its wallet is scanned again");
+        assert_eq!(wider.ranges(), [DescriptorRange { start: 0, end: 1500 }, DescriptorRange::DEFAULT]);
+        assert_eq!(engines(&s).await.len(), 1);
     }
 
     #[tokio::test]
