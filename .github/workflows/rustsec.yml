@@ -2,6 +2,8 @@ name: RustSec
 
 on:
   push:
+    branches-ignore: ["ensayo/a06-paquetes-*"]
+    tags: ["**"]
     paths-ignore: ["docs/**", "**/*.md"]
   pull_request:
   schedule:
