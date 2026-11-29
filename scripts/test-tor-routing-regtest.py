@@ -2,6 +2,7 @@
 """Check a packaged Nido service against a private Bitcoin Core peer with P2P message capture.
 
 Usage: python3 scripts/test-tor-routing-regtest.py PATH_TO_NIDO_SERVICE PATH_TO_BITCOIND
+       Add --service-defaults EXTRACTED_ETC_DEFAULT_NIDO for the Debian system service.
 
 Exercise the desktop's hybrid policy with Arti unavailable and a direct control on separate
 regtest chains. Only the temporary node records messages. This test does not use public Tor.
@@ -16,6 +17,7 @@ import json
 import os
 from pathlib import Path
 import secrets
+import shlex
 import socket
 import struct
 import subprocess
@@ -57,7 +59,9 @@ class Rpc:
         self.auth = "Basic " + base64.b64encode(f"test:{secret}".encode()).decode()
 
     def request(self, method, params=(), wallet=None, error=None):
-        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=5)
+        # Mining and wallet setup take longer on emulated architectures.
+        timeout = 120 if method in ("generatetoaddress", "createwallet", "importdescriptors") else 20
+        conn = http.client.HTTPConnection("127.0.0.1", self.port, timeout=timeout)
         try:
             conn.request("POST", f"/wallet/{wallet}" if wallet else "/",
                          json.dumps({"id": 1, "method": method, "params": params}),
@@ -140,13 +144,28 @@ def check_capture(directory, block_hash, txid, wtxid, hybrid):
           f"matching_block_getdata={block_requests} matching_tx={tx_messages}", flush=True)
 
 
-def run(root, binary, bitcoind, hybrid):
+def routing_args_from_defaults(path):
+    # systemd splits $NIDO_EXTRA_ARGS from /etc/default/nido; never execute the defaults.
+    entries = [line.split("=", 1)[1].strip() for line in path.read_text().splitlines()
+               if line.strip().startswith("NIDO_EXTRA_ARGS=")]
+    require(len(entries) == 1, "Expected one active NIDO_EXTRA_ARGS in the package defaults")
+    args = shlex.split(entries[0], comments=True)
+    require(args == ["--tor"], f"The service does not ship the expected hybrid defaults: {args}")
+    return args
+
+
+def run(root, binary, bitcoind, hybrid, service_args=None):
     # Separate datadirs, secrets, loopback ports and captures for each mode.
     root.mkdir()
     secret = secrets.token_hex(24)
     core_dir = root / "core"
     core_dir.mkdir()
     core_port, peer_port, rpc_port = allocate_ports(3)
+    if service_args is not None:
+        # CLI --peers takes IPs, using the network's fixed P2P port. Core must own it before Nido starts.
+        peer_port = 18444
+        with socket.socket() as probe:
+            probe.bind(("127.0.0.1", peer_port))
     core = Rpc(core_port, secret).request
     nido = Rpc(rpc_port, secret).request
     profile = root / "home"
@@ -160,23 +179,30 @@ def run(root, binary, bitcoind, hybrid):
     else:
         base = profile / ("Nido" if os.name == "nt" else "nido")
     base.mkdir(parents=True)
-    if hybrid:
-        (base / "arti").write_text("File prevents creation of Arti state/cache directories.")
-    else:
-        (base / "tor").write_text("0\n")
-        (base / "tx-tor").write_text("0\n")
     data = root / "nido"
     data.mkdir()
-    (data / "nodo-propio.json").write_text(json.dumps({
-        "preferred": {"host": "127.0.0.1", "port": peer_port}, "saved": [],
-    }))
+    command = [binary, "--no-browser", "--network", "regtest", "--data-dir", data,
+               "--rpc-user", "test", "--listen-port", str(rpc_port)]
+    if service_args is None:
+        command.append("--app")
+        (data / "nodo-propio.json").write_text(json.dumps({
+            "preferred": {"host": "127.0.0.1", "port": peer_port}, "saved": [],
+        }))
+        if not hybrid:
+            (base / "tor").write_text("0\n")
+            (base / "tx-tor").write_text("0\n")
+        tor_home, log_path = base, data / "nido.log"
+    else:
+        command.extend(["--peers", "127.0.0.1"])
+        command.extend(service_args if hybrid else ["--tx-clearnet"])
+        tor_home, log_path = data, root / "process.log"
+    if hybrid:
+        (tor_home / "arti").write_text("File prevents creation of Arti state/cache directories.")
     (core_dir / "bitcoin.conf").write_text(
-        "regtest=1\nserver=1\nblockfilterindex=1\npeerblockfilters=1\ncapturemessages=1\n"
+        "regtest=1\nserver=1\nkeypool=30\nblockfilterindex=1\npeerblockfilters=1\ncapturemessages=1\n"
         "discover=0\ndnsseed=0\nfixedseeds=0\nlisten=1\nlistenonion=0\n"
         f"fallbackfee=0.0001\nrpcuser=test\nrpcpassword={secret}\n[regtest]\nconnect=0\n"
         f"port={peer_port}\nbind=127.0.0.1:{peer_port}\nrpcbind=127.0.0.1\nrpcport={core_port}\n")
-    command = [binary, "--app", "--no-browser", "--network", "regtest", "--data-dir", data,
-               "--rpc-user", "test", "--listen-port", str(rpc_port)]
     if sys.platform == "darwin":
         command[:0] = ["/usr/bin/sandbox-exec", "-p", '(version 1)(allow default)(deny network-outbound)'
                         '(allow network-outbound (remote ip "localhost:*"))']
@@ -211,7 +237,7 @@ def run(root, binary, bitcoind, hybrid):
                 wait("matching filter", lambda: any(s["blocks_pending"] for s in nido("getscanstatus")), proc)
                 # Wait until an entire attempted Tor retrieval of this specific block has failed.
                 wait("protected retrieval attempt", lambda: f"no se pudo bajar el bloque {block_hash} por Tor"
-                     in (data / "nido.log").read_text(errors="replace"), proc)
+                     in log_path.read_text(errors="replace"), proc)
                 nido("sendrawtransaction", [raw], "capture", error=-25)
                 require(txid not in core("getrawmempool"), "Protected transaction reached the peer")
             else:
@@ -229,9 +255,12 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, help="Nido service executable extracted from the package")
     parser.add_argument("bitcoind", type=Path, help="Bitcoin Core regtest executable")
+    parser.add_argument("--service-defaults", type=Path, help="etc/default/nido extracted from the Debian service package")
     args = parser.parse_args()
+    service_args = routing_args_from_defaults(args.service_defaults) if args.service_defaults else None
     binary, bitcoind = args.binary.resolve(strict=True), args.bitcoind.resolve(strict=True)
     print("Nido service SHA-256:", hashlib.sha256(binary.read_bytes()).hexdigest(), flush=True)
     with tempfile.TemporaryDirectory(prefix="nido-routing-") as temp:
+        print("Mode:", "system service " + " ".join(service_args) if service_args else "desktop", flush=True)
         for mode in ("hybrid", "direct"):
-            run(Path(temp) / mode, binary, bitcoind, mode == "hybrid")
+            run(Path(temp) / mode, binary, bitcoind, mode == "hybrid", service_args)
