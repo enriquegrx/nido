@@ -60,9 +60,9 @@ Todos en `POST /wallet/cormorant`, JSON-RPC 1.0/2.0, auth HTTP Basic.
 | `getnetworkinfo` | `[]` | versión y red | `version` (310100 → exige ≥ v24), `subversion`, `networkactive` |
 | `getblockchaininfo` | `[]` | estado de cadena | `chain`, `blocks`, `headers`, `bestblockhash`, `initialblockdownload` |
 | `uptime` | `[]` | liveness | entero (segundos) |
-| `getblockhash` | `[height]` | altura→hash; detección de reorg | hash (string) |
-| `getblockheader` | `[hash]` | contexto de bloque | `height`, `time`, `previousblockhash`, `confirmations`, `nTx` |
-| `getblockstats` | `[height]` | comisiones por bloque | `feerate_percentiles`, `avgfeerate`, `height`, `blockhash` |
+| `getblockhash` | `[height]` | altura→hash; detección de reorg | hash (string); fuera de la cadena conocida, error -8 `Block height out of range` como Core |
+| `getblockheader` | `[hash]` | contexto de bloque | `height`, `time`, `previousblockhash`, `confirmations`, `nTx`; hash desconocido, error -5 `Block not found` como Core |
+| `getblockstats` | `[height]` | comisiones por bloque | Core: `feerate_percentiles`, `avgfeerate`, `height`, `blockhash`. Nido no tiene las transacciones del bloque: responde `height`, `blockhash`, `time` y `mediantime` si se piden explícitamente, y para el resto el error de un Core podado (-1 `Block not available (pruned data)`); Sparrow se salta ese bloque. |
 
 ### Wallet / ciclo de vida
 | Método | Params (ejemplo) | Notas |

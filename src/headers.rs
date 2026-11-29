@@ -106,7 +106,7 @@ where
 const MEDIAN_LAG: u32 = 5;
 
 #[derive(Debug, Clone, Copy, PartialEq)]
-enum SyncState {
+pub(crate) enum SyncState {
     Syncing,
     Synced,
     Failed,
@@ -282,6 +282,15 @@ impl HeaderChain {
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, HeaderStore> {
         read(&self.store)
+    }
+
+    /// A chain holding `headers` above genesis, in `state`; the sender moves the state.
+    #[cfg(test)]
+    pub(crate) fn for_test(network: Network, headers: &[IndexedHeader], state: SyncState) -> (HeaderChain, watch::Sender<SyncState>) {
+        let mut store = HeaderStore::in_memory(network);
+        headers.iter().for_each(|ih| store.put(ih).expect("in memory"));
+        let (tx, state) = watch::channel(state);
+        (HeaderChain { store: Arc::new(RwLock::new(store)), network, state }, tx)
     }
 
     async fn derive(&self, birthday: Birthday, desc: &str) -> Result<HashCheckpoint> {

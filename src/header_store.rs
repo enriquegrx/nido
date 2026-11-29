@@ -211,33 +211,38 @@ pub(crate) fn write_at(f: &File, mut buf: &[u8], mut offset: u64) -> std::io::Re
     Ok(())
 }
 
+/// A regtest chain of `n` headers on top of `prev`, with valid (easy) PoW.
+/// `salt` makes a different chain from the same parent.
+#[cfg(test)]
+pub(crate) fn test_chain(prev: BlockHash, first_height: u32, n: u32, salt: u32) -> Vec<IndexedHeader> {
+    use bdk_wallet::bitcoin::block::Version;
+    use bdk_wallet::bitcoin::{CompactTarget, TxMerkleNode};
+    let mut out = Vec::new();
+    let mut prev = prev;
+    for i in 0..n {
+        let mut header = Header {
+            version: Version::TWO,
+            prev_blockhash: prev,
+            merkle_root: TxMerkleNode::from_byte_array([salt as u8; 32]),
+            time: 1_700_000_000 + i,
+            bits: CompactTarget::from_consensus(0x207fffff),
+            nonce: 0,
+        };
+        while header.validate_pow(header.target()).is_err() {
+            header.nonce += 1;
+        }
+        prev = header.block_hash();
+        out.push(IndexedHeader { height: first_height + i, header });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bdk_wallet::bitcoin::block::Version;
-    use bdk_wallet::bitcoin::{CompactTarget, TxMerkleNode};
 
-    /// A regtest chain of `n` headers on top of genesis, with valid (easy) PoW.
-    /// `salt` makes a different chain from the same parent.
     fn chain_from(prev: BlockHash, first_height: u32, n: u32, salt: u32) -> Vec<IndexedHeader> {
-        let mut out = Vec::new();
-        let mut prev = prev;
-        for i in 0..n {
-            let mut header = Header {
-                version: Version::TWO,
-                prev_blockhash: prev,
-                merkle_root: TxMerkleNode::from_byte_array([salt as u8; 32]),
-                time: 1_700_000_000 + i,
-                bits: CompactTarget::from_consensus(0x207fffff),
-                nonce: 0,
-            };
-            while header.validate_pow(header.target()).is_err() {
-                header.nonce += 1;
-            }
-            prev = header.block_hash();
-            out.push(IndexedHeader { height: first_height + i, header });
-        }
-        out
+        test_chain(prev, first_height, n, salt)
     }
 
     fn genesis_hash() -> BlockHash {

@@ -11,6 +11,8 @@ use std::str::FromStr;
 use std::sync::Arc;
 
 use bdk_kyoto::HashCheckpoint;
+use bdk_wallet::bitcoin::blockdata::constants::genesis_block;
+use bdk_wallet::bitcoin::block::Header;
 use bdk_wallet::bitcoin::{consensus, BlockHash, Network, Transaction, Txid};
 use serde_json::{json, Value};
 
@@ -32,10 +34,6 @@ impl RpcError {
     fn no_wallet() -> Self {
         Self::new(-18, "Requested wallet does not exist or is not loaded")
     }
-}
-
-fn param_u64(params: &Value, idx: usize) -> u64 {
-    params.get(idx).and_then(Value::as_u64).unwrap_or(0)
 }
 
 fn param_str<'a>(params: &'a Value, idx: usize) -> &'a str {
@@ -84,6 +82,87 @@ async fn reported_tip(state: &AppState, engs: &[Arc<Engine>]) -> (u32, BlockHash
         }
     }
     best.expect("reported_tip needs the header chain or a wallet")
+}
+
+/// Height of the tip Sparrow is told, 0 with neither header chain nor wallets.
+async fn reported_height(state: &AppState) -> u32 {
+    let engs = engines(state).await;
+    if state.headers.is_none() && engs.is_empty() {
+        return 0;
+    }
+    reported_tip(state, &engs).await.0
+}
+
+/// Hash of the block at `height` in the header chain or a wallet's chain. Genesis is
+/// always known: it is the selected network's.
+async fn block_hash_at(state: &AppState, height: u32) -> Option<BlockHash> {
+    if height == 0 {
+        return Some(genesis_block(state.network_kind).block_hash());
+    }
+    if let Some(headers) = &state.headers {
+        if let Some(h) = headers.block_hash(height).await {
+            return Some(h);
+        }
+    }
+    for e in engines(state).await {
+        if let Some(h) = e.block_hash(height).await {
+            return Some(h);
+        }
+    }
+    None
+}
+
+/// Height, header and tip height of the block with `hash`, or Core's "Block not found".
+async fn find_header(state: &AppState, hash: BlockHash) -> Result<(u32, Header, u32), RpcError> {
+    if let Some(headers) = &state.headers {
+        if let Some(found) = headers.header(hash).await {
+            return Ok(found);
+        }
+    }
+    for e in engines(state).await {
+        if let Some((height, h)) = e.get_header(hash).await {
+            if h.block_hash() == hash {
+                return Ok((height, h, e.tip().await.0.max(height)));
+            }
+        }
+    }
+    let genesis = genesis_block(state.network_kind).header;
+    if hash == genesis.block_hash() {
+        return Ok((0, genesis, reported_height(state).await));
+    }
+    Err(RpcError::new(-5, "Block not found"))
+}
+
+/// Core's error for a parameter of the wrong JSON type.
+fn type_error(value: Option<&Value>, expected: &str) -> RpcError {
+    let got = match value {
+        None | Some(Value::Null) => "null",
+        Some(Value::Bool(_)) => "bool",
+        Some(Value::Number(_)) => "number",
+        Some(Value::String(_)) => "string",
+        Some(Value::Array(_)) => "array",
+        Some(Value::Object(_)) => "object",
+    };
+    RpcError::new(-3, format!("JSON value of type {got} is not of expected type {expected}"))
+}
+
+/// The block height in `params[0]`; Core's "out of range" when it cannot be one.
+fn param_height(params: &Value) -> Result<u32, RpcError> {
+    let value = params.get(0);
+    if !value.is_some_and(Value::is_number) {
+        return Err(type_error(value, "number"));
+    }
+    value.and_then(Value::as_u64).and_then(|h| u32::try_from(h).ok()).ok_or_else(|| RpcError::new(-8, "Block height out of range"))
+}
+
+/// The block hash in `params[0]`, with Core's errors for one that is not a hash.
+fn param_block_hash(params: &Value) -> Result<BlockHash, RpcError> {
+    let value = params.get(0);
+    let text = value.and_then(Value::as_str).ok_or_else(|| type_error(value, "string"))?;
+    if text.len() != 64 {
+        return Err(RpcError::new(-8, format!("blockhash must be of length 64 (not {}, for '{text}')", text.len())));
+    }
+    BlockHash::from_str(text).map_err(|_| RpcError::new(-8, format!("blockhash must be hexadecimal string (not '{text}')")))
 }
 
 /// One listsinceblock entry. Matches Core: `parent_descs` only on `receive` entries
@@ -1163,72 +1242,85 @@ pub async fn dispatch(
             Ok(json!("Nido stopping"))
         }
         "getblockhash" => {
-            let height = param_u64(params, 0);
-            if let Some(headers) = &state.headers {
-                if let Some(h) = headers.block_hash(height as u32).await {
-                    return Ok(json!(h.to_string()));
-                }
+            let height = param_height(params)?;
+            match block_hash_at(state, height).await {
+                Some(hash) => Ok(json!(hash.to_string())),
+                None => Err(RpcError::new(-8, "Block height out of range")),
             }
-            for e in engines(state).await {
-                if let Some(h) = e.block_hash(height as u32).await {
-                    return Ok(json!(h.to_string()));
-                }
-            }
-            Ok(json!(state.stub_block_hash(height)))
         }
         "getblockheader" => {
-            let hash_str = param_str(params, 0);
+            let hash = param_block_hash(params)?;
             let verbose = params.get(1).and_then(Value::as_bool).unwrap_or(true);
-            if let Ok(hash) = BlockHash::from_str(hash_str) {
-                let mut found = match &state.headers {
-                    Some(headers) => headers.header(hash).await,
-                    None => None,
-                };
-                if found.is_none() {
-                    for e in engines(state).await {
-                        if let Some((height, h)) = e.get_header(hash).await {
-                            found = Some((height, h, e.tip().await.0));
-                            break;
-                        }
-                    }
-                }
-                if let Some((height, h, tip_h)) = found {
-                    if !verbose {
-                        return Ok(json!(consensus::encode::serialize_hex(&h)));
-                    }
-                    return Ok(json!({
-                        "hash": hash_str,
-                        "confirmations": (tip_h as i64 - height as i64 + 1).max(0),
-                        "height": height,
-                        "version": h.version.to_consensus(),
-                        "versionHex": format!("{:08x}", h.version.to_consensus()),
-                        "merkleroot": h.merkle_root.to_string(),
-                        "time": h.time,
-                        "mediantime": h.time,
-                        "nonce": h.nonce,
-                        "bits": format!("{:08x}", h.bits.to_consensus()),
-                        "previousblockhash": h.prev_blockhash.to_string(),
-                        "nTx": 0,
-                    }));
-                }
+            let (height, h, tip_h) = find_header(state, hash).await?;
+            if !verbose {
+                return Ok(json!(consensus::encode::serialize_hex(&h)));
             }
-            // Fallback (no engine / unknown hash): genesis-ish stub.
-            Ok(json!({
-                "hash": hash_str,
-                "confirmations": 1, "height": 0, "version": 1, "versionHex": "00000001",
-                "merkleroot": "4a5e1e4baab89f3a32518a88c31bc87f618f76673e2cc77ab2127b7afdeda33b",
-                "time": 1296688602, "mediantime": 1296688602, "nonce": 2, "bits": "207fffff",
-                "difficulty": 4.656542373906925e-10,
-                "chainwork": "0000000000000000000000000000000000000000000000000000000000000002",
-                "nTx": 1,
-            }))
+            let times = match &state.headers {
+                Some(headers) => headers.times(height).await,
+                None => None,
+            };
+            let mut out = json!({
+                "hash": hash.to_string(),
+                "confirmations": (tip_h as i64 - height as i64 + 1).max(0),
+                "height": height,
+                "version": h.version.to_consensus(),
+                "versionHex": format!("{:08x}", h.version.to_consensus()),
+                "merkleroot": h.merkle_root.to_string(),
+                "time": h.time,
+                "mediantime": times.map_or(h.time, |(_, median)| median),
+                "nonce": h.nonce,
+                "bits": format!("{:08x}", h.bits.to_consensus()),
+                "difficulty": h.target().difficulty_float(),
+                "nTx": 0,
+            });
+            // As Core: no previous block at genesis, and the next one only when known.
+            if height > 0 {
+                out["previousblockhash"] = json!(h.prev_blockhash.to_string());
+            }
+            if let Some(next) = block_hash_at(state, height + 1).await {
+                out["nextblockhash"] = json!(next.to_string());
+            }
+            Ok(out)
         }
-        "getblockstats" => Ok(json!({
-            "height": param_u64(params, 0),
-            "blockhash": state.stub_block_hash(param_u64(params, 0)),
-            "avgfeerate": 0,
-            "feerate_percentiles": [0, 0, 0, 0, 0],
-        })),
+        // Nido has a block's header, not its transactions: it answers the statistics that
+        // come from the header and, for the rest, what a pruned Core answers (Sparrow
+        // skips a block whose statistics fail, so asking for them all is not fatal).
+        "getblockstats" => {
+            let hash = match params.get(0) {
+                Some(Value::String(_)) => param_block_hash(params)?,
+                _ => {
+                    let tip = reported_height(state).await;
+                    let height = params.get(0).and_then(Value::as_i64).ok_or_else(|| type_error(params.get(0), "number"))?;
+                    if height < 0 {
+                        return Err(RpcError::new(-8, format!("Target block height {height} is negative")));
+                    }
+                    let found = match u32::try_from(height) {
+                        Ok(h) => block_hash_at(state, h).await,
+                        Err(_) => None,
+                    };
+                    found.ok_or_else(|| RpcError::new(-8, format!("Target block height {height} after current tip {tip}")))?
+                }
+            };
+            let (height, h, _) = find_header(state, hash).await?;
+            let pruned = || RpcError::new(-1, "Block not available (pruned data)");
+            let fields = params.get(1).and_then(Value::as_array).filter(|f| !f.is_empty()).ok_or_else(pruned)?;
+            let mut out = json!({});
+            for field in fields {
+                let name = field.as_str().unwrap_or_default();
+                out[name] = match name {
+                    "height" => json!(height),
+                    "blockhash" => json!(hash.to_string()),
+                    "time" => json!(h.time),
+                    "mediantime" => match &state.headers {
+                        Some(headers) => json!(headers.times(height).await.ok_or_else(pruned)?.1),
+                        None if height == 0 => json!(h.time),
+                        None => return Err(pruned()),
+                    },
+                    _ => return Err(pruned()),
+                };
+            }
+            Ok(out)
+        }
 
         // --- wallet lifecycle ---
         "listwallets" => Ok(json!(state.list_wallets())),
@@ -1549,6 +1641,103 @@ mod tests {
 
     fn state() -> AppState {
         AppState::new("regtest", "u", "p", vec![], None, None, None)
+    }
+
+    /// A regtest Nido whose header chain holds `n` headers above genesis, in `sync`.
+    fn with_headers(n: u32, sync: crate::headers::SyncState) -> (AppState, Vec<bip157::chain::IndexedHeader>) {
+        let genesis = genesis_block(Network::Regtest).block_hash();
+        let chain = crate::header_store::test_chain(genesis, 1, n, 1);
+        let (headers, tx) = crate::headers::HeaderChain::for_test(Network::Regtest, &chain, sync);
+        std::mem::forget(tx); // keep the state, as the running headers node does
+        let mut s = state();
+        s.headers = Some(headers);
+        (s, chain)
+    }
+
+    async fn rpc_err(s: &AppState, method: &str, params: Value) -> (i64, String) {
+        let e = dispatch(s, None, method, &params).await.unwrap_err();
+        (e.code, e.message)
+    }
+
+    #[tokio::test]
+    async fn block_queries_answer_core_errors_for_blocks_nido_does_not_know() {
+        let s = state();
+        let out = |m: &str| (-8, m.to_string());
+        assert_eq!(rpc_err(&s, "getblockhash", json!([1])).await, out("Block height out of range"));
+        assert_eq!(rpc_err(&s, "getblockhash", json!([-1])).await, out("Block height out of range"));
+        assert_eq!(rpc_err(&s, "getblockhash", json!(["1"])).await.0, -3);
+        let unknown = "01".repeat(32);
+        assert_eq!(rpc_err(&s, "getblockheader", json!([unknown])).await, (-5, "Block not found".to_string()));
+        assert_eq!(rpc_err(&s, "getblockheader", json!([unknown, false])).await, (-5, "Block not found".to_string()));
+        assert_eq!(
+            rpc_err(&s, "getblockheader", json!(["bad"])).await,
+            out("blockhash must be of length 64 (not 3, for 'bad')")
+        );
+        let not_hex = "zz".repeat(32);
+        assert_eq!(
+            rpc_err(&s, "getblockheader", json!([not_hex])).await,
+            out(&format!("blockhash must be hexadecimal string (not '{not_hex}')"))
+        );
+        assert_eq!(rpc_err(&s, "getblockstats", json!([1])).await, out("Target block height 1 after current tip 0"));
+        assert_eq!(rpc_err(&s, "getblockstats", json!([-1])).await, out("Target block height -1 is negative"));
+        assert_eq!(rpc_err(&s, "getblockstats", json!([unknown])).await, (-5, "Block not found".to_string()));
+        // What Sparrow asks for (every statistic) needs the block's transactions, which a
+        // light client does not have: a pruned Core says the same, and Sparrow skips it.
+        let pruned = (-1, "Block not available (pruned data)".to_string());
+        assert_eq!(rpc_err(&s, "getblockstats", json!([0])).await, pruned);
+        assert_eq!(rpc_err(&s, "getblockstats", json!([0, ["height", "avgfeerate"]])).await, pruned);
+    }
+
+    #[tokio::test]
+    async fn the_genesis_block_is_the_selected_network_s() {
+        for name in ["mainnet", "signet", "testnet4", "regtest"] {
+            let s = AppState::new(name, "u", "p", vec![], None, None, None);
+            let genesis = genesis_block(s.network_kind);
+            let hash = genesis.block_hash().to_string();
+            assert_eq!(dispatch(&s, None, "getblockhash", &json!([0])).await.unwrap(), json!(hash), "{name}");
+            let h = dispatch(&s, None, "getblockheader", &json!([hash])).await.unwrap();
+            assert_eq!((h["height"].clone(), h["time"].clone(), h["confirmations"].clone()), (json!(0), json!(genesis.header.time), json!(1)), "{name}");
+            assert_eq!(h["hash"], json!(hash));
+            assert!(h.get("previousblockhash").is_none(), "Core leaves it out at genesis");
+            assert_eq!(
+                dispatch(&s, None, "getblockheader", &json!([hash, false])).await.unwrap(),
+                json!(consensus::encode::serialize_hex(&genesis.header))
+            );
+            let stats = dispatch(&s, None, "getblockstats", &json!([0, ["height", "blockhash", "time", "mediantime"]])).await.unwrap();
+            assert_eq!(stats, json!({"height": 0, "blockhash": hash, "time": genesis.header.time, "mediantime": genesis.header.time}));
+        }
+    }
+
+    #[tokio::test]
+    async fn block_queries_sparrow_sends_still_answer_from_the_header_chain() {
+        let (s, chain) = with_headers(5, crate::headers::SyncState::Synced);
+        let hash = |h: u32| chain[h as usize - 1].header.block_hash().to_string();
+        // As in captures/cormorant.jsonl: getblockhash [h], getblockheader [hash] and [hash, false].
+        assert_eq!(dispatch(&s, None, "getblockhash", &json!([3])).await.unwrap(), json!(hash(3)));
+        assert_eq!(dispatch(&s, None, "getblockhash", &json!([5])).await.unwrap(), json!(hash(5)));
+        assert_eq!(rpc_err(&s, "getblockhash", json!([6])).await, (-8, "Block height out of range".to_string()));
+        let h = dispatch(&s, None, "getblockheader", &json!([hash(3)])).await.unwrap();
+        let header = chain[2].header;
+        assert_eq!(h["hash"], json!(hash(3)));
+        assert_eq!(h["height"], json!(3));
+        assert_eq!(h["confirmations"], json!(3));
+        assert_eq!(h["previousblockhash"], json!(hash(2)));
+        assert_eq!(h["nextblockhash"], json!(hash(4)));
+        assert_eq!(h["time"], json!(header.time));
+        assert_eq!(h["mediantime"], json!(chain[1].header.time), "median of genesis and blocks 1-3");
+        assert_eq!(h["merkleroot"], json!(header.merkle_root.to_string()));
+        assert_eq!(h["bits"], json!("207fffff"));
+        assert!(h.get("nextblockhash").is_some());
+        let tip = dispatch(&s, None, "getblockheader", &json!([hash(5)])).await.unwrap();
+        assert!(tip.get("nextblockhash").is_none());
+        assert_eq!(tip["confirmations"], json!(1));
+        assert_eq!(
+            dispatch(&s, None, "getblockheader", &json!([hash(3), false])).await.unwrap(),
+            json!(consensus::encode::serialize_hex(&header))
+        );
+        let stats = dispatch(&s, None, "getblockstats", &json!([hash(4), ["blockhash", "height", "time"]])).await.unwrap();
+        assert_eq!(stats, json!({"height": 4, "blockhash": hash(4), "time": chain[3].header.time}));
+        assert_eq!(rpc_err(&s, "getblockstats", json!([6])).await, (-8, "Target block height 6 after current tip 5".to_string()));
     }
 
     // External-only descriptors: maybe_start_engine won't start a real sync (needs
