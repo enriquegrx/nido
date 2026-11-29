@@ -37,7 +37,7 @@ El servidor se escribe en Rust 2024. La interfaz es HTML, CSS y JavaScript embeb
 |---|---|---|
 | Bitcoin Core en el entorno de pruebas | 31.1 en los scripts | CI verificada con 31.1 y 32.1, descargas comprobadas por SHA-256. Regtest local con 31.0 y 32.1. |
 | BDK Wallet | 3.2.0 | 3.2.1. Las pruebas de transacciones sin confirmar firman sus inputs de regtest. |
-| Kyoto / adaptador BDK | fork bip157 0.8.1 / bdk_kyoto 0.18.1 | Fork revisado fijado a `797d5fe`, adaptador fijado a `669aedc`. La pareja publicada bip157 0.9.0 / bdk_kyoto 0.19.0 se probó en una copia separada. Al compilar se obtuvieron diez errores, incluidos la falta del quórum configurable, la consulta de cabeceras de filtro y el reintento de peers. Migrar esas extensiones es un cambio independiente. |
+| Kyoto / adaptador BDK | fork bip157 0.8.1 / bdk_kyoto 0.18.1 | La rama `mejoras` usa el fork `797d5fe` y el adaptador `669aedc`. En la rama `ensayo/kyoto-0.9`, Nido fija el fork de Kyoto 0.9.0 al commit `2ba6e76` y el adaptador publicado bdk_kyoto 0.19.0. Se conservaron el quórum de cabeceras de filtro y los reintentos de peers. Pasaron las 295 pruebas de Nido y se verificaron en regtest la reconexión, la recuperación tras fallar un bloque del almacén, los pagos con Electrum y el reemplazo RBF. |
 | Escritorio | Tauri 2.12.5 y tauri-build 2.7.4 | Tauri 2.13.0, tauri-build 2.8.0 y CLI de empaquetado 2.12.6 |
 | Cifrado de cartera | Argon2 0.5.3 y chacha20poly1305 0.10.1 | Argon2 0.6.0 y chacha20poly1305 0.11.0, conservando el formato, los parámetros y el algoritmo XChaCha20-Poly1305 |
 | Red y ejecución | Axum 0.8.9, Tokio 1.54.1, Arti 0.48.0, Rustls 0.23.46 | Mismas versiones, con configuración y pruebas revisadas |

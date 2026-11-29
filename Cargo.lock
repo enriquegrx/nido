@@ -478,8 +478,9 @@ dependencies = [
 
 [[package]]
 name = "bdk_kyoto"
-version = "0.18.1"
-source = "git+https://github.com/bitcoindevkit/bdk-kyoto?rev=669aedc45676e2268f87e57b4a2fd2c6385c85a6#669aedc45676e2268f87e57b4a2fd2c6385c85a6"
+version = "0.19.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f51399b3cb0bfb4448e3f7caf3ec58b1be3f8a240adaf5664c0b54f5e62d0651"
 dependencies = [
  "bdk_wallet",
  "bip157",
@@ -530,8 +531,8 @@ dependencies = [
 
 [[package]]
 name = "bip157"
-version = "0.8.1"
-source = "git+https://github.com/enriquegrx/kyoto?rev=797d5fe5017604de8a7856cc18c273fbf29343a2#797d5fe5017604de8a7856cc18c273fbf29343a2"
+version = "0.9.0"
+source = "git+https://github.com/enriquegrx/kyoto?rev=2ba6e76272582d12730d0915bd854ca94cebf8d9#2ba6e76272582d12730d0915bd854ca94cebf8d9"
 dependencies = [
  "bip324",
  "bitcoin",
