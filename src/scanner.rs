@@ -333,7 +333,8 @@ struct Node {
     chain_events: Vec<BlockHeaderChanges>,
     /// Every wallet's scripts, checked first so most filters need one check.
     union: HashSet<ScriptBuf>,
-    gossip: bool,
+    /// The scripts the node watches the mempool for: its subscription only grows.
+    gossip: HashSet<ScriptBuf>,
     /// The last time the filters reached the tip, while no filter came after it.
     at_tip: Option<SyncUpdate>,
     /// The wallets in this node's pass: checked from their start, or from where they joined.
@@ -467,6 +468,8 @@ impl Task {
                 for slot in &self.slots {
                     slot.engine.track_unconfirmed(tx.clone()).await;
                 }
+                // A payment to its lookahead reveals addresses: watch theirs too.
+                self.refresh_gossip().await;
             }
             Command::GapDone(engine, filled) => self.gap_done(engine, filled).await,
             Command::NextGap => self.next_gap(),
@@ -555,8 +558,8 @@ impl Task {
         }
         node.slots.push(slot.id);
         self.slots.push(slot);
-        self.subscribe_gossip(engine.gossip_spks().to_vec());
         self.rebuild_union();
+        self.refresh_gossip().await;
         self.next_gap();
     }
 
@@ -661,7 +664,7 @@ impl Task {
             matched,
             chain_events: Vec::new(),
             union: HashSet::new(),
-            gossip: false,
+            gossip: HashSet::new(),
             at_tip: None,
             slots: self.slots.iter().map(|s| s.id).collect(),
             checked_below,
@@ -671,8 +674,7 @@ impl Task {
             saved_at: Instant::now(),
         });
         self.rebuild_union();
-        let spks = self.slots.iter().flat_map(|s| s.engine.gossip_spks().iter().cloned()).collect();
-        self.subscribe_gossip(spks);
+        self.refresh_gossip().await;
         tracing::info!(
             "nodo Kyoto compartido arrancado desde la altura {} para {} wallets",
             start.height,
@@ -1045,6 +1047,7 @@ impl Task {
             }
         }
         self.rebuild_union();
+        self.refresh_gossip().await;
         self.link.set_filter_height(update.tip.height);
         self.link.set_chain_tip(update.tip.height);
         let all_synced = self.slots.iter().all(|s| s.engine.is_synced());
@@ -1140,6 +1143,7 @@ impl Task {
         slot.replayed = 0;
         slot.start = engine.near_tip().await;
         tracing::info!("relleno aplicado; {} bloques del escaneo compartido aplicados de nuevo", replay.len());
+        self.refresh_gossip().await;
     }
 
     fn rebuild_union(&mut self) {
@@ -1148,12 +1152,20 @@ impl Task {
         }
     }
 
-    /// Watch the mempool for payments to these scripts. The node keeps one subscription:
-    /// the first request opens it and receives the transactions, later ones add their
-    /// scripts to it.
-    fn subscribe_gossip(&mut self, spks: Vec<ScriptBuf>) {
+    /// Watch the mempool for payments to the wallets' gossip scripts the node does not watch
+    /// yet: those of a wallet that joined, or revealed by one. The node keeps one
+    /// subscription: the first request opens it and receives the transactions, later ones
+    /// add their scripts to it.
+    async fn refresh_gossip(&mut self) {
+        let mut wanted = Vec::new();
+        for slot in &self.slots {
+            wanted.extend(slot.engine.gossip_spks().await);
+        }
         let Some(node) = &mut self.node else { return };
-        node.gossip = true;
+        let spks = unwatched(&mut node.gossip, wanted);
+        if spks.is_empty() {
+            return;
+        }
         let requester = node.requester.clone();
         let tx = self.tx.clone();
         tokio::spawn(async move {
@@ -1168,6 +1180,11 @@ impl Task {
             }
         });
     }
+}
+
+/// Of `wanted`, the scripts not in `watched`, added to it.
+fn unwatched(watched: &mut HashSet<ScriptBuf>, wanted: Vec<ScriptBuf>) -> Vec<ScriptBuf> {
+    wanted.into_iter().filter(|spk| watched.insert(spk.clone())).collect()
 }
 
 /// Fill the gap of a wallet with a node of its own that scans from the wallet's start, or
@@ -1787,6 +1804,16 @@ impl<T> Receive<T> for mpsc::UnboundedReceiver<T> {
 mod tests {
     use super::*;
     use bdk_wallet::bitcoin::hashes::Hash;
+
+    #[test]
+    fn the_mempool_subscription_is_extended_with_the_scripts_not_watched_yet() {
+        let spk = |n: u8| ScriptBuf::from_bytes(vec![0x00, 0x14, n]);
+        let mut watched = HashSet::new();
+        assert_eq!(unwatched(&mut watched, vec![spk(1), spk(2)]), vec![spk(1), spk(2)], "a new node watches them all");
+        assert!(unwatched(&mut watched, vec![spk(2), spk(1)]).is_empty(), "nothing new, no request");
+        assert_eq!(unwatched(&mut watched, vec![spk(1), spk(2), spk(3)]), vec![spk(3)], "revealed later");
+        assert_eq!(watched.len(), 3);
+    }
 
     #[test]
     fn a_node_is_stalled_only_while_scanning_toward_the_tip() {

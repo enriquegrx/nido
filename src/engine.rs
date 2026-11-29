@@ -24,8 +24,8 @@ use tokio::sync::Mutex;
 use crate::tor_p2p::TorP2p;
 use crate::wallet_scan::{DescriptorRange, ScanRanges, WalletScan};
 
-/// Addresses per keychain whose scripts we watch for unconfirmed (mempool) payments.
-const GOSSIP_LOOKAHEAD: usize = 100;
+/// Addresses per keychain watched at least for unconfirmed (mempool) payments.
+const GOSSIP_MIN: u32 = 100;
 /// Ranges of the wallets of the tests: ten addresses per keychain.
 #[cfg(test)]
 pub(crate) const TEST_RANGES: ScanRanges = [DescriptorRange { start: 0, end: 9 }; 2];
@@ -158,7 +158,6 @@ pub struct Engine {
     persist: Option<Persist>,
     /// Set by `shutdown` so a replaced wallet stops applying and persisting updates.
     stopped: AtomicBool,
-    gossip_spks: Vec<ScriptBuf>,
     /// The descriptors, to load the saved wallet again when a checkpoint is written.
     descriptors: (&'static str, &'static str),
     /// The checkpoint saved on disk for the pass in progress, kept in the meta file.
@@ -384,18 +383,6 @@ impl Engine {
         };
         let recovering = !loaded || replay || saved.as_ref().is_some_and(|s| s.recovering);
 
-        // Scripts to watch for unconfirmed (mempool) payments via gossip (C3):
-        // the first GOSSIP_LOOKAHEAD addresses of each keychain.
-        let mut gossip_spks: Vec<ScriptBuf> = Vec::new();
-        for kc in [KeychainKind::External, KeychainKind::Internal] {
-            gossip_spks.extend(
-                wallet
-                    .unbounded_spk_iter(kc)
-                    .take(GOSSIP_LOOKAHEAD)
-                    .map(|(_, spk)| spk),
-            );
-        }
-
         Ok(Engine {
             wallet: Arc::new(Mutex::new(wallet)),
             link,
@@ -410,7 +397,6 @@ impl Engine {
             recovering: AtomicBool::new(recovering),
             persist: persist_path.map(|path| Persist { path, changes: std::sync::Mutex::new(full_cs) }),
             stopped: AtomicBool::new(false),
-            gossip_spks,
             descriptors: (ext, chg),
             saved: std::sync::Mutex::new(saved.clone()),
             resume: std::sync::Mutex::new(resume_from),
@@ -467,9 +453,19 @@ impl Engine {
         self.recovering.load(Ordering::Relaxed)
     }
 
-    /// Scripts to watch for unconfirmed payments.
-    pub fn gossip_spks(&self) -> &[ScriptBuf] {
-        &self.gossip_spks
+    /// Scripts to watch for unconfirmed payments via gossip (C3): of each keychain, the
+    /// revealed addresses and their lookahead, the first `GOSSIP_MIN` at least. Grows as
+    /// the wallet reveals more.
+    pub async fn gossip_spks(&self) -> Vec<ScriptBuf> {
+        let w = self.wallet.lock().await;
+        let index = w.spk_index();
+        let mut spks = Vec::new();
+        for keychain in [KeychainKind::External, KeychainKind::Internal] {
+            let revealed = index.last_revealed_index(keychain).map_or(0, |last| last.saturating_add(1).saturating_add(index.lookahead()));
+            let count = revealed.max(GOSSIP_MIN) as usize;
+            spks.extend(w.unbounded_spk_iter(keychain).take(count).map(|(_, spk)| spk));
+        }
+        spks
     }
 
     /// The change descriptor.
@@ -1787,6 +1783,28 @@ mod tests {
         assert!(wider.scan_from().height <= 40, "never later than its start: {:?}", wider.scan_from());
         assert_eq!(wider.scan_from(), HashCheckpoint::from_genesis(Network::Regtest), "the only block it knows below");
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_mempool_is_watched_for_the_revealed_addresses_and_their_lookahead() {
+        let engine = test_engine();
+        let at = |e: &Engine, keychain, i: u32| {
+            let e = e.wallet.try_lock().unwrap();
+            e.peek_address(keychain, i).script_pubkey()
+        };
+        // A new wallet: its first 100 of each keychain, as before.
+        let watched = engine.gossip_spks().await;
+        for keychain in [KeychainKind::External, KeychainKind::Internal] {
+            assert!(watched.contains(&at(&engine, keychain, 99)));
+            assert!(!watched.contains(&at(&engine, keychain, 100)));
+        }
+        // Addresses revealed past them: watched with their lookahead.
+        let used = bdk_wallet::Update { last_active_indices: [(KeychainKind::External, 150)].into(), ..Default::default() };
+        engine.apply_update(used).await;
+        let watched = engine.gossip_spks().await;
+        assert!(watched.contains(&at(&engine, KeychainKind::External, 175)), "150 and its lookahead of 25");
+        assert!(!watched.contains(&at(&engine, KeychainKind::External, 176)));
+        assert!(watched.contains(&at(&engine, KeychainKind::Internal, 99)));
     }
 
     #[tokio::test]
