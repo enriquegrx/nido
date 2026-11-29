@@ -205,7 +205,7 @@ impl PeerBook {
     ) -> bip157::Builder {
         if let Some(node) = &self.own_node {
             let builder = match proxy {
-                Some(proxy) => builder.socks5_proxy(bip157::Socks5Proxy::new(proxy)),
+                Some(proxy) => crate::tor::with_proxy(builder, proxy),
                 None => builder,
             };
             return builder

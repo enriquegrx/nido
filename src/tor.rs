@@ -310,6 +310,14 @@ const RESPONSE_TIMEOUT: Duration = Duration::from_secs(20);
 /// -onlynet=onion: reached end to end inside Tor, with no exit relay and no DNS seed between.
 const ONION_PEERS: usize = 4;
 
+/// Configure the SOCKS transport and its deadlines independently of peer selection.
+pub fn with_proxy(builder: bip157::Builder, proxy: SocketAddr) -> bip157::Builder {
+    builder
+        .socks5_proxy(bip157::Socks5Proxy::new(proxy))
+        .handshake_timeout(HANDSHAKE_TIMEOUT)
+        .response_timeout(RESPONSE_TIMEOUT)
+}
+
 /// Through the proxy, a node also gets a few of Core's onion peers. Added before the peers
 /// the caller adds next, so Kyoto, which takes the last added first, tries those (known to
 /// serve filters) first and these before asking the DNS seeds.
@@ -319,10 +327,7 @@ pub fn through(
     network: Network,
 ) -> bip157::Builder {
     let Some(proxy) = proxy else { return builder };
-    let mut builder = builder
-        .socks5_proxy(bip157::Socks5Proxy::new(proxy))
-        .handshake_timeout(HANDSHAKE_TIMEOUT)
-        .response_timeout(RESPONSE_TIMEOUT);
+    let mut builder = with_proxy(builder, proxy);
     for (key, port) in pick_onions(network, ONION_PEERS) {
         // Services unknown: Kyoto checks them in the handshake, and most serve no filters.
         builder = builder.add_peer(bip157::TrustedPeer::new(
@@ -452,6 +457,7 @@ mod tests {
     struct Fake {
         asked: StdMutex<Vec<String>>,
         echo: Option<SocketAddr>,
+        connect_delay: Duration,
         fail: bool,
     }
 
@@ -465,6 +471,7 @@ mod tests {
             if self.fail {
                 return Err(io::Error::other("no circuit"));
             }
+            tokio::time::sleep(self.connect_delay).await;
             TcpStream::connect(self.echo.unwrap()).await
         }
         async fn resolve(&self, name: &str) -> io::Result<Vec<IpAddr>> {
@@ -512,6 +519,43 @@ mod tests {
         r.resize(4 + rest, 0);
         s.read_exact(&mut r[4..]).await.unwrap();
         (s, r)
+    }
+
+    #[tokio::test]
+    async fn exclusive_peer_reaches_its_bitcoin_node_over_a_slow_proxy() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let peer_addr = listener.local_addr().unwrap();
+        let (proxy, exit, _) = proxy(Fake {
+            echo: Some(peer_addr),
+            connect_delay: Duration::from_secs(3),
+            ..Fake::default()
+        })
+        .await;
+        let book = crate::peer_book::PeerBook::restricted(crate::own_node::OwnNode {
+            host: peer_addr.ip().to_string(),
+            port: peer_addr.port(),
+        });
+        let builder = bip157::Builder::new(Network::Regtest).headers_only_sync();
+        let (node, client) = book
+            .configure(builder, Some(proxy), Network::Regtest, &book.offer(1))
+            .build();
+        let running = tokio::spawn(node.run());
+
+        let mut header = [0; 16];
+        tokio::time::timeout(Duration::from_secs(15), async {
+            let (mut conn, _) = listener.accept().await?;
+            conn.read_exact(&mut header).await
+        })
+        .await
+        .expect("the exclusive peer should receive a Bitcoin version message")
+        .expect("the connection closed before Bitcoin version");
+        assert_eq!(&header[4..], b"version\0\0\0\0\0");
+        assert_eq!(
+            *exit.asked.lock().unwrap(),
+            [format!("connect Ip({peer_addr})")]
+        );
+        client.requester.shutdown().unwrap();
+        running.await.unwrap().unwrap();
     }
 
     #[tokio::test]
