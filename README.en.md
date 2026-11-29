@@ -60,6 +60,18 @@ Download the latest version from the
 The installers are not signed yet: Windows and macOS warn you the first time you open Nido. On
 macOS, open it with right-click → Open.
 
+### Debian service
+
+The `nido` package for servers (`packaging/deb`) runs Nido as a systemd service, without a
+window. It listens on `127.0.0.1:8335` on mainnet and sends the wallets' blocks and the
+transactions only through its own Tor (`--tor`); headers and filters come from the public
+network. Its settings are in `/etc/default/nido`.
+
+Up to 0.1.3 it listened on port 8332 and without Tor. On upgrade, if you never edited
+`/etc/default/nido`, it is replaced by the new one: change the port in Sparrow too. If you
+edited it, `dpkg` asks you; if you keep yours, nothing changes and the new values are left in
+`/etc/default/nido.dpkg-dist`.
+
 ## Connect Sparrow
 
 1. Open Nido. The first time, it asks where to download blocks from and whether to protect your

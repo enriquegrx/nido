@@ -1035,6 +1035,8 @@ pub async fn dispatch(
                 .iter()
                 .map(|n| (n.to_string(), json!(crate::desktop::default_port(n))))
                 .collect();
+            // A password, but some wallet file still plain: not encrypted yet.
+            let pending = state.vault.as_ref().is_some_and(|v| v.pending());
             Ok(json!({
                 // Shown in the top bar, so a screenshot tells which version a tester runs.
                 "version": env!("CARGO_PKG_VERSION"),
@@ -1045,7 +1047,8 @@ pub async fn dispatch(
                 "networks": crate::desktop::NETWORKS,
                 "ports": ports,
                 "encryptable": state.vault.is_some(),
-                "encrypted": state.vault.as_ref().is_some_and(|v| v.encrypted()),
+                "encrypted": !pending && state.vault.as_ref().is_some_and(|v| v.encrypted()),
+                "encryptionpending": pending,
                 "locked": state.locked(),
                 // The app's window offers a password while the wallets have none, until skipped.
                 "offerpassword": state.desktop.as_ref().is_some_and(|d| d.supervised)
@@ -1168,10 +1171,15 @@ pub async fn dispatch(
             Ok(json!(language))
         }
         // The password of the wallets' files. Wrong is Core's "incorrect passphrase".
+        // Already open, with a wallet file left plain: encrypt it now, or tell why not.
         "unlockwallets" => {
-            let Some(vault) = state.vault.as_ref().filter(|_| state.locked()) else {
+            let Some(vault) = &state.vault else { return Ok(json!(true)) };
+            if !state.locked() {
+                if vault.pending() {
+                    vault.finish().map_err(|e| RpcError::new(-1, &e.to_string()))?;
+                }
                 return Ok(json!(true));
-            };
+            }
             let password = params.get(0).and_then(Value::as_str).unwrap_or_default();
             vault.unlock(password).map_err(|e| match e.is::<crate::vault::WrongPassword>() {
                 true => RpcError::new(-14, "The password is not right"),
@@ -2575,6 +2583,8 @@ mod tests {
         s.names.set("0123456789abcdef", "Ahorros").unwrap();
         let reply = dispatch(&s, None, "setwalletspassword", &json!(["secreta"])).await.unwrap();
         assert_eq!(reply, json!({"encrypted": true}));
+        let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!((info["encrypted"].clone(), info["encryptionpending"].clone()), (json!(true), json!(false)));
         assert!(!dir.join("nido.log").exists(), "the log told the heights scanned");
         let raw = String::from_utf8_lossy(&std::fs::read(dir.join("core-wallets.json")).unwrap()).to_string();
         assert!(!raw.contains("cormorant"));
@@ -2598,6 +2608,47 @@ mod tests {
         assert_eq!(s.restore_wallets(), vec![("cormorant".to_string(), vec![])]);
         assert_eq!(s.names.get("0123456789abcdef"), Some("Ahorros".to_string()));
         assert_eq!(dispatch(&s, None, "listwallets", &json!([])).await.unwrap(), json!(["cormorant"]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_failed_encryption_is_not_reported_as_done_and_finishes_later() {
+        let dir = vault_dir("a-medias");
+        let s = encryptable(&dir);
+        s.create_wallet("cormorant");
+        let wallets = dir.join("core-wallets.json");
+        let plain = std::fs::read(&wallets).unwrap();
+        // Where the encrypted copy is written first: a folder, so writing it fails.
+        let obstruction = dir.join("core-wallets.json.nuevo");
+        std::fs::create_dir(&obstruction).unwrap();
+        let pending = |info: &Value| (info["encrypted"].clone(), info["encryptionpending"].clone(), info["locked"].clone());
+
+        let err = dispatch(&s, None, "setwalletspassword", &json!(["secreta"])).await.unwrap_err();
+        assert_eq!(err.code, -1);
+        assert!(err.message.starts_with("Not every wallet file could be encrypted"), "{}", err.message);
+        let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(pending(&info), (json!(false), json!(true), json!(false)));
+        assert_eq!(std::fs::read(&wallets).unwrap(), plain, "still plain on disk");
+        // Tried again while open: it still fails, and says so.
+        assert_eq!(dispatch(&s, None, "unlockwallets", &json!([])).await.unwrap_err().code, -1);
+
+        // Opened again with the obstruction still there: the wallets open, and it is still pending.
+        let s = encryptable(&dir);
+        assert!(s.locked());
+        assert_eq!(dispatch(&s, None, "unlockwallets", &json!(["mala"])).await.unwrap_err().code, -14);
+        assert_eq!(dispatch(&s, None, "unlockwallets", &json!(["secreta"])).await.unwrap(), json!(true));
+        assert_eq!(s.restore_wallets(), vec![("cormorant".to_string(), vec![])], "the wallets open");
+        let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(pending(&info), (json!(false), json!(true), json!(false)));
+        assert_eq!(std::fs::read(&wallets).unwrap(), plain);
+
+        std::fs::remove_dir(&obstruction).unwrap();
+        assert_eq!(dispatch(&s, None, "unlockwallets", &json!([])).await.unwrap(), json!(true));
+        let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(pending(&info), (json!(true), json!(false), json!(false)));
+        let raw = String::from_utf8_lossy(&std::fs::read(&wallets).unwrap()).to_string();
+        assert!(!raw.contains("cormorant"), "encrypted on disk now");
+        assert_eq!(s.restore_wallets(), vec![("cormorant".to_string(), vec![])]);
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

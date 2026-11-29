@@ -23,6 +23,22 @@ if [ "$1" = "configure" ]; then
     fi
 
     . /etc/default/nido
+    # Up from before 0.1.4, whose /etc/default/nido said port 8332 and no Tor. dpkg replaced an
+    # unedited one with the new defaults, and kept an edited one, with the new one beside it
+    # as /etc/default/nido.dpkg-dist.
+    if [ -n "$2" ] && dpkg --compare-versions "$2" lt "0.1.4~"; then
+        case " ${NIDO_EXTRA_ARGS} " in
+            *" --tor "*) tor=yes ;;
+            *) tor=no ;;
+        esac
+        if [ "${NIDO_LISTEN_PORT}" = 8335 ] && [ "$tor" = yes ]; then
+            echo "Since 0.1.4 Nido listens on port 8335 on mainnet, no longer 8332, and sends the"
+            echo "wallets' blocks and transactions through Tor. Change the port in Sparrow too."
+        else
+            echo "Your settings in /etc/default/nido were kept. Since 0.1.4 the defaults are port"
+            echo "8335 on mainnet and --tor in NIDO_EXTRA_ARGS (see /etc/default/nido.dpkg-dist)."
+        fi
+    fi
     echo "Nido is running: http://${NIDO_LISTEN_HOST}:${NIDO_LISTEN_PORT}/"
     echo "User: ${NIDO_RPC_USER}. Password: sudo cat /etc/nido/secret"
     echo "Settings: /etc/default/nido"

@@ -60,6 +60,18 @@ Descarga la última versión desde la página de
 Los instaladores todavía no están firmados: Windows y macOS te avisarán la primera vez que lo
 abras. En macOS, abre Nido con clic derecho → Abrir.
 
+### Servicio Debian
+
+El paquete `nido` para servidores (`packaging/deb`) corre Nido como servicio de systemd, sin
+ventana. Escucha en `127.0.0.1:8335` en mainnet y manda los bloques de las wallets y las
+transacciones solo por su propio Tor (`--tor`); las cabeceras y los filtros llegan de la red
+pública. Sus ajustes están en `/etc/default/nido`.
+
+Hasta la 0.1.3 escuchaba en el puerto 8332 y sin Tor. Al actualizar, si nunca editaste
+`/etc/default/nido`, se cambia solo por el nuevo: cambia también el puerto en Sparrow. Si lo
+editaste, `dpkg` te pregunta; si te quedas con el tuyo, sigue igual y los valores nuevos
+quedan en `/etc/default/nido.dpkg-dist`.
+
 ## Conectar Sparrow
 
 1. Abre Nido. La primera vez te pregunta por dónde bajar los bloques y si quieres proteger tus
