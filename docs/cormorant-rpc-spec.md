@@ -71,7 +71,7 @@ Todos en `POST /wallet/cormorant`, JSON-RPC 1.0/2.0, auth HTTP Basic.
 | `loadwallet` | `["cormorant", true]` | `[name, load_on_startup]`; error -18 si no existe |
 | `createwallet` | `["cormorant", true, true, "", true, true, true, false]` | `[name, disable_private_keys, blank, passphrase, avoid_reuse, descriptors, load_on_startup, external_signer]` → **watch-only, blank, descriptor** |
 | `listdescriptors` | `[false]` | `[private]`; en wallet nueva devuelve `{descriptors: []}` |
-| `importdescriptors` | `[[{desc, active, timestamp:"now", internal, range:1000}, ...]]` | wpkh con `range:1000`; receive (`internal:false`) y change (`internal:true`); `timestamp:"now"` = sin rescan |
+| `importdescriptors` | `[[{desc, active, timestamp:"now", internal, range:1000}, ...]]` | wpkh con `range:1000`; receive (`internal:false`) y change (`internal:true`); `timestamp:"now"` = sin rescan. `range` es un número `N` (= `[0,N]`) o `[inicio,fin]`, **fin incluido** como Core; Nido vigila ese rango de cada rama, también ya sincronizado. Un rango mayor que el comprobado vuelve a comprobar la wallet desde su altura de inicio; uno menor no estrecha lo vigilado |
 
 ### Sincronización / historial
 | Método | Params (ejemplo) | Notas |
@@ -224,8 +224,8 @@ campos que faltan rompen**.
 - `listsinceblock` → `transactions[]`, `removed[]`, `lastblock`; cada tx:
   `address`, `parent_descs`, `category`, `confirmations`, `txid`,
   `walletconflicts`, `mempoolconflicts` (y `amount`/`blockheight`/… deserializados).
-- `listdescriptors` → por descriptor: `desc`, `timestamp` (scan date), `range`.
-- `importdescriptors` → `success`, y `error` si falla.
+- `listdescriptors` → por descriptor: `desc`, `timestamp` (scan date), `range` (`[inicio, fin]`, fin incluido: lo que Nido vigila de verdad).
+- `importdescriptors` → `success`, y `error` si falla. Nido comprueba cada entrada antes de guardarla y responde por entrada, como Core: `success:false` con `error {code, message}` en las que no puede abrir (descriptor inválido o de otra red `-5`, clave privada `-4`, rango mal formado `-8`, timestamp que no es número ni `"now"` `-3`); las válidas del mismo lote se guardan y escanean. Acepta los `addr()` que Sparrow manda junto a cada par (se guardan, no se escanean) y las multifirmas `sortedmulti`.
 - `getmempoolentry` → `vsize`, `ancestorsize`, `fees.base`, `bip125-replaceable`.
 - `getmempoolinfo` → `loaded`, `minrelaytxfee`.
 - `getwalletinfo` → `scanning{scanning,duration,progress}`.

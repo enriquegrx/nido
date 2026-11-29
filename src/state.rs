@@ -226,13 +226,25 @@ impl AppState {
 
     /// Record imported descriptors. Re-importing a descriptor already present (Sparrow
     /// does this to request a rescan from an earlier birthday) replaces its entry, so
-    /// listdescriptors reports the latest timestamp instead of a duplicate.
+    /// listdescriptors reports the latest timestamp instead of a duplicate. Its range is
+    /// never narrowed: the addresses an earlier import asked for stay watched.
     pub fn import_descriptors(&self, name: &str, descs: Vec<Value>) {
+        use crate::wallet_scan::DescriptorRange;
         let mut wallets = self.wallets.lock().unwrap();
         let list = wallets.entry(name.to_string()).or_default();
-        for d in descs {
+        for mut d in descs {
             match list.iter().position(|e| e.get("desc") == d.get("desc")) {
-                Some(pos) => list[pos] = d,
+                Some(pos) => {
+                    let ranged = |e: &Value| e.get("range").is_some();
+                    if ranged(&d) || ranged(&list[pos]) {
+                        if let (Ok(old), Ok(new)) = (DescriptorRange::from_entry(&list[pos]), DescriptorRange::from_entry(&d)) {
+                            if !new.covers(old) {
+                                d["range"] = old.union(new).to_json();
+                            }
+                        }
+                    }
+                    list[pos] = d;
+                }
                 None => list.push(d),
             }
         }
