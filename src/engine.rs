@@ -325,7 +325,12 @@ impl Engine {
         let mut start_height = if loaded { persisted_start.unwrap_or(requested) } else { requested };
         // A loaded state checked the addresses its meta says. Asked for more, it keeps what it
         // found and checks every filter again from its own start, for all of them.
-        let covered = if loaded { persist_path.as_deref().and_then(read_ranges) } else { None };
+        // One saved before Nido kept them (up to 0.1.3) checked what 0.1.3 did.
+        let covered = match persist_path.as_deref().filter(|_| loaded) {
+            Some(p) if read_meta(p).is_some_and(|m| m.get("ranges").is_some()) => read_ranges(p),
+            Some(_) => Some(ranges_before_0_1_4(&wallet)),
+            None => None,
+        };
         let replay = loaded && !covered.is_some_and(|c| crate::wallet_scan::covers(c, ranges));
         let ranges = covered.map_or(ranges, |c| crate::wallet_scan::union(c, ranges));
         let mut start_cp = start_cp;
@@ -1295,6 +1300,19 @@ fn read_ranges(path: &Path) -> Option<ScanRanges> {
     Some([range("external")?, range("internal")?])
 }
 
+/// Addresses Nido 0.1.3 checked of each keychain, as a wallet it saved is taken to cover:
+/// its recovery 1000 past the last revealed one (none, for a wallet it imported: 0 to 999),
+/// and then the revealed ones and their lookahead. Taken as `[0, 1000]` at least, Core's
+/// range for the 1000 Sparrow asks for, so the import of every Sparrow wallet does not
+/// check them all again for one address.
+fn ranges_before_0_1_4(wallet: &Wallet) -> ScanRanges {
+    let index = wallet.spk_index();
+    [KeychainKind::External, KeychainKind::Internal].map(|keychain| {
+        let revealed = index.last_revealed_index(keychain).map_or(0, |last| last.saturating_add(index.lookahead()));
+        DescriptorRange { start: 0, end: revealed.max(DescriptorRange::DEFAULT.end) }
+    })
+}
+
 /// Where a loaded state is checked again from: its own start. `start_cp` if at it, else the
 /// checkpoint at that height from the header chain; without it, the latest block at or
 /// below it the wallet knows. Never later, which would leave history unchecked.
@@ -1768,6 +1786,26 @@ mod tests {
         assert!(wider.is_recovering());
         assert!(wider.scan_from().height <= 40, "never later than its start: {:?}", wider.scan_from());
         assert_eq!(wider.scan_from(), HashCheckpoint::from_genesis(Network::Regtest), "the only block it knows below");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_wallet_saved_before_ranges_were_kept_covers_its_revealed_addresses_and_their_lookahead() {
+        let dir = temp_dir("legacy-revealed");
+        let engine = saved_engine(&dir);
+        let used = bdk_wallet::Update { last_active_indices: [(KeychainKind::External, 1200)].into(), ..Default::default() };
+        engine.apply_update(used).await;
+        let path = engine.persist.as_ref().unwrap().path.clone();
+        drop(engine);
+        // The meta as 0.1.3 wrote it.
+        let mut meta = read_meta(&path).unwrap();
+        meta.as_object_mut().unwrap().remove("ranges");
+        std::fs::write(meta_path(&path), meta.to_string()).unwrap();
+
+        let engine = saved_engine_with(&dir, HashCheckpoint::from_genesis(Network::Regtest), [DescriptorRange::DEFAULT; 2], None);
+        assert!(!engine.is_recovering(), "covered: not scanned again");
+        assert_eq!(engine.ranges(), [DescriptorRange { start: 0, end: 1225 }, DescriptorRange::DEFAULT]);
+        assert_eq!(read_ranges(&path), Some(engine.ranges()), "written down");
         std::fs::remove_dir_all(&dir).unwrap();
     }
 

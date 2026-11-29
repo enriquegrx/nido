@@ -1774,6 +1774,83 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    /// A data dir with what Nido 0.1.3 saved of a wallet imported with "now" at height 393
+    /// of a regtest chain, synced up to 406 with a payment of 0.5 BTC: its meta has no ranges.
+    /// The state opened on it takes "now" as the tip of then, 406, as with a header chain.
+    fn nido_on_0_1_3_files(dir: &std::path::Path) -> AppState {
+        let mut s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.to_path_buf()), None);
+        s.birthday = Some((406, "6788da7ac5196fcd870ec721a53e57e6121b712a94d78cdcad96ccf5c2e6c42c".to_string()));
+        s
+    }
+
+    fn data_dir_of_0_1_3(name: &str) -> std::path::PathBuf {
+        let dir = vault_dir(name);
+        for (file, text) in [
+            ("core-wallets.json", include_str!("fixtures/wallet-0.1.3/core-wallets.json")),
+            ("ebcdc434e5bab150.json", include_str!("fixtures/wallet-0.1.3/ebcdc434e5bab150.json")),
+            ("ebcdc434e5bab150.meta.json", include_str!("fixtures/wallet-0.1.3/ebcdc434e5bab150.meta.json")),
+        ] {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        dir
+    }
+
+    #[tokio::test]
+    async fn a_wallet_saved_by_0_1_3_comes_back_synced_without_scanning_again() {
+        let dir = data_dir_of_0_1_3("de-0.1.3");
+        let s = nido_on_0_1_3_files(&dir);
+        restore_wallets(&s).await;
+        let engine = engines(&s).await[0].clone();
+        assert_eq!(engine.id(), "ebcdc434e5bab150");
+        assert!(!engine.is_recovering(), "not scanned again");
+        assert!(engine.take_resume().is_none());
+        assert_eq!(engine.start_height(), 393);
+        assert_eq!(engine.scan_from(), engine.near_tip().await, "it goes on from its tip");
+        assert_eq!(engine.balance_sat().await, 50_000_000);
+        // 0.1.3 checked 1000 addresses of each keychain: that is what it is known to cover.
+        assert_eq!(engine.ranges(), [DescriptorRange { start: 0, end: 1000 }; 2]);
+        let meta: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("ebcdc434e5bab150.meta.json")).unwrap()).unwrap();
+        assert_eq!(meta["ranges"], json!({"external": [0, 1000], "internal": [0, 1000]}), "{meta}");
+        assert_eq!(meta["start_height"], json!(393));
+
+        // Sparrow imports it again as it always does, with 1000: the same wallet goes on.
+        let pair = s.descriptors("cormorant");
+        let mut again = pair.clone();
+        for e in &mut again {
+            e["range"] = json!(1000);
+        }
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([again])).await.unwrap();
+        assert!(Arc::ptr_eq(&engine, &engines(&s).await[0]), "not scanned again");
+        let list = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false])).await.unwrap();
+        assert_eq!(list["descriptors"][0]["range"], json!([0, 1000]));
+        drop((engine, s));
+
+        // Restarted, it is a wallet saved with its ranges, as any other.
+        let s = nido_on_0_1_3_files(&dir);
+        restore_wallets(&s).await;
+        assert!(!engines(&s).await[0].is_recovering());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_wallet_saved_by_0_1_3_asked_for_more_addresses_is_scanned_from_its_start() {
+        let dir = data_dir_of_0_1_3("de-0.1.3-mas");
+        let s = nido_on_0_1_3_files(&dir);
+        restore_wallets(&s).await;
+        let mut pair = s.descriptors("cormorant");
+        pair[0]["range"] = json!(1500);
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair])).await.unwrap();
+        let wider = engines(&s).await[0].clone();
+        assert!(wider.is_recovering());
+        let hash_393 = BlockHash::from_str("2ffc079aa72053cac548b8ac19a955ed1e5036871612784320e1bf40f6fed1c6").unwrap();
+        // From where it started, never from where its address type starts (genesis here).
+        assert_eq!(wider.scan_from(), HashCheckpoint::new(393, hash_393));
+        assert_eq!(wider.start_height(), 393);
+        assert_eq!(wider.balance_sat().await, 50_000_000, "what it found stays");
+        assert_eq!(wider.ranges(), [DescriptorRange { start: 0, end: 1500 }, DescriptorRange { start: 0, end: 1000 }]);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[tokio::test]
     async fn the_range_comes_back_after_a_restart_without_scanning_again() {
         let dir = vault_dir("rango-reinicio");
