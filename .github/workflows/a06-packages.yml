@@ -74,6 +74,8 @@ jobs:
           exit 1
       - name: Verify Core 32.1 and capture regtest traffic from the packaged service
         shell: bash
+        env:
+          ARTIFACT: ${{ matrix.artifact }}
         run: |
           set -euo pipefail
           # SHA256SUMS at https://bitcoincore.org/bin/bitcoin-core-32.1/
@@ -125,5 +127,32 @@ jobs:
               ;;
           esac
           if [[ $archive == *.zip ]]; then unzip -q "$archive" "$core"; else tar -xzf "$archive" "$core"; fi
+          set -- "$nido" "$core"
+          if [[ $ARTIFACT == nido-deb-amd64 ]]; then
+            set -- "$@" --service-defaults extracted/etc/default/nido
+          fi
           "${hash[@]}" "$nido"
-          "$py" scripts/test-tor-routing-regtest.py "$nido" "$core"
+          "$py" scripts/test-tor-routing-regtest.py "$@"
+
+          # The desktop artifacts for Linux and Windows each ship two installers.
+          # Exercise the service from the second installer under the same conditions.
+          case "$ARTIFACT" in
+            nido-app-linux)
+              images=(package/appimage/*.AppImage)
+              [[ ${#images[@]} == 1 ]]
+              chmod +x "${images[0]}"
+              "${images[0]}" --appimage-extract >/dev/null
+              second=squashfs-root/usr/bin/nido
+              ;;
+            nido-app-windows)
+              setups=(package/nsis/*.exe)
+              [[ ${#setups[@]} == 1 ]]
+              7z x -y -oextracted-nsis "${setups[0]}" >/dev/null
+              mapfile -t services < <(find extracted-nsis -type f -iname 'nido.exe')
+              [[ ${#services[@]} == 1 ]]
+              second=${services[0]}
+              ;;
+            *) exit 0 ;;
+          esac
+          "${hash[@]}" "$second"
+          "$py" scripts/test-tor-routing-regtest.py "$second" "$core"
