@@ -7,6 +7,7 @@ El 29 de noviembre de 2026 se revisó el ensayo de las curvas ECDSA del fork SSH
 | Nodo antes del ensayo, en `55e6df2` | 576 | 1 | 4 | 0 | 1 |
 | Nodo con las curvas actualizadas | 571 | 0 | 4 | 0 | 0 |
 | Escritorio con Tauri | 402 | 0 | 1 | 0 | 0 |
+| Kyoto `bip157 0.9.0` en `2ba6e76`, resolución independiente | 115 | 0 | 0 | 0 | 0 |
 
 SHA-256 de los archivos auditados
 
@@ -14,13 +15,15 @@ SHA-256 de los archivos auditados
 - `Cargo.lock` del ensayo · `58aea78dfdc4f4ede5397ee1aa743285788770b1292ef68f6dbc1d8ce5241198`
 - `app/Cargo.lock` · `4cadedf5c86ca7b149244d5592452bfa777042eafb0e0adbb60facb199caae1c`
 
+Kyoto es una biblioteca y su revisión `2ba6e76` no versiona un lock propio. Se extrajo esa revisión en un directorio temporal y Cargo 1.100.1 generó la resolución independiente para su versión mínima de Rust, 1.84.0. Se auditó contra la misma base RustSec. El SHA-256 del lock es `b5ec89d1832abd4aa790993b57e547ea017a15462dbdf827b7acf04ee9fbbc84`. [Revisión exacta de Kyoto](https://github.com/enriquegrx/kyoto/commit/2ba6e76272582d12730d0915bd854ca94cebf8d9) · [Lock auditado](auditoria/kyoto-0.9.0/Cargo.lock) · [Resultado de cargo-audit](auditoria/kyoto-0.9.0/audit.json)
+
 ## Curvas opcionales del fork SSH
 
 El lock anterior incluía `crypto-bigint 0.5.5` a través de `elliptic-curve 0.13.8`, aunque los binarios de Nido ya usaban 0.7.11. Se actualizaron las tres curvas opcionales de SSH, `p256 0.13.2`, `p384 0.13.1` y `p521 0.13.3`, a 0.14.0. Las tres resuelven `elliptic-curve 0.14.3` y `crypto-bigint 0.7.11`. El mínimo corregido para RUSTSEC-2026-0387 es 0.7.6. El ensayo conserva el soporte de generación, firma y verificación de las tres curvas. [Aviso de crypto-bigint](https://rustsec.org/advisories/RUSTSEC-2026-0387.html)
 
 El fork local usa `sec1 0.8.1` para los puntos de curva y adapta las interfaces de firma y de generación aleatoria de RustCrypto a las que expone SSH. Los tipos Rust de puntos SEC1 pasan a la nueva versión. El formato OpenSSH conserva la compatibilidad. Durante las pruebas se corrigió también la lectura de escalares privados positivos que OpenSSH codifica con menos bytes que el ancho de la curva. El lector admite las claves antiguas con relleno y el escritor usa el entero positivo de longitud mínima de RFC 4251. [Formato de enteros SSH](https://www.rfc-editor.org/rfc/rfc4251#section-5)
 
-En macOS arm64 se comprobaron las claves y firmas del archivo publicado del fork, la generación y reapertura de claves de las tres curvas, el rechazo de mensajes alterados y la propagación de un fallo de entropía. También se intercambiaron firmas en ambos sentidos con `ssh-keygen` usando cada curva. El ejecutable local de Nido abrió Tor desde una caché nueva y al reabrirla. El verificador HTTPS devolvió `IsTor=true` y el servicio onion del proyecto respondió HTTP 200 en ambos casos. Queda repetir la prueba de Tor del ensayo en Windows y Linux. [Vectores de SSH](../scripts/test-vendored-ssh.sh) · [Pruebas de compatibilidad](../vendor/ssh-key-fork-arti/tests/ecdsa_compat.rs)
+En macOS arm64 se comprobaron las claves y firmas del archivo publicado del fork, la generación y reapertura de claves de las tres curvas, el rechazo de mensajes alterados y la propagación de un fallo de entropía. También se intercambiaron firmas en ambos sentidos con `ssh-keygen` usando cada curva. En la revisión integrada `d2b82ae` pasaron 296 pruebas de Nido en macOS y las comprobaciones de GitHub en Linux y Windows. En cada sistema Tor arrancó con caché nueva y al reabrirla. En los seis arranques el verificador HTTPS devolvió `IsTor=true` y el servicio onion de Tor Project respondió HTTP 200. [Pruebas de Linux y Windows](https://github.com/enriquegrx/nido/actions/runs/46252484291) · [Auditoría de ambos locks](https://github.com/enriquegrx/nido/actions/runs/46252484375) [Vectores de SSH](../scripts/test-vendored-ssh.sh) · [Pruebas de compatibilidad](../vendor/ssh-key-fork-arti/tests/ecdsa_compat.rs)
 
 El port de `tor-llcrypto`, `tor-key-forge` y `ssh-key-fork-arti` permite que todo el nodo resuelva una única versión de RSA. El aviso Marvin que afectaba al nodo con `rsa 0.9.10` quedó resuelto al pasar a `rsa 0.10.0`. [Aviso de RSA](https://rustsec.org/advisories/RUSTSEC-2023-0071.html)
 
@@ -54,7 +57,7 @@ bash scripts/test-tor-live.sh
 
 ## Repetir la auditoría
 
-El workflow `RustSec` revisa ambos locks en cada push, PR y ejecución semanal. Falla ante vulnerabilidades o paquetes retirados. El auditor adicional necesita Python 3.11 o posterior. [Workflow de RustSec](../.github/workflows/rustsec.yml)
+El workflow `RustSec` revisa ambos locks del producto en los PR, cada semana y cuando un push cambia el código o las dependencias. Las comprobaciones que solo vuelven a abrir paquetes existentes reutilizan su auditoría. Falla ante vulnerabilidades o paquetes retirados. El auditor adicional necesita Python 3.11 o posterior. [Workflow de RustSec](../.github/workflows/rustsec.yml)
 
 ```sh
 cargo install cargo-audit --version 0.23.0 --locked
