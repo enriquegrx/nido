@@ -4,17 +4,21 @@
 # Sparrow connects with NIDO_RPC_USER and that password, at
 # http://NIDO_LISTEN_HOST:NIDO_LISTEN_PORT.
 
-# mainnet | signet | testnet | regtest
+# mainnet | signet | testnet4 | testnet | regtest
 NIDO_NETWORK=mainnet
 
 # 127.0.0.1 serves only this computer. To reach Nido from another one (for example over
 # a tailnet), put the address of that interface here.
 NIDO_LISTEN_HOST=127.0.0.1
 
-# Bitcoin Core uses 8332 on mainnet, 38332 on signet, 48332 on testnet4, 18443 on regtest.
-NIDO_LISTEN_PORT=8332
+# Nido's own ports, apart from Bitcoin Core's so both can run: mainnet 8335, signet 38335,
+# testnet4 48335, testnet 18335, regtest 18445. Before 0.1.4 this file said 8332.
+NIDO_LISTEN_PORT=8335
 
 NIDO_RPC_USER=nido
 
-# More options, for example: --socks5 127.0.0.1:9050 (Tor) or --filter-store
-NIDO_EXTRA_ARGS=
+# --tor: the blocks of the wallets and the transactions sent go only through Nido's own Tor;
+# headers and filters, the same for every light client, come from the public network.
+# To send everything through a Tor you already run, put --socks5 127.0.0.1:9050 instead.
+# More options: --filter-store
+NIDO_EXTRA_ARGS=--tor
