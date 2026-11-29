@@ -1,0 +1,99 @@
+{
+  "date": "2026-11-29",
+  "public_signet_linux": {
+    "source_commit": "50d19aae174119204af82fef63e136c63706291a",
+    "package": "Linux desktop deb, service executable",
+    "service_sha256": "17e966e493182127e3e472d3c6981bd14ca151cc84c80214f318e109ec93d5e9",
+    "mode": "automatic hybrid",
+    "own_node": null,
+    "height": 332450,
+    "wallet_payment_txid": "9c84435f886693c6ce216e63ca99be22d7b3e111532e5c3d2abd303ca27c6921",
+    "wallet_output_sat": 400,
+    "txid": "91da8f8c01f04e0124967e0082582190b76b71e8dd6edc935fac415a8001b47a",
+    "already_present_in_public_mempool": true,
+    "confirmed_after_rpc": false,
+    "pcap_sha256": "7e9ddcc8796af0d280f5a5a8f9803caab4fcb9a3b64830c39741311b6f73a805",
+    "pcap_packets_dropped": 0,
+    "reference_block_sha256": "bd4e1d14f50f0f5215d674c7492304b95afb6562378b9887df4b8bfc2e73d5ea",
+    "block_hash": "00000003f93de1834c7dad619c12f61367037dbb46e707ec296a3e2f65d65578",
+    "raw_block_bytes": 105597,
+    "destination_types": {
+      "block": [
+        "onion"
+      ],
+      "transaction": [
+        "onion"
+      ]
+    },
+    "wtxid": "2fd56509d275c83480d666de85a7e72648917265f3cf62740bd9f2cf0fe32499",
+    "transaction_bytes": 205,
+    "block_peers": 1,
+    "transaction_peers": 2,
+    "acknowledged_tx_sessions": 2,
+    "block_sessions": 1
+  },
+  "public_signet_macos": {
+    "equivalent_product_commit": "015a0c05fbe52606aaa3276198179b3c004818ad",
+    "service_sha256": "254b953dde1f7ebcea144347a61adb5fe3ca2c236f335adebfb5425f9f69a357",
+    "observation": "wallet RPC and Tor status",
+    "tor": "ready",
+    "level": "all",
+    "node": null,
+    "received_block": [
+      "00000003f93de1834c7dad619c12f61367037dbb46e707ec296a3e2f65d65578"
+    ],
+    "count": 1,
+    "repropagated_tx": "34c04b31f913154fae421fc6581c8f01bf090fc576ad72612b742f62295083b0",
+    "status_after": {
+      "confirmed": false
+    }
+  },
+  "regtest": {
+    "source_commit": "50d19aae174119204af82fef63e136c63706291a",
+    "core_version": "32.1",
+    "freshly_signed_transaction_in_core_mempool": true,
+    "recovered_sat": 100000000,
+    "fixture": "Two TEST-NET destinations selected by the standard peer book, translated by the fixture to one ephemeral regtest onion. Direct connections to those IPs were blocked.",
+    "arti_onion_connections": 3,
+    "direct_peer": {
+      "getheaders": 4,
+      "getcfilters": 1,
+      "matching_filter": 1,
+      "matching_block_requests": 0,
+      "matching_tx": 0,
+      "matching_tx_announcements": 0
+    },
+    "protected_peer": {
+      "getheaders": 0,
+      "getcfilters": 0,
+      "matching_block_requests": 1,
+      "matching_tx": 2
+    }
+  },
+  "public_signet_linux_repeat": {
+    "block_hash": "00000003f93de1834c7dad619c12f61367037dbb46e707ec296a3e2f65d65578",
+    "raw_block_bytes": 105597,
+    "wtxid": "6e74492a96a879155c502c87cca82116a2c316d5e18c310cbba36b7b580170c6",
+    "transaction_bytes": 384,
+    "block_peers": 1,
+    "transaction_peers": 2,
+    "block_sessions": 1,
+    "acknowledged_tx_sessions": 2,
+    "height": 332450,
+    "txid": "323ff6610005ad6741ed57c695c7488ecfc4917fcf9205376a05527527f33fbb",
+    "status_after": {
+      "confirmed": false
+    },
+    "service_sha256": "17e966e493182127e3e472d3c6981bd14ca151cc84c80214f318e109ec93d5e9",
+    "capture_sha256": "8efca2d9c1236810c649b85be6418625dbbb469052af98794a1b356c64f7b835",
+    "destination_types": {
+      "block": [
+        "onion"
+      ],
+      "transaction": [
+        "IP",
+        "onion"
+      ]
+    }
+  }
+}
