@@ -2,7 +2,7 @@
 
 **28 de noviembre de 2026 · Europe/Madrid**
 
-Esta edición en Markdown recoge el diagnóstico de los dos repositorios antes de los cambios del PR. Los resultados, las limitaciones y las prioridades corresponden a las revisiones indicadas abajo. El seguimiento posterior documenta 12 correcciones verificadas y cuatro hallazgos parciales. [Seguimiento de los 16 hallazgos](revision-mejoras.md) · [Revisión posterior de RustSec](dependencias-rustsec.md)
+Esta edición en Markdown recoge el diagnóstico de los dos repositorios antes de los cambios del PR. Los resultados, las limitaciones y las prioridades corresponden a las revisiones indicadas abajo. El seguimiento recoge la corrección y las pruebas disponibles para cada uno de los 16 hallazgos. [Seguimiento de los 16 hallazgos](revision-mejoras.md) · [Revisión posterior de RustSec](dependencias-rustsec.md)
 
 ## Conclusión
 

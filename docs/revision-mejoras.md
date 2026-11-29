@@ -19,7 +19,7 @@ Las opciones de conexión, los tipos de cartera admitidos y las condiciones de u
 
 ## Seguimiento de los 16 hallazgos
 
-Hay 12 hallazgos con una corrección verificada y cuatro con cierre parcial (A06, A09, A11 y A14). «Corregido» indica que se modificó la causa del defecto y que hay una prueba dirigida de su comportamiento. «Parcial» señala una comprobación relevante que falta, una incidencia relacionada que persiste o una medida que debe aplicar el administrador de la forja.
+Hay 13 hallazgos con una corrección verificada y tres con cierre parcial (A06, A09 y A14). «Corregido» indica que se modificó la causa del defecto y que hay una prueba dirigida de su comportamiento. «Parcial» señala una comprobación relevante que falta, una incidencia relacionada que persiste o una medida que debe aplicar el administrador de la forja.
 
 | ID | Estado | Hallazgo, corrección y evidencia |
 |---|---|---|
@@ -33,7 +33,7 @@ Hay 12 hallazgos con una corrección verificada y cuatro con cierre parcial (A06
 | A08 | Corregido | **Estado de sincronización.** El RPC y la pantalla distinguen una punta antigua, desconexión y fallo de sincronización. Se comprobó que un servicio sin conexión no anuncia una sincronización completa. |
 | A09 | Parcial | **Dependencias.** Se actualizaron las dependencias afectadas de red, escritorio y SQLite, y se adaptó Arti a RSA 0.10. El lock del servicio aún contiene `crypto-bigint 0.5.5` por una dependencia opcional. El árbol activo utiliza 0.7.11. El control de RustSec del servicio sigue informando del aviso. [Análisis de RustSec](dependencias-rustsec.md) |
 | A10 | Corregido | **Respuestas RPC de bloques.** Los hashes y cabeceras proceden de la cadena conocida. Los datos desconocidos y parámetros inválidos obtienen errores. Se compararon siete consultas y diez campos del génesis con Bitcoin Core 32.1. |
-| A11 | Parcial | **Vigilancia de la mempool.** Nido actualiza los scripts y las salidas vigiladas al ampliar el rango. Se observó un pago al índice 100 antes de minarlo y se contrastó un reemplazo RBF con Core. En un caso con una transacción hija, Actividad mostró temporalmente el pago reemplazado como vigente en 3 de 250 repeticiones. |
+| A11 | Corregido | **Vigilancia de la mempool.** La ampliación del rango incorpora scripts y salidas a la vigilancia. Antes, Actividad mostró un pago sustituido como vigente en 3 de 250 repeticiones. Ahora el motor ordena el reemplazo después del pago original y de sus descendientes. La regresión fallaba antes del cambio y pasó 250 de 250 veces con el parche. |
 | A12 | Corregido | **Persistencia de cabeceras.** Una cola conserva los cambios que quedan por escribir, incluidas reorganizaciones. Las pruebas comprueban que continúan las consultas de la cadena en memoria y se recupera la escritura. |
 | A13 | Corregido | **Exclusión entre procesos.** El sistema operativo bloquea el directorio de datos mientras se usa. Se probaron dos procesos en puertos distintos sobre un mismo directorio, el uso simultáneo de directorios independientes y la liberación del bloqueo al salir. |
 | A14 | Parcial | **Controles de integración.** Se añadieron comprobaciones de formato, Clippy, pruebas, regtest y dependencias. Hay ejecuciones en GitHub. La activación de los trabajos y la protección de la rama de destino en Forgejo corresponden al equipo de Semilla. |
@@ -66,7 +66,7 @@ En macOS se probó el servicio de la revisión `2530d39`, que reúne los cambios
 |---|---|
 | Servicio y supervisor | Pasaron 296 pruebas del servicio y tres del supervisor Tauri. En la revisión posterior `6e6b49f`, que simplifica el código del supervisor, volvieron a pasar sus tres pruebas y Clippy con advertencias como errores. |
 | Electrum 4.8.4 y Bitcoin Core 32.1 en regtest | Pasaron las ocho comprobaciones. Electrum verificó un pago histórico y su prueba de inclusión, firmó un gasto con una comisión de 1.000 sat y recibió el cambio. Tras reiniciar Nido, una cartera nueva de solo lectura recuperó las tres transacciones. |
-| Reemplazo por comisión (RBF) | El escenario de regtest coincidió con Core al reemplazar un pago y al confirmar su sucesor. El caso intermitente con descendientes se describe en A11. |
+| Reemplazo por comisión (RBF) | En la revisión `50d19aa`, Bitcoin Core 31.1 y 32.1 recibieron en regtest un pago, una hija que gastaba su cambio y un reemplazo del primer pago. Antes de minar, solo el reemplazo seguía en la mempool. Tras minarlo, Actividad y el RPC de Nido coincidieron con Core en qué pago se confirmó y cuáles quedaron en conflicto. [Escenario reproducible](../scripts/test-rbf-regtest.sh) · [Pruebas en GitHub](https://github.com/enriquegrx/nido/actions/runs/46251266913) |
 | Tor público desde macOS | Arti alcanzó el estado operativo con una caché nueva y al volver a abrirla. En los dos arranques el verificador confirmó `IsTor=true` y el sitio onion de Tor Project respondió HTTP 200. |
 | RustSec | En los 576 paquetes del lock del servicio quedó un aviso de vulnerabilidad por `crypto-bigint 0.5.5` (RUSTSEC-2026-0387). Su versión opcional estuvo ausente del árbol de compilación en los cinco destinos revisados. El lock del escritorio, con 402 paquetes, obtuvo cero avisos de vulnerabilidad. |
 
