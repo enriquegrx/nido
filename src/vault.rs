@@ -199,13 +199,45 @@ fn is_wallet_file(name: &str) -> bool {
     id.is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
-fn wallet_files(dir: &Path) -> Vec<PathBuf> {
-    let Ok(entries) = std::fs::read_dir(dir) else { return Vec::new() };
-    entries
-        .filter_map(Result::ok)
-        .filter(|e| e.file_name().to_str().is_some_and(is_wallet_file))
-        .map(|e| e.path())
-        .collect()
+/// The wallet files of `dir`; none when it does not exist (a network never opened). A dir
+/// that cannot be listed is an error: its files are not known to be encrypted.
+fn wallet_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e),
+    };
+    let mut files = Vec::new();
+    for entry in entries {
+        let entry = entry?;
+        if entry.file_name().to_str().is_some_and(is_wallet_file) {
+            files.push(entry.path());
+        }
+    }
+    Ok(files)
+}
+
+/// Whether a wallet file is still in plain text. Empty says nothing, and the start of
+/// [`MAGIC`] is an encrypted write cut short. Unreadable counts as plain: it is not known
+/// to be encrypted.
+fn is_plain(path: &Path) -> bool {
+    let mut head = Vec::new();
+    let read = std::fs::File::open(path).and_then(|file| {
+        if !file.metadata()?.is_file() {
+            return Ok(());
+        }
+        io::Read::read_to_end(&mut io::Read::take(file, MAGIC.len() as u64), &mut head).map(|_| ())
+    });
+    match read {
+        Err(e) => e.kind() != io::ErrorKind::NotFound,
+        Ok(()) => !MAGIC.starts_with(&head),
+    }
+}
+
+/// What a failure to encrypt the wallet files says. The password is set: Nido tries again
+/// at every unlock.
+fn incomplete(e: anyhow::Error) -> anyhow::Error {
+    anyhow!("Not every wallet file could be encrypted: {e}")
 }
 
 /// Write beside `path` first, then rename it over, so a stop never leaves half a file.
@@ -230,7 +262,7 @@ fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
 /// Turn every wallet file of `dirs` encrypted with `to`, or plain without it. Encrypted files
 /// are opened with `from`. Called with the locks held alone.
 fn convert(dirs: &[PathBuf], from: Option<&Key>, to: Option<&Key>) -> Result<()> {
-    for path in dirs.iter().flat_map(|dir| wallet_files(dir)) {
+    for path in dirs.iter().map(|dir| wallet_files(dir)).collect::<io::Result<Vec<_>>>()?.concat() {
         let data = std::fs::read(&path)?;
         let sealed = data.starts_with(MAGIC);
         let out = match (sealed, from, to) {
@@ -267,8 +299,16 @@ impl Vault {
         &self.dirs
     }
 
+    /// With a password: what Nido writes of the wallets is encrypted from then on.
     pub fn encrypted(&self) -> bool {
         self.home.join(CONFIG).exists()
+    }
+
+    /// With a password, but some wallet file is still plain: encrypting it failed, and the
+    /// next unlock, or [`Vault::finish`], tries again.
+    pub fn pending(&self) -> bool {
+        self.encrypted()
+            && self.dirs.iter().any(|dir| wallet_files(dir).map_or(true, |files| files.iter().any(|p| is_plain(p))))
     }
 
     /// Left without a password on purpose, when it was offered or by removing it.
@@ -283,7 +323,7 @@ impl Vault {
 
     /// Not encrypted, with wallet files already written in plain text.
     pub fn plain_wallets(&self) -> bool {
-        !self.encrypted() && self.dirs.iter().any(|dir| !wallet_files(dir).is_empty())
+        !self.encrypted() && self.dirs.iter().any(|dir| wallet_files(dir).map_or(true, |files| !files.is_empty()))
     }
 
     /// Encrypted and still waiting for the password.
@@ -339,29 +379,40 @@ impl Vault {
         Ok(())
     }
 
-    /// Open the wallets with `key`, and encrypt the files an interrupted change left plain.
-    /// They stay open even if that fails: the next unlock tries again.
-    fn unlock_with(&self, key: Key) {
+    /// Open the wallets with `key`, and encrypt the files an interrupted or failed change left
+    /// plain. They stay open even if that fails: what is written from now on is encrypted.
+    fn unlock_with(&self, key: Key) -> Result<()> {
         let mut locks = LOCKS.write().unwrap();
         for dir in &self.dirs {
             locks.insert(dir.clone(), Lock::Open(key.clone()));
         }
-        if let Err(e) = convert(&self.dirs, Some(&key), Some(&key)) {
-            tracing::warn!("no se pudieron cifrar algunos ficheros de las wallets: {e}");
-        }
+        convert(&self.dirs, Some(&key), Some(&key)).map_err(incomplete)
     }
 
-    /// Open the wallets with the user's password. Wrong is an error.
+    /// Open the wallets with the user's password. Wrong is an error. A file left plain that
+    /// still cannot be encrypted is not: the wallets open, and [`Vault::pending`] tells.
     pub fn unlock(&self, password: &str) -> Result<()> {
         let Some(config) = self.config()? else { return Ok(()) };
         let key = Self::data_key(&config, password)?.filter(|k| Self::checks(&config, k));
         match key {
             Some(key) => {
-                self.unlock_with(key);
+                if let Err(e) = self.unlock_with(key) {
+                    tracing::warn!("no se pudieron cifrar algunos ficheros de las wallets: {e}");
+                }
                 Ok(())
             }
             None => return Err(WrongPassword.into()),
         }
+    }
+
+    /// Unlocked: encrypt the wallet files still plain, as an unlock does.
+    pub fn finish(&self) -> Result<()> {
+        let key = match self.dirs.first().and_then(|dir| LOCKS.read().unwrap().get(dir).cloned()) {
+            Some(Lock::Open(key)) => key,
+            Some(Lock::Shut) => bail!("Nido is locked: unlock it first"),
+            None => return Ok(()),
+        };
+        self.unlock_with(key)
     }
 
     /// Encrypt the wallets with `new`, change their password, or decrypt them with `None`.
@@ -372,8 +423,7 @@ impl Vault {
             let key = random_key();
             // The config first: files encrypted without it would be lost.
             self.write_config(new, &key)?;
-            self.unlock_with(key);
-            return Ok(());
+            return self.unlock_with(key);
         };
         if self.locked() {
             bail!("Nido is locked: unlock it first");
@@ -383,7 +433,14 @@ impl Vault {
             return Err(WrongPassword.into());
         };
         match new {
-            Some(new) => self.write_config(new, &key),
+            Some(new) => {
+                // Files left plain first: the password does not change while one is.
+                {
+                    let _alone = LOCKS.write().unwrap();
+                    convert(&self.dirs, Some(&key), Some(&key)).map_err(incomplete)?;
+                }
+                self.write_config(new, &key)
+            }
             None => {
                 let mut locks = LOCKS.write().unwrap();
                 // The files first: plain ones are read with or without the config.
@@ -400,8 +457,10 @@ impl Vault {
     /// Delete every wallet file and the password: Nido starts again with no wallets.
     pub fn forget(&self) -> Result<()> {
         let mut locks = LOCKS.write().unwrap();
-        for path in self.dirs.iter().flat_map(|dir| wallet_files(dir)) {
-            std::fs::remove_file(&path)?;
+        for dir in &self.dirs {
+            for path in wallet_files(dir)? {
+                std::fs::remove_file(&path)?;
+            }
         }
         for name in [CONFIG, SESSION] {
             match std::fs::remove_file(self.home.join(name)) {
@@ -438,7 +497,9 @@ impl Vault {
         let Ok(Some(config)) = self.config() else { return false };
         match open_key(&session_key(secret), &data).filter(|k| Self::checks(&config, k)) {
             Some(key) => {
-                self.unlock_with(key);
+                if let Err(e) = self.unlock_with(key) {
+                    tracing::warn!("no se pudieron cifrar algunos ficheros de las wallets: {e}");
+                }
                 true
             }
             None => false,
@@ -480,9 +541,19 @@ mod tests {
     }
 
     const DESC: &str = "wpkh([d34db33f/84h/0h/0h]xpub-de-prueba/0/*)";
+    const FIXTURE_CONFIG: &str = r#"{
+  "version": 1,
+  "m_kib": 8,
+  "t": 1,
+  "p": 1,
+  "salt": "8QOc4lyKe8R3YX6kvjl2ZQ==",
+  "key": "TklETy1DSUZSQURPLTEKPemVh4XQCi2jeKEwpNSdO8dMyQViOk4VEBVQ4QRvISaobSkkk31jFc+AG3Ut9RvXraVb67Zp89m7NWLeS2ggN/XoZ4uBEEEp",
+  "check": "TklETy1DSUZSQURPLTEKRud3aHNwQQNGostqHw+3Wm2SSOmc8yzFvFkC8e3Hb4Waw/Ws4c1awOm5G1U="
+}"#;
+    const FIXTURE_WALLETS: &str = "TklETy1DSUZSQURPLTEKnmmsJtrAmrNR/5ucjznenUi/RDqoFKczl/Xo4WU69gmLbY8Hqj6NAyPl7Y2nanTEWRsaqWyJBSXoENKrtop4m4LU0V6w8pdETO42YVAlkc1dit1u";
 
     fn has_plain(home: &Path, needle: &str) -> bool {
-        ["mainnet", "signet"].iter().flat_map(|n| wallet_files(&home.join(n))).any(|p| {
+        ["mainnet", "signet"].iter().flat_map(|n| wallet_files(&home.join(n)).unwrap()).any(|p| {
             String::from_utf8_lossy(&std::fs::read(p).unwrap()).contains(needle)
         })
     }
@@ -575,7 +646,7 @@ mod tests {
         let v = vault(&home);
         v.forget().unwrap();
         assert!(!v.encrypted() && !v.locked());
-        assert!(wallet_files(&home.join("mainnet")).is_empty() && wallet_files(&home.join("signet")).is_empty());
+        assert!(wallet_files(&home.join("mainnet")).unwrap().is_empty() && wallet_files(&home.join("signet")).unwrap().is_empty());
         assert!(home.join("mainnet/peers-bitcoin.txt").exists(), "public data stays");
         write(&home.join("mainnet/core-wallets.json"), "{}").unwrap();
         assert_eq!(std::fs::read_to_string(home.join("mainnet/core-wallets.json")).unwrap(), "{}");
@@ -591,6 +662,62 @@ mod tests {
         let v = vault(&home);
         v.unlock("secreta").unwrap();
         assert!(!has_plain(&home, "xpub-de-prueba"));
+        assert_eq!(read_to_string(&wallets).unwrap(), DESC);
+    }
+
+    #[test]
+    fn a_failed_encryption_is_an_error_and_is_finished_on_the_next_unlock() {
+        let home = dir();
+        let wallets = home.join("mainnet/core-wallets.json");
+        std::fs::write(&wallets, DESC).unwrap();
+        // Where the encrypted copy is written first: a folder, so writing it fails.
+        let obstruction = home.join("mainnet/core-wallets.json.nuevo");
+        std::fs::create_dir(&obstruction).unwrap();
+
+        let v = vault(&home);
+        let err = v.set_password(Some("secreta"), None).unwrap_err();
+        assert!(err.to_string().starts_with("Not every wallet file could be encrypted"), "{err}");
+        assert!(v.encrypted() && v.pending() && !v.locked());
+        assert_eq!(std::fs::read_to_string(&wallets).unwrap(), DESC, "still plain");
+        assert!(v.finish().is_err(), "still failing");
+        assert!(v.set_password(Some("otra"), Some("secreta")).is_err(), "nor changed while a file is plain");
+
+        let v = vault(&home);
+        assert!(v.locked() && v.pending());
+        v.unlock("secreta").unwrap();
+        assert!(!v.locked() && v.pending(), "opened even so");
+        std::fs::remove_dir(&obstruction).unwrap();
+        let v = vault(&home);
+        v.unlock("secreta").unwrap();
+        assert!(!v.pending());
+        assert!(!has_plain(&home, "xpub-de-prueba"));
+        assert_eq!(read_to_string(&wallets).unwrap(), DESC);
+    }
+
+    #[test]
+    fn plain_and_encrypted_files_are_told_apart() {
+        let home = dir();
+        let file = home.join("mainnet/core-wallets.json");
+        for (contents, plain) in [(&b""[..], false), (DESC.as_bytes(), true), (&MAGIC[..4], false), (MAGIC, false)] {
+            std::fs::write(&file, contents).unwrap();
+            assert_eq!(is_plain(&file), plain, "{:?}", String::from_utf8_lossy(contents));
+        }
+        assert!(!is_plain(&home.join("mainnet")), "a folder holds nothing plain");
+        assert!(!is_plain(&home.join("mainnet/missing.json")));
+    }
+
+    /// A vault in the format of Nido 0.1.3 (version 1), with the tests' Argon2 cost: password
+    /// "secreta", and `core-wallets.json` holding DESC. It must keep opening.
+    #[test]
+    fn a_vault_of_version_1_still_opens() {
+        let home = dir();
+        std::fs::write(home.join(CONFIG), FIXTURE_CONFIG).unwrap();
+        let wallets = home.join("mainnet/core-wallets.json");
+        std::fs::write(&wallets, B64.decode(FIXTURE_WALLETS).unwrap()).unwrap();
+        let v = vault(&home);
+        assert!(v.locked() && !v.pending());
+        assert!(v.unlock("otra").is_err());
+        v.unlock("secreta").unwrap();
         assert_eq!(read_to_string(&wallets).unwrap(), DESC);
     }
 

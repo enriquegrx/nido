@@ -698,6 +698,8 @@ const EN = {
   "quitarla": "remove it",
   "Las wallets se guardan sin cifrar. Con una contraseña, quien use este ordenador con Nido cerrado no podrá ver tus wallets: Nido te la pedirá cada vez que lo abras. Cifra también tus wallets en Sparrow, que guarda lo mismo.": "The wallets are kept unencrypted. With a password, whoever uses this computer while Nido is closed cannot see your wallets: Nido will ask for it every time you open it. Encrypt your wallets in Sparrow too, which keeps the same.",
   "ponerla": "set it",
+  "reintentar": "try again",
+  "Hay ficheros de las wallets que Nido no ha podido cifrar y siguen sin cifrar. Lo intentará de nuevo cada vez que lo abras, o ahora con «reintentar».": "Some wallet files could not be encrypted by Nido and are still unencrypted. It will try again every time you open it, or now with \"try again\".",
   "Nido ya tenía wallets guardadas sin cifrar. Se cifrarán ahora, pero pueden quedar restos en claro en el espacio libre del disco y en copias de seguridad antiguas (Time Machine, copias de Windows). Para cubrirlo, activa el cifrado del disco: FileVault en Mac, BitLocker en Windows.": "Nido already had wallets kept unencrypted. They will be encrypted now, but unencrypted leftovers may remain in the disk's free space and in old backups (Time Machine, Windows backups). To cover that, turn on disk encryption: FileVault on Mac, BitLocker on Windows.",
   "## registros": "## logs",
   "por": "by",
@@ -1560,8 +1562,14 @@ async function downloadLogs() {
 function renderEncryption(box, app) {
   box.append(el("div", "hr"), el("div", "section", t("## contraseña de las wallets")));
   const row = el("div", "choices");
-  if (app.encrypted) {
-    box.append(el("p", "label", t("Las wallets están cifradas: Nido pide la contraseña cada vez que lo abres. Si la olvidas, solo podrás borrar lo que Nido sabe de ellas y volver a escanearlas.")));
+  if (app.encryptionpending) {
+    box.append(el("p", "notice", t(PENDING_WALLETS)));
+    const retry = el("button", "key", t("reintentar"));
+    retry.onclick = retryEncryption;
+    row.append(retry, document.createTextNode(" "));
+  }
+  if (app.encrypted || app.encryptionpending) {
+    if (app.encrypted) box.append(el("p", "label", t("Las wallets están cifradas: Nido pide la contraseña cada vez que lo abres. Si la olvidas, solo podrás borrar lo que Nido sabe de ellas y volver a escanearlas.")));
     const change = el("button", "key", t("cambiarla"));
     change.onclick = changeWalletsPassword;
     const remove = el("button", "key", t("quitarla"));
@@ -1588,11 +1596,32 @@ async function newPassword(text) {
   return first;
 }
 
+// Some wallet file could not be encrypted: the password is set, and Nido tries again.
+const PENDING_WALLETS = "Hay ficheros de las wallets que Nido no ha podido cifrar y siguen sin cifrar. Lo intentará de nuevo cada vez que lo abras, o ahora con «reintentar».";
+
+function walletsError(e) {
+  if (e.message === "The current password is not right") return t("La contraseña actual no es esa");
+  if (e.message.startsWith("Not every wallet file could be encrypted")) return `${t(PENDING_WALLETS)} (${e.message})`;
+  return e.message;
+}
+
+async function retryEncryption() {
+  try {
+    await rpc("unlockwallets", []);
+  } catch (e) {
+    toast(walletsError(e), true);
+    return;
+  }
+  toast(t("Wallets cifradas"));
+  refresh();
+}
+
 async function walletsPassword(params, done) {
   try {
     view.app = { ...view.app, ...(await rpc("setwalletspassword", params)) };
   } catch (e) {
-    toast(e.message === "The current password is not right" ? t("La contraseña actual no es esa") : e.message, true);
+    toast(walletsError(e), true);
+    refresh();
     return;
   }
   toast(done);
@@ -1715,7 +1744,8 @@ async function protect() {
   try {
     await rpc("setwalletspassword", [first]);
   } catch (e) {
-    toast(e.message, true);
+    toast(walletsError(e), true);
+    refresh();
     return;
   }
   $("protect-input").value = $("protect-again").value = "";
