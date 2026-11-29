@@ -374,7 +374,8 @@ async fn follow(
             }
         });
 
-        let mut saving = true;
+        // Headers left in memory by a failed write are written again every so often.
+        let mut unsaved = read(&store).unsaved();
         // Replace this node once it stops: to free memory, or to find other peers.
         let mut replace = false;
         // Set when Kyoto reports synced but the tip looks stale, and moved forward
@@ -387,6 +388,14 @@ async fn follow(
                     Some(event) => event,
                     None => break,
                 },
+                _ = tokio::time::sleep(RESTART_DELAY), if unsaved => {
+                    let mut s = store.write().unwrap_or_else(|e| e.into_inner());
+                    if s.flush().is_ok() {
+                        tracing::info!(target: crate::logs::SAFE, "cabeceras guardadas de nuevo hasta {}", s.tip());
+                        unsaved = false;
+                    }
+                    continue;
+                }
                 _ = refused.notified() => {
                     tracing::warn!(target: crate::logs::SAFE,
                         "un peer trae una rama que el nodo no sigue desde su punta; lo reinicio {REFETCH_DEPTH} cabeceras más abajo"
@@ -398,7 +407,7 @@ async fn follow(
                 _ = tokio::time::sleep_until(deadline.unwrap_or_else(tokio::time::Instant::now)), if deadline.is_some() => {
                     stale_since = None;
                     let minutes = STALE_GRACE.as_secs() / 60;
-                    if saving && stale_restarts < STALE_RESTARTS {
+                    if stale_restarts < STALE_RESTARTS {
                         stale_restarts += 1;
                         tracing::warn!(target: crate::logs::SAFE, 
                             "sin cabeceras nuevas en {minutes} min y la punta sigue atrasada; reinicio el nodo con otros peers ({stale_restarts}/{STALE_RESTARTS})"
@@ -408,7 +417,7 @@ async fn follow(
                         break;
                     }
                     tracing::warn!(target: crate::logs::SAFE, "ningún peer trae cabeceras más recientes; acepto la punta {}", read(&store).tip());
-                    if mark_synced(&store, &tx, saving, tip) {
+                    if mark_synced(&store, &tx, tip) {
                         replace = true;
                         let _ = requester.shutdown();
                         break;
@@ -429,17 +438,17 @@ async fn follow(
                         BlockHeaderChanges::ForkAdded(_) => 1,
                     };
                     crate::traffic::DOWNLOADED.add(new * crate::traffic::HEADER_BYTES);
-                    if saving {
+                    {
                         let mut s = store.write().unwrap_or_else(|e| e.into_inner());
-                        if let Err(e) = save_changes(&mut s, changes) {
-                            tracing::warn!(target: crate::logs::SAFE, "no se pudo guardar una cabecera: {e}; dejo de guardarlas");
-                            saving = false;
+                        if let (Err(e), false) = (save_changes(&mut s, changes), unsaved) {
+                            tracing::warn!(target: crate::logs::SAFE, "no se pudo guardar una cabecera: {e}; sigo con ellas en memoria y lo reintento");
                         }
+                        unsaved = s.unsaved();
                     }
                     if stale_since.is_some() {
                         if store_tip_is_fresh(&store, network) {
                             stale_since = None;
-                            if mark_synced(&store, &tx, saving, tip) {
+                            if mark_synced(&store, &tx, tip) {
                                 replace = true;
                                 let _ = requester.shutdown();
                                 break;
@@ -451,7 +460,7 @@ async fn follow(
                 }
                 Event::FiltersSynced(_) if !synced && stale_since.is_none() => {
                     if store_tip_is_fresh(&store, network) {
-                        if mark_synced(&store, &tx, saving, tip) {
+                        if mark_synced(&store, &tx, tip) {
                             replace = true;
                             let _ = requester.shutdown();
                             break;
@@ -514,13 +523,13 @@ fn store_tip_is_fresh(store: &Store, network: Network) -> bool {
 }
 
 /// Publish that the headers reached the tip. Returns whether the node should be
-/// replaced to free the headers it downloaded since `started_at` (only while saving:
-/// the new node starts from the store's tip).
-fn mark_synced(store: &Store, tx: &watch::Sender<SyncState>, saving: bool, started_at: u32) -> bool {
+/// replaced to free the headers it downloaded since `started_at` (the new node starts
+/// from the store's tip, which holds them on disk or, until written, in memory).
+fn mark_synced(store: &Store, tx: &watch::Sender<SyncState>, started_at: u32) -> bool {
     let tip = read(store).tip();
     tracing::info!(target: crate::logs::SAFE, "cabeceras sincronizadas hasta {tip}");
     let _ = tx.send(SyncState::Synced);
-    let compact = saving && tip > started_at + COMPACT_AFTER;
+    let compact = tip > started_at + COMPACT_AFTER;
     if compact {
         tracing::info!(target: crate::logs::SAFE, "reinicio el nodo de cabeceras desde un checkpoint reciente para liberar memoria");
     }
@@ -528,13 +537,14 @@ fn mark_synced(store: &Store, tx: &watch::Sender<SyncState>, saving: bool, start
 }
 
 /// Mirror one chain change into the store. A reorg's accepted headers start at the
-/// fork point, so storing them in height order replaces the reorganized tail.
+/// fork point, so storing them in height order replaces the reorganized tail. A failed
+/// write is returned, but every header is in the store all the same.
 fn save_changes(store: &mut HeaderStore, changes: BlockHeaderChanges) -> Result<()> {
     match changes {
         BlockHeaderChanges::Connected(ih) => store.put(&ih),
         BlockHeaderChanges::Reorganized { mut accepted, .. } => {
             accepted.sort_by_key(|ih| ih.height);
-            accepted.iter().try_for_each(|ih| store.put(ih))
+            accepted.iter().fold(Ok(()), |result, ih| store.put(ih).and(result))
         }
         BlockHeaderChanges::ForkAdded(_) => Ok(()),
     }
@@ -649,6 +659,30 @@ mod tests {
         assert_eq!(floor_checkpoint("tr(xpub/0/*)", Network::Bitcoin), HashCheckpoint::taproot_activation());
         assert_eq!(floor_checkpoint("pkh(xpub/0/*)", Network::Bitcoin), HashCheckpoint::from_genesis(Network::Bitcoin));
         assert_eq!(floor_checkpoint("tr(tpub/0/*)", Network::Signet), HashCheckpoint::from_genesis(Network::Signet));
+    }
+
+    #[test]
+    fn headers_that_cannot_be_written_still_move_the_chain() {
+        let dir = std::env::temp_dir().join(format!("nido-headers-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = header_store::path_for(&dir, Network::Regtest);
+        let mut store = HeaderStore::open(&path, Network::Regtest).unwrap();
+        let genesis = bdk_wallet::bitcoin::blockdata::constants::genesis_block(Network::Regtest).block_hash();
+        let chain = header_store::test_chain(genesis, 1, 3, 1);
+        chain.iter().for_each(|ih| store.put(ih).unwrap());
+        store.refuse_writes(&path);
+        // A reorg from height 2, then a block on top: none reaches the disk.
+        let branch = header_store::test_chain(chain[0].header.block_hash(), 2, 4, 2);
+        let reorg = BlockHeaderChanges::Reorganized { accepted: branch[..3].iter().rev().cloned().collect(), reorganized: chain[1..].to_vec() };
+        assert!(save_changes(&mut store, reorg).is_err());
+        assert!(save_changes(&mut store, BlockHeaderChanges::Connected(branch[3].clone())).is_err());
+        assert_eq!(store.tip(), 5, "the chain moved on in memory");
+        assert_eq!(store.header_at(5), Some(branch[3].header));
+        assert_eq!(store.height_of(branch[0].header.block_hash()), Some(2));
+        assert_eq!(store.height_of(chain[1].header.block_hash()), None);
+        assert!(store.unsaved());
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
