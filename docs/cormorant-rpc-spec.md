@@ -71,7 +71,7 @@ Todos en `POST /wallet/cormorant`, JSON-RPC 1.0/2.0, auth HTTP Basic.
 | `loadwallet` | `["cormorant", true]` | `[name, load_on_startup]`; error -18 si no existe |
 | `createwallet` | `["cormorant", true, true, "", true, true, true, false]` | `[name, disable_private_keys, blank, passphrase, avoid_reuse, descriptors, load_on_startup, external_signer]` → **watch-only, blank, descriptor** |
 | `listdescriptors` | `[false]` | `[private]`; en wallet nueva devuelve `{descriptors: []}` |
-| `importdescriptors` | `[[{desc, active, timestamp:"now", internal, range:1000}, ...]]` | wpkh con `range:1000`; receive (`internal:false`) y change (`internal:true`); `timestamp:"now"` = sin rescan |
+| `importdescriptors` | `[[{desc, active, timestamp:"now", internal, range:1000}, ...]]` | wpkh con `range:1000`; receive (`internal:false`) y change (`internal:true`); `timestamp:"now"` = sin rescan. `range` es un número `N` (= `[0,N]`) o `[inicio,fin]`, **fin incluido** como Core; Nido vigila ese rango de cada rama, también ya sincronizado. Un rango mayor que el comprobado vuelve a comprobar la wallet desde su altura de inicio; uno menor no estrecha lo vigilado |
 
 ### Sincronización / historial
 | Método | Params (ejemplo) | Notas |
@@ -224,7 +224,7 @@ campos que faltan rompen**.
 - `listsinceblock` → `transactions[]`, `removed[]`, `lastblock`; cada tx:
   `address`, `parent_descs`, `category`, `confirmations`, `txid`,
   `walletconflicts`, `mempoolconflicts` (y `amount`/`blockheight`/… deserializados).
-- `listdescriptors` → por descriptor: `desc`, `timestamp` (scan date), `range`.
+- `listdescriptors` → por descriptor: `desc`, `timestamp` (scan date), `range` (`[inicio, fin]`, fin incluido: lo que Nido vigila de verdad).
 - `importdescriptors` → `success`, y `error` si falla.
 - `getmempoolentry` → `vsize`, `ancestorsize`, `fees.base`, `bip125-replaceable`.
 - `getmempoolinfo` → `loaded`, `minrelaytxfee`.

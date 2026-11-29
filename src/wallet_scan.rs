@@ -12,6 +12,75 @@ use bdk_wallet::{KeychainKind, Update, Wallet};
 use bip157::chain::BlockHeaderChanges;
 use bip157::{IndexedBlock, IndexedFilter, ScriptBuf, SyncUpdate};
 
+/// An inclusive interval of derivation indices of one descriptor, as `importdescriptors`
+/// takes it: a number `N` is `[0, N]`, as in Bitcoin Core.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DescriptorRange {
+    pub start: u32,
+    pub end: u32,
+}
+
+/// Highest index a range may end at. BDK derives every script from 0 up to the end, so a
+/// narrow range far out would still derive them all.
+const MAX_RANGE_END: u32 = 999_999;
+
+impl DescriptorRange {
+    /// Core's range when an import gives none.
+    pub const DEFAULT: Self = Self { start: 0, end: 1000 };
+
+    /// The range of an import entry, or Core's error message for a wrong one.
+    pub fn from_entry(entry: &serde_json::Value) -> Result<Self, &'static str> {
+        match entry.get("range") {
+            None | Some(serde_json::Value::Null) => Ok(Self::DEFAULT),
+            Some(value) => Self::from_value(value),
+        }
+    }
+
+    /// A number `N` (`[0, N]`) or `[start, end]`.
+    pub fn from_value(value: &serde_json::Value) -> Result<Self, &'static str> {
+        let index = |v: &serde_json::Value| -> Result<u32, &'static str> {
+            if v.as_i64().is_some_and(|n| n < 0) {
+                return Err("Range should be greater or equal than 0");
+            }
+            let n = v.as_u64().ok_or("Range must be specified as end or as [begin,end]")?;
+            u32::try_from(n).ok().filter(|n| *n <= MAX_RANGE_END).ok_or("Range is too large")
+        };
+        let (start, end) = match value.as_array().map(Vec::as_slice) {
+            Some([a, b]) => (index(a)?, index(b)?),
+            Some(_) => return Err("Range must be specified as end or as [begin,end]"),
+            None => (0, index(value)?),
+        };
+        if start > end {
+            return Err("Range specified as [begin,end] must not have begin after end");
+        }
+        Ok(Self { start, end })
+    }
+
+    pub fn covers(self, other: Self) -> bool {
+        self.start <= other.start && self.end >= other.end
+    }
+
+    pub fn union(self, other: Self) -> Self {
+        Self { start: self.start.min(other.start), end: self.end.max(other.end) }
+    }
+
+    pub fn to_json(self) -> serde_json::Value {
+        serde_json::json!([self.start, self.end])
+    }
+}
+
+/// The ranges of the receive (external) and change (internal) descriptors, in that order.
+pub type ScanRanges = [DescriptorRange; 2];
+
+/// Whether `covered` holds both ranges of `wanted`.
+pub fn covers(covered: ScanRanges, wanted: ScanRanges) -> bool {
+    covered[0].covers(wanted[0]) && covered[1].covers(wanted[1])
+}
+
+pub fn union(a: ScanRanges, b: ScanRanges) -> ScanRanges {
+    [a[0].union(b[0]), a[1].union(b[1])]
+}
+
 /// It starts from a copy of the wallet's index, so build a new one from the wallet before
 /// applying blocks that may spend outputs the wallet learnt since the last one.
 #[derive(Debug)]
@@ -21,33 +90,23 @@ pub struct WalletScan {
     // Transaction graph the matched blocks are applied to.
     graph: IndexedTxGraph<ConfirmationBlockTime, KeychainTxOutIndex<KeychainKind>>,
     scripts: HashSet<ScriptBuf>,
+    ranges: ScanRanges,
 }
 
 impl WalletScan {
-    /// Scan for a wallet being recovered: every script up to `used_script_index` past the last
-    /// revealed one of each keychain.
-    pub fn recovery(wallet: &Wallet, used_script_index: u32) -> Self {
-        let mut scan = Self::from_wallet(wallet);
-        scan.extend_index_for_recovery(used_script_index);
-        scan.scripts = scan.peek_scripts(used_script_index);
-        scan
-    }
-
-    /// Scan for a wallet synced before: its revealed scripts plus its lookahead.
-    pub fn from_last_checkpoint(wallet: &Wallet) -> Self {
-        let mut scan = Self::from_wallet(wallet);
-        scan.scripts = scan.peek_scripts(scan.graph.index.lookahead());
-        scan
-    }
-
-    fn from_wallet(wallet: &Wallet) -> Self {
-        Self {
+    /// Scan for a wallet: every script in the imported range of each keychain, ends
+    /// included, plus its revealed scripts and their lookahead when they go further. The
+    /// same while recovering and once synced, as Core watches what it imported.
+    pub fn new(wallet: &Wallet, ranges: ScanRanges) -> Self {
+        let mut scan = Self {
             cp: wallet.latest_checkpoint(),
             graph: IndexedTxGraph::new(wallet.spk_index().clone()),
             scripts: HashSet::new(),
-        }
+            ranges,
+        };
+        scan.refresh_scripts();
+        scan
     }
-
     /// The scripts filters are checked against.
     pub fn scripts(&self) -> &HashSet<ScriptBuf> {
         &self.scripts
@@ -104,7 +163,7 @@ impl WalletScan {
         let graph = std::mem::take(&mut self.graph);
         let last_active_indices = graph.index.last_used_indices();
         self.graph = IndexedTxGraph::new(graph.index);
-        self.scripts.extend(self.peek_scripts(self.graph.index.lookahead()));
+        self.refresh_scripts();
         Update { tx_update, last_active_indices, chain: Some(self.cp.clone()) }
     }
 
@@ -124,31 +183,17 @@ impl WalletScan {
         }
     }
 
-    // Derive the scripts a recovery checks filters against into the index, when they go beyond
-    // the wallet's lookahead. Otherwise blocks matched by those scripts would be applied without
-    // their transactions. Covers the same range as `peek_scripts`.
-    fn extend_index_for_recovery(&mut self, to_index: u32) {
+    // Derive the scripts checked into the index, and check those: a block matched by a script
+    // the index does not hold would be applied without its transactions.
+    fn refresh_scripts(&mut self) {
         let index = &mut self.graph.index;
-        for keychain in [KeychainKind::External, KeychainKind::Internal] {
-            let last_revealed = index.last_revealed_index(keychain).unwrap_or(0);
-            if let Some(target) = last_revealed.saturating_add(to_index).checked_sub(1) {
-                let _ = index.lookahead_to_target(keychain, target);
-            }
+        let lookahead = index.lookahead();
+        for (keychain, range) in [KeychainKind::External, KeychainKind::Internal].into_iter().zip(self.ranges) {
+            let revealed = index.last_revealed_index(keychain).map_or(lookahead.saturating_sub(1), |last| last.saturating_add(lookahead));
+            let end = range.end.max(revealed).min(0x7fff_ffff);
+            let _ = index.lookahead_to_target(keychain, end);
+            self.scripts.extend((range.start..=end).filter_map(|i| index.spk_at_index(keychain, i)));
         }
-    }
-
-    // The scripts of each keychain up to `to_index` past its last revealed one, computed once
-    // instead of for each filter.
-    fn peek_scripts(&self, to_index: u32) -> HashSet<ScriptBuf> {
-        let index = &self.graph.index;
-        let last_revealed = index.last_revealed_indices();
-        let mut scripts = HashSet::new();
-        for keychain in [KeychainKind::External, KeychainKind::Internal] {
-            let Some(iter) = index.unbounded_spk_iter(keychain) else { continue };
-            let bound = (last_revealed.get(&keychain).copied().unwrap_or(0) + to_index) as usize;
-            scripts.extend(iter.take(bound).map(|(_, script)| script));
-        }
-        scripts
     }
 }
 
@@ -169,16 +214,51 @@ mod tests {
             .unwrap()
     }
 
+    fn range(start: u32, end: u32) -> ScanRanges {
+        [DescriptorRange { start, end }; 2]
+    }
+
     #[test]
-    fn a_recovery_checks_its_range_and_a_synced_wallet_its_lookahead() {
+    fn a_scan_checks_the_whole_range_with_its_end_and_derives_it_into_its_index() {
         let w = wallet(25);
-        assert_eq!(WalletScan::recovery(&w, 100).scripts().len(), 200, "100 per keychain");
-        assert_eq!(WalletScan::from_last_checkpoint(&w).scripts().len(), 50, "25 per keychain");
-        // The recovery range is derived into the index, so its matches are not dropped.
-        let scan = WalletScan::recovery(&w, 100);
-        let last = w.peek_address(KeychainKind::External, 99).script_pubkey();
+        assert_eq!(WalletScan::new(&w, range(0, 99)).scripts().len(), 200, "100 per keychain");
+        assert_eq!(WalletScan::new(&w, range(0, 1000)).scripts().len(), 2002, "[0,1000] holds 1000");
+        // Never fewer than the lookahead of the wallet, as before.
+        assert_eq!(WalletScan::new(&w, range(0, 5)).scripts().len(), 50, "25 per keychain");
+        // The range is derived into the index, so its matches are not dropped.
+        let scan = WalletScan::new(&w, range(0, 1000));
+        let last = w.peek_address(KeychainKind::External, 1000).script_pubkey();
         assert!(scan.scripts().contains(&last));
         assert!(scan.graph.index.index_of_spk(last).is_some());
+        let past = w.peek_address(KeychainKind::External, 1001).script_pubkey();
+        assert!(!scan.scripts().contains(&past));
+    }
+
+    #[test]
+    fn a_payment_to_the_last_address_of_the_range_is_kept() {
+        let mut w = wallet(25);
+        let mut scan = WalletScan::new(&w, [DescriptorRange { start: 0, end: 1500 }, DescriptorRange::DEFAULT]);
+        let last = w.peek_address(KeychainKind::External, 1500).script_pubkey();
+        assert!(scan.apply_block(&block_paying(last)));
+        w.apply_update(scan.finish()).unwrap();
+        assert_eq!(w.balance().total().to_sat(), 5_000);
+        // The addresses revealed by it and their lookahead are checked from then on.
+        let next = w.peek_address(KeychainKind::External, 1525).script_pubkey();
+        assert!(scan.scripts().contains(&next));
+    }
+
+    #[test]
+    fn a_range_is_read_as_core_reads_it() {
+        let entry = |range: serde_json::Value| serde_json::json!({"desc": "x", "range": range});
+        let of = |range| DescriptorRange::from_entry(&entry(range));
+        assert_eq!(of(serde_json::json!(1000)), Ok(DescriptorRange { start: 0, end: 1000 }));
+        assert_eq!(of(serde_json::json!([5, 4000])), Ok(DescriptorRange { start: 5, end: 4000 }));
+        assert_eq!(DescriptorRange::from_entry(&serde_json::json!({"desc": "x"})), Ok(DescriptorRange::DEFAULT));
+        assert!(of(serde_json::json!([18, 10])).is_err());
+        assert!(of(serde_json::json!(-1)).is_err());
+        assert!(of(serde_json::json!([0, 1, 2])).is_err());
+        assert!(of(serde_json::json!("1000")).is_err());
+        assert!(of(serde_json::json!(1_000_000)).is_err(), "too large to derive");
     }
 
     fn block_paying(script: ScriptBuf) -> IndexedBlock {
@@ -207,10 +287,10 @@ mod tests {
     #[test]
     fn applying_a_block_says_whether_it_held_a_transaction_of_the_wallet() {
         let w = wallet(25);
-        let mut scan = WalletScan::from_last_checkpoint(&w);
+        let mut scan = WalletScan::new(&w, range(0, 0));
         let mine = w.peek_address(KeychainKind::External, 3).script_pubkey();
         assert!(scan.apply_block(&block_paying(mine)), "a payment to the wallet");
-        let mut scan = WalletScan::from_last_checkpoint(&w);
+        let mut scan = WalletScan::new(&w, range(0, 0));
         let theirs = ScriptBuf::new_op_return([7u8; 20]);
         assert!(!scan.apply_block(&block_paying(theirs)), "a false positive of the filter");
     }
@@ -218,7 +298,7 @@ mod tests {
     #[test]
     fn finishing_keeps_the_chain_and_the_scripts() {
         let w = wallet(25);
-        let mut scan = WalletScan::from_last_checkpoint(&w);
+        let mut scan = WalletScan::new(&w, range(0, 0));
         let update = scan.finish();
         assert_eq!(update.chain.map(|cp| cp.height()), Some(w.latest_checkpoint().height()));
         assert!(update.tx_update.txs.is_empty());

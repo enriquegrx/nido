@@ -17,6 +17,7 @@ use serde_json::{json, Value};
 use crate::engine::{Engine, ScanState, TxInfo};
 use crate::headers::Birthday;
 use crate::state::{canonical_desc, AppState};
+use crate::wallet_scan::{DescriptorRange, ScanRanges};
 
 #[derive(Debug)]
 pub struct RpcError {
@@ -409,9 +410,23 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
         return;
     };
 
+    // The addresses Sparrow asked to watch of each keychain, ends included.
+    let range_of = |desc: &str| {
+        entries.iter().find(|e| e.get("desc").and_then(Value::as_str) == Some(desc))
+            .and_then(|e| DescriptorRange::from_entry(e).ok())
+            .unwrap_or(DescriptorRange::DEFAULT)
+    };
+    let mut ranges: ScanRanges = [range_of(&external), range_of(&change)];
+
     // Waits for the header chain to reach the tip; Cormorant sets no read timeout
     // on importdescriptors, as Core's import also blocks while it rescans.
     let cp = compute_checkpoint(state, entries, &external).await;
+    // A saved state asked for more addresses than it checked is checked again from its own
+    // start: the hash of that block, if "now" or a later birthday resolve higher.
+    let saved_start = match (state.data_dir.as_deref().and_then(|d| crate::engine::saved_start_height(d, &external)), &state.headers) {
+        (Some(h), Some(headers)) if h < cp.height => headers.block_hash(h).await.map(|hash| HashCheckpoint::new(h, hash)),
+        _ => None,
+    };
 
     // One write lock for check + replace + add, so concurrent imports of the same
     // descriptor cannot add two wallets.
@@ -423,8 +438,15 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
     }
     if let Some(pos) = guard.iter().position(|e| e.external() == external) {
         let current = guard[pos].start_height();
-        if !crate::engine::needs_rescan(current, cp.height) {
+        let watched = guard[pos].ranges();
+        let wider = !crate::wallet_scan::covers(watched, ranges);
+        if !crate::engine::needs_rescan(current, cp.height) && !wider {
             return;
+        }
+        // What it watched stays watched.
+        ranges = crate::wallet_scan::union(watched, ranges);
+        if wider {
+            tracing::info!("rango de direcciones mayor pedido: {:?} -> {ranges:?}", watched);
         }
         tracing::info!("re-escaneo pedido: altura de inicio {current} -> {}", cp.height);
         let old = guard.remove(pos);
@@ -437,7 +459,8 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) {
         &change,
         state.network_kind,
         cp,
-        SCAN_RANGE,
+        ranges,
+        saved_start,
         state.data_dir.as_deref(),
         state.scanner.link(),
     ) {
@@ -526,9 +549,6 @@ fn dir_size(dir: &std::path::Path) -> u64 {
         })
         .sum()
 }
-
-/// Address lookahead of each keychain while scanning.
-const SCAN_RANGE: u32 = 1000;
 
 /// What the interface's lock screen asks a locked Nido: everything else waits for the password.
 const ALLOWED_WHILE_LOCKED: [&str; 5] = ["getappinfo", "unlockwallets", "forgetwallets", "setzoom", "stop"];
@@ -1250,20 +1270,33 @@ pub async fn dispatch(
         }
         "listdescriptors" => {
             let w = require_wallet(state, wallet)?;
-            // Core returns `range` as [start, end] (array) and `timestamp` as a number;
-            // Cormorant fails to deserialize if `range` is a bare integer.
+            // Core returns `range` as [start, end] (array), end included, and `timestamp` as
+            // a number; Cormorant fails to deserialize if `range` is a bare integer. The range
+            // is what is watched: what was imported, or more if a wallet checks more.
+            let engs = engines(state).await;
             let descs: Vec<Value> = state
                 .descriptors(w)
                 .iter()
                 .map(|e| {
-                    let range = e.get("range").and_then(Value::as_u64).unwrap_or(1000);
+                    let desc = e.get("desc").and_then(Value::as_str).unwrap_or("");
+                    let imported = DescriptorRange::from_entry(e).unwrap_or(DescriptorRange::DEFAULT);
+                    let watched = engs.iter().find_map(|eng| {
+                        if eng.external() == desc {
+                            Some(eng.ranges()[0])
+                        } else if eng.change() == desc {
+                            Some(eng.ranges()[1])
+                        } else {
+                            None
+                        }
+                    });
+                    let range = watched.map_or(imported, |r| r.union(imported));
                     json!({
                         "desc": e.get("desc").cloned().unwrap_or(Value::Null),
                         "timestamp": e.get("timestamp").and_then(Value::as_u64).unwrap_or(0),
                         "active": e.get("active").and_then(Value::as_bool).unwrap_or(false),
                         "internal": e.get("internal").and_then(Value::as_bool).unwrap_or(false),
-                        "range": [0, range],
-                        "next": 0,
+                        "range": range.to_json(),
+                        "next": range.start,
                     })
                 })
                 .collect();
@@ -1660,6 +1693,108 @@ mod tests {
             json!({"desc": format!("wpkh({xpub}/0/*)"), "active": true, "internal": false, "timestamp": ts, "range": 1000}),
             json!({"desc": format!("wpkh({xpub}/1/*)"), "active": true, "internal": true, "timestamp": ts, "range": 1000}),
         ]
+    }
+
+    /// The script at `index` of a ranged descriptor.
+    fn script_at(desc: &Value, index: u32) -> bdk_wallet::bitcoin::ScriptBuf {
+        let desc = desc.as_str().unwrap().to_string();
+        let w = bdk_wallet::Wallet::create_single(desc).network(Network::Regtest).create_wallet_no_persist().unwrap();
+        w.peek_address(bdk_wallet::KeychainKind::External, index).script_pubkey()
+    }
+
+    #[tokio::test]
+    async fn the_range_sparrow_asks_for_is_scanned_with_its_end_included() {
+        let s = state();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+        let mut pair = account(7, 0, json!(0));
+        pair[0]["range"] = json!(1500);
+        pair[1]["range"] = json!([0, 1000]);
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair])).await.unwrap();
+        let engine = engines(&s).await[0].clone();
+        let scripts = engine.scan().await.scripts().clone();
+        for i in [0, 1000, 1500] {
+            assert!(scripts.contains(&script_at(&pair[0]["desc"], i)), "receive {i}");
+        }
+        assert!(!scripts.contains(&script_at(&pair[0]["desc"], 1501)), "nothing past its end");
+        assert!(scripts.contains(&script_at(&pair[1]["desc"], 1000)), "change 1000, as Core's [0,1000]");
+        assert!(!scripts.contains(&script_at(&pair[1]["desc"], 1001)));
+        // Once synced, later blocks are checked against the same addresses.
+        engine.resume_from_tip().await;
+        let scripts = engine.scan().await.scripts().clone();
+        assert!(scripts.contains(&script_at(&pair[0]["desc"], 1500)), "still watched once synced");
+        assert!(scripts.contains(&script_at(&pair[1]["desc"], 1000)));
+        // And listdescriptors says so, as Core: [start, end], end included.
+        let list = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false])).await.unwrap();
+        assert_eq!(list["descriptors"][0]["range"], json!([0, 1500]));
+        assert_eq!(list["descriptors"][1]["range"], json!([0, 1000]));
+    }
+
+    #[tokio::test]
+    async fn a_range_given_as_start_and_end_is_reported_as_given() {
+        let s = state();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+        let mut pair = account(7, 0, json!(0));
+        pair[0]["range"] = json!([0, 4000]);
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair])).await.unwrap();
+        let list = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false])).await.unwrap();
+        assert_eq!(list["descriptors"][0]["range"], json!([0, 4000]), "Whirlpool postmix");
+        assert_eq!(list["descriptors"][1]["range"], json!([0, 1000]));
+        let scripts = engines(&s).await[0].scan().await.scripts().clone();
+        assert!(scripts.contains(&script_at(&pair[0]["desc"], 4000)));
+    }
+
+    #[tokio::test]
+    async fn a_wider_range_scans_the_wallet_again_from_its_start_and_a_narrower_one_keeps_it() {
+        let dir = vault_dir("rango-mayor");
+        let mut s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        let start = HashCheckpoint::new(393, <BlockHash as bdk_wallet::bitcoin::hashes::Hash>::hash(b"start"));
+        s.birthday = Some((393, start.hash.to_string()));
+        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+        let mut pair = account(7, 0, json!("now"));
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair])).await.unwrap();
+        let first = engines(&s).await[0].clone();
+        first.resume_from_tip().await;
+        first.apply_update(bdk_wallet::Update::default()).await;
+        assert!(!first.is_recovering());
+
+        pair[0]["range"] = json!(1500);
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair])).await.unwrap();
+        let wider = engines(&s).await[0].clone();
+        assert!(!Arc::ptr_eq(&first, &wider), "scanned again for the wider range");
+        assert!(wider.is_recovering());
+        assert_eq!((wider.start_height(), wider.scan_from()), (393, start), "from its own start");
+        assert!(wider.scan().await.scripts().contains(&script_at(&pair[0]["desc"], 1500)));
+
+        // A narrower one later keeps the wallet, and what is watched.
+        pair[0]["range"] = json!(1200);
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair])).await.unwrap();
+        assert!(Arc::ptr_eq(&wider, &engines(&s).await[0]), "not scanned again");
+        let list = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false])).await.unwrap();
+        assert_eq!(list["descriptors"][0]["range"], json!([0, 1500]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_range_comes_back_after_a_restart_without_scanning_again() {
+        let dir = vault_dir("rango-reinicio");
+        let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        dispatch(&s, None, "createwallet", &json!(["cormorant"])).await.unwrap();
+        let mut pair = account(7, 0, json!(0));
+        pair[0]["range"] = json!(1500);
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair])).await.unwrap();
+        let engine = engines(&s).await[0].clone();
+        engine.resume_from_tip().await;
+        engine.apply_update(bdk_wallet::Update::default()).await;
+        let meta: Value = serde_json::from_str(&std::fs::read_to_string(dir.join(format!("{}.meta.json", engine.id()))).unwrap()).unwrap();
+        assert_eq!(meta["ranges"], json!({"external": [0, 1500], "internal": [0, 1000]}), "{meta}");
+        drop((engine, s));
+
+        let again = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        restore_wallets(&again).await;
+        let back = engines(&again).await[0].clone();
+        assert!(!back.is_recovering(), "synced before: not scanned again");
+        assert!(back.scan().await.scripts().contains(&script_at(&pair[0]["desc"], 1500)));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     #[tokio::test]
@@ -2130,7 +2265,8 @@ mod tests {
             &DESC_A.replace("/0/*", "/1/*"),
             Network::Regtest,
             HashCheckpoint::from_genesis(Network::Regtest),
-            10,
+            crate::engine::TEST_RANGES,
+            None,
             None,
             s.scanner.link(),
         )
