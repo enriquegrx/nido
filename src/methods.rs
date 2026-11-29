@@ -734,28 +734,33 @@ pub async fn dispatch(
             if let (true, Some(headers)) = (engs.is_empty(), &state.headers) {
                 // No wallet engine yet: report the header chain, like a node whose
                 // blocks are its headers, still in initial download while they arrive.
+                // Not at the tip while downloading or with no peer reached, nor when the
+                // tip it reached is over a day old (Core's limit to leave initial download).
                 let (h, hash, downloading) = headers.tip().await;
                 let (time, mediantime) = headers.times(h).await.unwrap_or((0, 0));
                 let genesis_time = headers.times(0).await.map_or(0, |(t, _)| t);
-                let now = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.as_secs());
+                let now = now_secs();
+                let status = headers.status();
+                let behind = status == "stale" && now.saturating_sub(time as u64) > MAX_TIP_AGE_SECS;
+                let ibd = downloading || behind;
                 return Ok(json!({
                     "chain": state.network, "blocks": h, "headers": h,
                     "bestblockhash": hash.to_string(), "difficulty": 1,
                     "time": time, "mediantime": mediantime,
-                    "verificationprogress": if downloading { chain_progress(time, genesis_time, now) } else { 1.0 },
-                    "initialblockdownload": downloading, "pruned": false,
-                    "size_on_disk": 0, "warnings": [],
+                    "verificationprogress": if ibd { chain_progress(time, genesis_time, now) } else { 1.0 },
+                    "initialblockdownload": ibd, "pruned": false,
+                    "size_on_disk": 0, "warnings": [], "header_status": status,
                 }));
             }
             if engs.is_empty() {
+                // Neither header chain nor wallets: nothing known beyond genesis.
                 let (h, hash) = state.stub_tip();
+                let genesis = genesis_block(state.network_kind).header;
                 return Ok(json!({
                     "chain": state.network, "blocks": h, "headers": h, "bestblockhash": hash,
-                    "difficulty": 4.656542373906925e-10, "time": 1296688602, "mediantime": 1296688602,
-                    "verificationprogress": 1.0, "initialblockdownload": false, "pruned": false,
-                    "size_on_disk": 0, "warnings": [],
+                    "difficulty": 1, "time": genesis.time, "mediantime": genesis.time,
+                    "verificationprogress": 0.0, "initialblockdownload": true, "pruned": false,
+                    "size_on_disk": 0, "warnings": [], "header_status": "offline",
                 }));
             }
             let (best_h, best_hash) = reported_tip(state, &engs).await;
@@ -786,6 +791,7 @@ pub async fn dispatch(
                 "pruned": false,
                 "size_on_disk": 0,
                 "warnings": [],
+                "header_status": state.headers.as_ref().map_or("offline", |h| h.status()),
             }))
         }
         // Nido's own: where the scan of each wallet stands, for a graphical client.
@@ -1600,6 +1606,9 @@ pub async fn dispatch(
 
 /// Share of the chain's history covered by a tip mined at `tip_time`, from 0 to 1:
 /// how far it is from genesis towards `now` (unix seconds).
+/// Core stays in initial block download while its tip is older than this.
+const MAX_TIP_AGE_SECS: u64 = 24 * 60 * 60;
+
 fn chain_progress(tip_time: u32, genesis_time: u32, now: u64) -> f64 {
     let span = now.saturating_sub(genesis_time as u64);
     if span == 0 {
@@ -1657,6 +1666,46 @@ mod tests {
     async fn rpc_err(s: &AppState, method: &str, params: Value) -> (i64, String) {
         let e = dispatch(s, None, method, &params).await.unwrap_err();
         (e.code, e.message)
+    }
+
+    #[tokio::test]
+    async fn without_peers_getblockchaininfo_does_not_claim_a_finished_sync() {
+        let genesis = genesis_block(Network::Regtest).block_hash().to_string();
+        let (failed, _) = with_headers(0, crate::headers::SyncState::Failed);
+        for s in [&failed, &state()] {
+            let info = dispatch(s, None, "getblockchaininfo", &json!([])).await.unwrap();
+            assert_eq!(info["blocks"], json!(0));
+            assert_eq!(info["bestblockhash"], json!(genesis));
+            assert_eq!(info["initialblockdownload"], json!(true));
+            assert_eq!(info["verificationprogress"], json!(0.0));
+            assert_eq!(info["header_status"], json!("offline"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_header_chain_left_behind_says_so() {
+        // Mainnet at genesis, marked synced: a tip years old is not a finished sync.
+        let (headers, tx) = crate::headers::HeaderChain::for_test(Network::Bitcoin, &[], crate::headers::SyncState::Synced);
+        std::mem::forget(tx);
+        let mut s = AppState::new("mainnet", "u", "p", vec![], None, None, None);
+        s.headers = Some(headers);
+        let info = dispatch(&s, None, "getblockchaininfo", &json!([])).await.unwrap();
+        assert_eq!(info["header_status"], json!("stale"));
+        assert_eq!(info["initialblockdownload"], json!(true), "older than a day, as Core");
+        assert!(info["verificationprogress"].as_f64().unwrap() < 0.01);
+    }
+
+    #[tokio::test]
+    async fn a_synced_header_chain_still_reports_a_finished_sync() {
+        let (s, chain) = with_headers(5, crate::headers::SyncState::Synced);
+        let info = dispatch(&s, None, "getblockchaininfo", &json!([])).await.unwrap();
+        assert_eq!(info["blocks"], json!(5));
+        assert_eq!(info["headers"], json!(5));
+        assert_eq!(info["bestblockhash"], json!(chain[4].header.block_hash().to_string()));
+        assert_eq!(info["initialblockdownload"], json!(false));
+        assert_eq!(info["verificationprogress"], json!(1.0));
+        assert_eq!(info["header_status"], json!("synced"));
+        assert_eq!(info["warnings"], json!([]));
     }
 
     #[tokio::test]

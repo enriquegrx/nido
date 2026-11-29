@@ -247,6 +247,18 @@ impl HeaderChain {
         *self.state.borrow() == SyncState::Synced
     }
 
+    /// Where the chain stands, for Sparrow and the interface: `syncing` while headers
+    /// download, `offline` when no peer could be reached to download them, `stale` when
+    /// it reached a tip that is too old to be the network's, and `synced`.
+    pub fn status(&self) -> &'static str {
+        match *self.state.borrow() {
+            SyncState::Syncing => "syncing",
+            SyncState::Failed => "offline",
+            SyncState::Synced if !store_tip_is_fresh(&self.store, self.network) => "stale",
+            SyncState::Synced => "synced",
+        }
+    }
+
     /// Hash of the block at `height` in the header chain, if synced that far.
     pub async fn block_hash(&self, height: u32) -> Option<BlockHash> {
         Some(self.read().header_at(height)?.block_hash())
@@ -259,14 +271,15 @@ impl HeaderChain {
         Some((height, store.header_at(height)?, store.tip()))
     }
 
-    /// Height and hash of the tip, and whether the headers are still downloading.
+    /// Height and hash of the tip, and whether the headers have not reached the tip yet
+    /// (still downloading, or no peer reached).
     pub async fn tip(&self) -> (u32, BlockHash, bool) {
         let store = self.read();
         let tip = store.tip();
         // header_at(0) is the genesis header, which is always present.
         let header = store.header_at(tip).or_else(|| store.header_at(0)).expect("genesis header");
         let hash = header.block_hash();
-        (tip, hash, *self.state.borrow() == SyncState::Syncing)
+        (tip, hash, *self.state.borrow() != SyncState::Synced)
     }
 
     /// Time and median time past (median of the last 11 block times, as Core
@@ -406,6 +419,10 @@ async fn follow(
             let synced = *tx.borrow() == SyncState::Synced;
             match event {
                 Event::ChainUpdate(changes) => {
+                    // A peer answered after none could be reached: downloading again.
+                    if *tx.borrow() == SyncState::Failed {
+                        let _ = tx.send(SyncState::Syncing);
+                    }
                     let new = match &changes {
                         BlockHeaderChanges::Connected(_) => 1,
                         BlockHeaderChanges::Reorganized { accepted, .. } => accepted.len() as u64,
@@ -632,6 +649,20 @@ mod tests {
         assert_eq!(floor_checkpoint("tr(xpub/0/*)", Network::Bitcoin), HashCheckpoint::taproot_activation());
         assert_eq!(floor_checkpoint("pkh(xpub/0/*)", Network::Bitcoin), HashCheckpoint::from_genesis(Network::Bitcoin));
         assert_eq!(floor_checkpoint("tr(tpub/0/*)", Network::Signet), HashCheckpoint::from_genesis(Network::Signet));
+    }
+
+    #[tokio::test]
+    async fn a_header_chain_tells_offline_and_behind_apart_from_synced() {
+        let (offline, _tx) = HeaderChain::for_test(Network::Regtest, &[], SyncState::Failed);
+        assert_eq!(offline.status(), "offline");
+        assert!(offline.tip().await.2, "no peer reached: still downloading, not at the tip");
+        let (syncing, _tx) = HeaderChain::for_test(Network::Regtest, &[], SyncState::Syncing);
+        assert_eq!((syncing.status(), syncing.tip().await.2), ("syncing", true));
+        // Mainnet stopped at genesis: synced once, but the tip is years old.
+        let (behind, _tx) = HeaderChain::for_test(Network::Bitcoin, &[], SyncState::Synced);
+        assert_eq!(behind.status(), "stale");
+        let (synced, _tx) = HeaderChain::for_test(Network::Regtest, &[], SyncState::Synced);
+        assert_eq!((synced.status(), synced.tip().await.2), ("synced", false));
     }
 
     #[tokio::test]
