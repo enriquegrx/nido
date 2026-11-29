@@ -42,6 +42,10 @@ jobs:
           31.1 b80d9c3e04da78fb6f0569685673418cf686fadba9042d926d13fb87ff503f9e
           32.1 61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963
           VERSIONS
+      - name: Check hybrid Tor routes with the built service and Bitcoin Core 32.1
+        run: |
+          python3 scripts/test-tor-routing-regtest.py target/debug/neutrino \
+            bin/bitcoin-32.1/bin/bitcoind
       - name: Exercise the Electrum 4.8.4 wallet with Bitcoin Core 32.1
         shell: bash
         working-directory: ${{ runner.temp }}
