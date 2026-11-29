@@ -2,6 +2,8 @@
 
 La auditoría partió de Nido `1d061d4` (0.1.3-beta) y Kyoto `0349750` de Semilla Bitcoin. Esta propuesta reúne las correcciones del servicio, el servidor local para Electrum, la actividad de las transacciones y las actualizaciones de Kyoto y Arti. Nido sigue siendo un cliente ligero. Kyoto obtiene cabeceras, filtros y bloques de los nodos Bitcoin. Arti proporciona Tor integrado. Bitcoin Core sirve de referencia para comprobar el comportamiento de Nido en regtest. [Nido de partida](https://git.semillabitcoin.com/semillabitcoin/nido/commit/1d061d4c03d109e5ccb2bfeedf349f7bfeabc8f6) · [Kyoto de partida](https://git.semillabitcoin.com/semillabitcoin/kyoto/commit/034975094dfc3c14fced742127bd25cf01ccb144)
 
+El informe del 28 de noviembre reúne la evidencia inicial, el impacto y los criterios de aceptación de cada hallazgo. [Auditoría inicial de Nido y Kyoto](auditoria-inicial.md)
+
 ## Cambios para quien usa Nido
 
 | Mejora | Qué cambia y cómo comprobarlo |
