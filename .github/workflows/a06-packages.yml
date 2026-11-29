@@ -1,0 +1,129 @@
+name: A06 packaged network routes
+on:
+  workflow_dispatch:
+    inputs:
+      package_sha:
+        description: Full commit SHA that produced the packages in this repository
+        required: true
+        type: string
+  push:
+    branches: ["ensayo/a06-paquetes-*"]
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  routes:
+    name: Routes from ${{ matrix.artifact }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-24.04
+            artifact: nido-deb-amd64
+            workflow: deb.yml
+          - os: ubuntu-24.04
+            artifact: nido-app-linux
+            workflow: app.yml
+          - os: macos-15
+            artifact: nido-app-macos-dmg
+            workflow: app.yml
+          - os: windows-2025
+            artifact: nido-app-windows
+            workflow: app.yml
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Download the package from this repository at the requested commit
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISPATCH_SHA: ${{ inputs.package_sha }}
+          WORKFLOW: ${{ matrix.workflow }}
+          ARTIFACT: ${{ matrix.artifact }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_EVENT_NAME" == workflow_dispatch ]]; then
+            sha=$DISPATCH_SHA
+          else
+            sha=${GITHUB_REF_NAME#ensayo/a06-paquetes-}
+          fi
+          [[ $sha =~ ^[0-9a-f]{40}$ ]] || { echo 'Expected a full lowercase commit SHA' >&2; exit 1; }
+          api="repos/$GITHUB_REPOSITORY/actions"
+          runs=$(gh api --paginate "$api/workflows/$WORKFLOW/runs?head_sha=$sha&per_page=100" \
+            --jq '.workflow_runs[] | select(.head_repository.id == .repository.id and (.event == "push" or .event == "workflow_dispatch")) | .id')
+          for run in $runs; do
+            match=$(gh api "$api/runs/$run/artifacts?per_page=100" | jq -r --arg name "$ARTIFACT" --arg sha "$sha" \
+              '.artifacts[] | select(.name == $name and (.expired | not) and .workflow_run.head_sha == $sha and .workflow_run.head_repository_id == .workflow_run.repository_id) | "\(.id) \(.digest)"')
+            [[ -n $match ]] || continue
+            read -r id digest <<< "$match"
+            [[ $id =~ ^[0-9]+$ && $digest =~ ^sha256:[0-9a-f]{64}$ ]] || exit 1
+            echo "Checking $ARTIFACT at $sha from $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$run (artifact $id)"
+            gh api "$api/artifacts/$id/zip" > package.zip
+            hash=(sha256sum)
+            if [[ $RUNNER_OS == macOS ]]; then hash=(shasum -a 256); fi
+            echo "${digest#sha256:}  package.zip" | "${hash[@]}" -c -
+            unzip -q package.zip -d package
+            exit 0
+          done
+          echo "No unexpired $ARTIFACT from $WORKFLOW at commit $sha" >&2
+          exit 1
+      - name: Verify Core 32.1 and capture regtest traffic from the packaged service
+        shell: bash
+        run: |
+          set -euo pipefail
+          # SHA256SUMS at https://bitcoincore.org/bin/bitcoin-core-32.1/
+          case "$RUNNER_OS/$RUNNER_ARCH" in
+            Linux/X64) build=x86_64-linux-gnu.tar.gz; checksum=61545c17c3120fb7412f896d248b11993af04ec8817aad3649c55b2afb044963 ;;
+            macOS/ARM64) build=arm64-apple-darwin.tar.gz; checksum=cd3dcdacb4ff861e862b2d7df4786ecef66472e2468dca1673a70dd761e064e7 ;;
+            macOS/X64) build=x86_64-apple-darwin.tar.gz; checksum=53b1e6ffd92843ca82ef4a737d7a53cb0a9fab15816a417a41f12fc954071447 ;;
+            Windows/X64) build=win64.zip; checksum=b5b0c2cd007d69e96880907c79f9ae19ae82728f95fc8c923b4a07dab795b45d ;;
+            *) echo "Unsupported Core architecture $RUNNER_OS/$RUNNER_ARCH" >&2; exit 1 ;;
+          esac
+          archive="bitcoin-32.1-$build"
+          curl -fsSL --retry 3 "https://bitcoincore.org/bin/bitcoin-core-32.1/$archive" -o "$archive"
+          hash=(sha256sum)
+          if [[ $RUNNER_OS == macOS ]]; then hash=(shasum -a 256); fi
+          echo "$checksum  $archive" | "${hash[@]}" -c -
+          core=bitcoin-32.1/bin/bitcoind
+          py=python3
+          shopt -s nullglob
+          case "$RUNNER_OS" in
+            Linux)
+              debs=(package/*.deb package/deb/*.deb)
+              [[ ${#debs[@]} == 1 ]] || { echo "Expected one Debian package" >&2; exit 1; }
+              dpkg-deb -x "${debs[0]}" extracted
+              nido=extracted/usr/bin/nido
+              ;;
+            macOS)
+              dmgs=(package/*.dmg)
+              [[ ${#dmgs[@]} == 1 ]] || { echo "Expected one DMG" >&2; exit 1; }
+              mkdir mounted
+              hdiutil attach "${dmgs[0]}" -nobrowse -readonly -mountpoint "$PWD/mounted"
+              trap 'hdiutil detach "$PWD/mounted"' EXIT
+              nido=mounted/Nido.app/Contents/MacOS/nido
+              ;;
+            Windows)
+              py=python
+              core+=.exe
+              # MSI administrative extraction writes the actual install layout.
+              pwsh -NoProfile -Command '
+                $ErrorActionPreference = "Stop"
+                $msi = @(Get-ChildItem package -Recurse -File -Filter *.msi)
+                if ($msi.Count -ne 1) { throw "Expected one MSI" }
+                $dest = Join-Path $PWD extracted
+                $p = Start-Process msiexec.exe -ArgumentList "/a `"$($msi[0].FullName)`" /qn TARGETDIR=`"$dest`"" -Wait -PassThru
+                if ($p.ExitCode -ne 0) { throw "MSI extraction failed ($($p.ExitCode))" }
+                $service = @(Get-ChildItem $dest -Recurse -File -Filter nido.exe)
+                if ($service.Count -ne 1) { throw "Expected one Nido service" }
+                Copy-Item $service[0].FullName service.exe'
+              nido=service.exe
+              ;;
+          esac
+          if [[ $archive == *.zip ]]; then unzip -q "$archive" "$core"; else tar -xzf "$archive" "$core"; fi
+          "${hash[@]}" "$nido"
+          "$py" scripts/test-tor-routing-regtest.py "$nido" "$core"
