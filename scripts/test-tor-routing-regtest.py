@@ -3,9 +3,11 @@
 
 Usage: python3 scripts/test-tor-routing-regtest.py PATH_TO_NIDO_SERVICE PATH_TO_BITCOIND
        Add --service-defaults EXTRACTED_ETC_DEFAULT_NIDO for the Debian system service.
+       Or use --onion-service PATH_TO_TOR for a separate, live own-node onion test.
 
 Exercise the desktop's hybrid policy with Arti unavailable and a direct control on separate
-regtest chains. Only the temporary node records messages. This test does not use public Tor.
+regtest chains. Only the temporary node records messages. The optional own-node test contacts
+the public Tor network and publishes a temporary onion for this private regtest peer only.
 """
 import argparse
 import base64
@@ -39,7 +41,7 @@ def allocate_ports(count):
         return [sock.getsockname()[1] for sock in sockets]
 
 
-def wait(label, check, process, timeout=60):
+def wait(label, check, process, timeout=60, interval=.2):
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         require(process.poll() is None, f"Service exited waiting for {label}")
@@ -49,7 +51,7 @@ def wait(label, check, process, timeout=60):
             result = None
         if result:
             return result
-        time.sleep(.2)
+        time.sleep(interval)
     raise RuntimeError(f"Timed out waiting for {label}")
 
 
@@ -118,13 +120,13 @@ def inventories(payload):
         yield kind, payload[pos + 4:pos + 36][::-1].hex()
 
 
-def check_capture(directory, block_hash, txid, wtxid, hybrid):
+def check_capture(directory, block_hash, txid, wtxid, mode):
     received = list(messages(directory, "recv"))
     commands = collections.Counter(cmd for cmd, _ in received)
     require(all(commands[name] for name in ("getheaders", "getcfheaders", "getcfilters")),
-            f"Missing direct sync traffic: {commands}")
+            f"Missing sync traffic at the fixture peer: {commands}")
     filters = [payload[1:33][::-1].hex() for cmd, payload in messages(directory, "sent") if cmd == "cfilter"]
-    require(block_hash in filters, "The direct peer never delivered the filter for the wallet payment")
+    require(block_hash in filters, "The peer never delivered the filter for the wallet payment")
     requested = [item for cmd, payload in received if cmd == "getdata" for item in inventories(payload)]
     announced = [item for cmd, payload in received if cmd == "inv" for item in inventories(payload)]
     block_requests = sum(kind in (2, 3, 4) and hash_ == block_hash for kind, hash_ in requested)
@@ -133,12 +135,13 @@ def check_capture(directory, block_hash, txid, wtxid, hybrid):
                for cmd, payload in received if cmd == "tx"]
     tx_messages = sum(digest in (txid, wtxid) for digest in digests)
     tx_announced = any(hash_ in (txid, wtxid) for _, hash_ in announced)
-    if hybrid:
+    if mode == "hybrid":
         require(not block_requests and not tx_announced and not tx_messages,
                 "The direct peer saw the protected block request or transaction")
     else:
-        require(block_requests and tx_messages, "Direct control failed to observe both protected objects")
-    print(f"{'Hybrid, Arti failed' if hybrid else 'Direct control'}: "
+        require(block_requests and tx_messages, "The peer did not receive both the wallet block request and the transaction")
+    label = {"hybrid": "Hybrid, Arti failed", "direct": "Direct control", "onion": "Own node over live onion"}[mode]
+    print(f"{label}: "
           f"getheaders={commands['getheaders']} getcfheaders={commands['getcfheaders']} "
           f"getcfilters={commands['getcfilters']} "
           f"matching_block_getdata={block_requests} matching_tx={tx_messages}", flush=True)
@@ -154,7 +157,28 @@ def routing_args_from_defaults(path):
     return args
 
 
-def run(root, binary, bitcoind, hybrid, service_args=None):
+@contextlib.contextmanager
+def own_onion(tor, peer_port, root, env):
+    # The Bitcoin peer and both RPCs stay on loopback; only this temporary onion offers P2P.
+    service = root / "onion-service"
+    service.mkdir(mode=0o700)
+    directory = root / "onion-state"
+    directory.mkdir(mode=0o700)
+    config = root / "torrc"
+    log = root / "tor.log"
+    config.write_text(f'SocksPort 0\nDataDirectory "{directory}"\nHiddenServiceDir "{service}"\n'
+                      f'HiddenServicePort 18444 127.0.0.1:{peer_port}\nLog notice file "{log}"\n')
+    with launch([tor, "-f", config], env, root) as proc:
+        wait("onion service bootstrap", lambda: log.exists() and "Bootstrapped 100%" in log.read_text(errors="replace"),
+             proc, timeout=240, interval=1)
+        host = (service / "hostname").read_text().strip()
+        require(len(host) == 62 and host.endswith(".onion"), "Invalid fixture onion hostname")
+        print("Tor bootstrap complete; isolated onion peer configured", flush=True)
+        yield {"host": host, "port": 18444}
+
+
+def run(root, binary, bitcoind, mode, service_args=None, tor=None):
+    hybrid = mode == "hybrid"
     # Separate datadirs, secrets, loopback ports and captures for each mode.
     root.mkdir()
     secret = secrets.token_hex(24)
@@ -188,7 +212,7 @@ def run(root, binary, bitcoind, hybrid, service_args=None):
         (data / "nodo-propio.json").write_text(json.dumps({
             "preferred": {"host": "127.0.0.1", "port": peer_port}, "saved": [],
         }))
-        if not hybrid:
+        if mode == "direct":
             (base / "tor").write_text("0\n")
             (base / "tx-tor").write_text("0\n")
         tor_home, log_path = base, data / "nido.log"
@@ -203,12 +227,13 @@ def run(root, binary, bitcoind, hybrid, service_args=None):
         "discover=0\ndnsseed=0\nfixedseeds=0\nlisten=1\nlistenonion=0\n"
         f"fallbackfee=0.0001\nrpcuser=test\nrpcpassword={secret}\n[regtest]\nconnect=0\n"
         f"port={peer_port}\nbind=127.0.0.1:{peer_port}\nrpcbind=127.0.0.1\nrpcport={core_port}\n")
-    if sys.platform == "darwin":
+    if sys.platform == "darwin" and tor is None:
         command[:0] = ["/usr/bin/sandbox-exec", "-p", '(version 1)(allow default)(deny network-outbound)'
                         '(allow network-outbound (remote ip "localhost:*"))']
-    with launch([bitcoind, f"-datadir={core_dir}"], env, root) as core_proc:
+    with contextlib.ExitStack() as stack:
+        core_proc = stack.enter_context(launch([bitcoind, f"-datadir={core_dir}"], env, root))
         wait("Core RPC", lambda: core("getblockchaininfo"), core_proc)
-        if hybrid:
+        if mode != "direct":
             print("Bitcoin Core:", core("getnetworkinfo")["subversion"], flush=True)
         for name in ("miner", "signer"):
             core("createwallet", [name])
@@ -225,9 +250,16 @@ def run(root, binary, bitcoind, hybrid, service_args=None):
         decoded = core("decoderawtransaction", [raw])
         txid, wtxid = decoded["txid"], decoded["hash"]
         require(core("testmempoolaccept", [[raw]])[0]["allowed"], "Fixture transaction is not spendable")
+        if tor is not None:
+            require(peer_port != 18444, "Fixture loopback port must differ from the onion virtual port")
+            onion = stack.enter_context(own_onion(tor, peer_port, root, env))
+            (data / "nodo-propio.json").write_text(json.dumps({"exclusive": onion, "saved": []}))
         with launch(command, env, root) as proc:
             info = wait("Nido RPC", lambda: nido("getappinfo"), proc)
-            require(info["tor"]["level"] == ("all" if hybrid else "clearnet"), "Unexpected Tor mode")
+            expected = {"hybrid": "all", "direct": "clearnet", "onion": "own_node"}[mode]
+            require(info["tor"]["level"] == expected, "Unexpected Tor mode")
+            if tor is not None:
+                require(info["node"] == onion and info["tor"]["proxy"], "Expected the exclusive onion over embedded Arti")
             if hybrid:
                 require(info["tor"]["state"] == "failed", "Arti did not fail as requested")
             nido("createwallet", ["capture"])
@@ -241,26 +273,35 @@ def run(root, binary, bitcoind, hybrid, service_args=None):
                 nido("sendrawtransaction", [raw], "capture", error=-25)
                 require(txid not in core("getrawmempool"), "Protected transaction reached the peer")
             else:
-                wait("wallet funding", lambda: any(s["balance_sat"] > 0 for s in nido("getscanstatus")), proc)
+                started = time.monotonic()
+                wait("wallet funding", lambda: any(s["balance_sat"] == 100_000_000 for s in nido("getscanstatus")),
+                     proc, timeout=300 if tor is not None else 60, interval=1)
+                if tor is not None:
+                    protocols = sorted({peer["transport_protocol_type"] for peer in core("getpeerinfo")})
+                    print(f"Wallet recovered 100000000 regtest sat in {time.monotonic() - started:.0f}s; "
+                          f"peer transports: {protocols}", flush=True)
                 require(nido("sendrawtransaction", [raw], "capture") == txid, "Wrong relayed txid")
-                wait("direct transaction in peer mempool", lambda: txid in core("getrawmempool"), proc)
+                wait("signed transaction in peer mempool", lambda: txid in core("getrawmempool"), proc)
             nido("stop")
             proc.wait(timeout=15)
         core("stop")
         core_proc.wait(timeout=20)
-    check_capture(core_dir / "regtest/message_capture", block_hash, txid, wtxid, hybrid)
+    check_capture(core_dir / "regtest/message_capture", block_hash, txid, wtxid, mode)
 
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("binary", type=Path, help="Nido service executable extracted from the package")
     parser.add_argument("bitcoind", type=Path, help="Bitcoin Core regtest executable")
-    parser.add_argument("--service-defaults", type=Path, help="etc/default/nido extracted from the Debian service package")
+    options = parser.add_mutually_exclusive_group()
+    options.add_argument("--onion-service", type=Path, help="Tor daemon for the live own-node .onion scenario")
+    options.add_argument("--service-defaults", type=Path, help="etc/default/nido extracted from the Debian service package")
     args = parser.parse_args()
     service_args = routing_args_from_defaults(args.service_defaults) if args.service_defaults else None
+    tor = args.onion_service.resolve(strict=True) if args.onion_service else None
     binary, bitcoind = args.binary.resolve(strict=True), args.bitcoind.resolve(strict=True)
     print("Nido service SHA-256:", hashlib.sha256(binary.read_bytes()).hexdigest(), flush=True)
     with tempfile.TemporaryDirectory(prefix="nido-routing-") as temp:
         print("Mode:", "system service " + " ".join(service_args) if service_args else "desktop", flush=True)
-        for mode in ("hybrid", "direct"):
-            run(Path(temp) / mode, binary, bitcoind, mode == "hybrid", service_args)
+        for mode in (("onion",) if tor is not None else ("hybrid", "direct")):
+            run(Path(temp) / mode, binary, bitcoind, mode, service_args, tor)
