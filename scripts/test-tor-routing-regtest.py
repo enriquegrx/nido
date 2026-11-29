@@ -165,10 +165,11 @@ def own_onion(tor, peer_port, root, env):
     directory = root / "onion-state"
     directory.mkdir(mode=0o700)
     config = root / "torrc"
-    log = root / "tor.log"
-    config.write_text(f'SocksPort 0\nDataDirectory "{directory}"\nHiddenServiceDir "{service}"\n'
-                      f'HiddenServicePort 18444 127.0.0.1:{peer_port}\nLog notice file "{log}"\n')
-    with launch([tor, "-f", config], env, root) as proc:
+    log = root / "process.log"
+    config.write_text("SocksPort 0\nLog notice stdout\n")
+    command = [tor, "-f", config, "--DataDirectory", directory, "--HiddenServiceDir", service,
+               "--HiddenServicePort", f"18444 127.0.0.1:{peer_port}"]
+    with launch(command, env, root) as proc:
         wait("onion service bootstrap", lambda: log.exists() and "Bootstrapped 100%" in log.read_text(errors="replace"),
              proc, timeout=240, interval=1)
         host = (service / "hostname").read_text().strip()
