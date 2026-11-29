@@ -106,7 +106,7 @@ jobs:
               [[ ${#dmgs[@]} == 1 ]] || { echo "Expected one DMG" >&2; exit 1; }
               mkdir mounted
               hdiutil attach "${dmgs[0]}" -nobrowse -readonly -mountpoint "$PWD/mounted"
-              trap 'hdiutil detach "$PWD/mounted"' EXIT
+              trap 'hdiutil detach "$PWD/mounted" || hdiutil detach -force "$PWD/mounted"' EXIT
               nido=mounted/Nido.app/Contents/MacOS/nido
               ;;
             Windows)
