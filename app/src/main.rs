@@ -19,7 +19,7 @@ mod appimage;
 mod links;
 
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpStream};
+use std::net::TcpStream;
 use std::process::{Child, Command, Stdio};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
@@ -172,9 +172,7 @@ fn ask_to_stop(nido: &Nido) {
     else {
         return;
     };
-    let Ok(mut stream) =
-        TcpStream::connect_timeout(&SocketAddr::from(addr), Duration::from_secs(2))
-    else {
+    let Ok(mut stream) = TcpStream::connect_timeout(&addr, Duration::from_secs(2)) else {
         return;
     };
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
