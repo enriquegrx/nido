@@ -10,6 +10,7 @@
 
 mod desktop;
 mod cbf_probe;
+mod data_lock;
 mod engine;
 mod filter_store;
 mod header_store;
@@ -206,6 +207,34 @@ fn opens_browser(args: &Args, terminal: bool) -> bool {
     !args.no_browser && (args.app || terminal)
 }
 
+/// Set for the Nido that one switching network starts: it waits for that one to let go.
+const RESTARTED: &str = "NIDO_RESTARTED";
+
+/// Hold the dirs this Nido writes for it alone: the app's folder, which covers every network
+/// and the password, and the data dir when it lies outside. Another Nido holding one is an
+/// error that says so; until `wait` passes, it is waited for.
+fn hold_data(args: &Args, wait: std::time::Duration) -> Result<Vec<std::fs::File>, String> {
+    let mut dirs: Vec<&std::path::Path> = args.base.iter().map(PathBuf::as_path).collect();
+    if let Some(data) = args.data_dir.as_deref().filter(|d| !args.base.as_ref().is_some_and(|b| d.starts_with(b))) {
+        dirs.push(data);
+    }
+    let until = std::time::Instant::now() + wait;
+    dirs.into_iter()
+        .map(|dir| loop {
+            match data_lock::acquire(dir) {
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock && std::time::Instant::now() < until => {
+                    std::thread::sleep(std::time::Duration::from_millis(100));
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                    break Err(format!("Ya hay otro Nido en marcha con los datos de {}: ciérralo antes de abrir este.", dir.display()));
+                }
+                Err(e) => break Err(format!("Nido no puede usar los datos de {}: {e}", dir.display())),
+                Ok(file) => break Ok(file),
+            }
+        })
+        .collect()
+}
+
 fn new_secret() -> String {
     let mut bytes = [0u8; 24];
     getrandom::fill(&mut bytes).expect("no randomness for a secret");
@@ -221,7 +250,6 @@ async fn main() {
         std::env::args_os().collect()
     };
     let args = with_app_defaults(Args::parse_from(&argv), |k| std::env::var(k).ok());
-    logs::init(args.data_dir.as_deref(), args.app);
 
     let configured: Vec<IpAddr> = args
         .peers
@@ -239,8 +267,9 @@ async fn main() {
     let listener = match tokio::net::TcpListener::bind(&addr).await {
         Ok(listener) => listener,
         // Opened again while running: show the running one instead of failing.
+        // Its data is not touched: not even its log.
         Err(e) if args.app && e.kind() == std::io::ErrorKind::AddrInUse => {
-            tracing::info!(target: crate::logs::SAFE, "Nido ya está en marcha en {addr}: abro su pestaña");
+            eprintln!("Nido ya está en marcha en {addr}: abro su pestaña");
             if !args.no_browser {
                 desktop::open(&url);
             }
@@ -248,6 +277,14 @@ async fn main() {
         }
         Err(e) => panic!("cannot bind {addr}: {e}"),
     };
+    // Then the data, before anything is read or written there: a second Nido on another port
+    // leaves without touching it. The one a network switch starts waits for the one before.
+    let wait = std::time::Duration::from_secs(if std::env::var_os(RESTARTED).is_some() { 10 } else { 0 });
+    let _held = hold_data(&args, wait).unwrap_or_else(|e| {
+        eprintln!("{e}");
+        std::process::exit(1);
+    });
+    logs::init(args.data_dir.as_deref(), args.app);
 
     // The app with its own window waits for this line to know where to point its window.
     if args.app {
@@ -418,7 +455,7 @@ async fn main() {
     // On its own (Nido.app, Nido.exe): start again the same way, on the chosen network.
     // The interface moves its tab to the new address itself.
     let exe = std::env::current_exe().expect("nido's own path");
-    if let Err(e) = std::process::Command::new(exe).args(restart_args(&argv)).env("NIDO_UI_TOKEN", &secret).spawn() {
+    if let Err(e) = std::process::Command::new(exe).args(restart_args(&argv)).env("NIDO_UI_TOKEN", &secret).env(RESTARTED, "1").spawn() {
         tracing::warn!(target: crate::logs::SAFE, "no se pudo volver a arrancar Nido: {e}");
     }
     std::process::exit(0);
@@ -427,6 +464,31 @@ async fn main() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_nido_with_the_same_data_is_told_and_another_dir_is_free() {
+        let root = std::env::temp_dir().join(format!("nido-datos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let with = |dir: &str| Args::try_parse_from(["nido", "--data-dir", root.join(dir).to_str().unwrap()]).unwrap();
+        let first = hold_data(&with("a"), std::time::Duration::ZERO).unwrap();
+        let err = hold_data(&with("a"), std::time::Duration::from_millis(300)).unwrap_err();
+        assert_eq!(err, format!("Ya hay otro Nido en marcha con los datos de {}: ciérralo antes de abrir este.", root.join("a").display()));
+        let other = hold_data(&with("b"), std::time::Duration::ZERO).expect("another data dir is free");
+        drop(first);
+        hold_data(&with("a"), std::time::Duration::ZERO).expect("free once the first is gone");
+
+        // The app holds its folder, which covers every network's data and the password.
+        let mut app = with("app/mainnet");
+        app.base = Some(root.join("app"));
+        let held = hold_data(&app, std::time::Duration::ZERO).unwrap();
+        assert_eq!(held.len(), 1);
+        assert!(root.join("app").join(data_lock::NAME).exists());
+        let mut signet = with("app/signet");
+        signet.base = Some(root.join("app"));
+        assert!(hold_data(&signet, std::time::Duration::ZERO).is_err(), "the same folder on another network");
+        drop((held, other));
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn app_mode_keeps_the_data_in_the_users_folder_and_opens_the_browser() {
