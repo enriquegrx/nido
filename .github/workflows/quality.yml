@@ -1,7 +1,8 @@
 name: Quality
 on:
   push:
-    branches: [main, mejoras, "aporte/**"]
+    branches: [main, mejoras, "aporte/**", "ensayo/a[0-9]*"]
+    paths-ignore: ["docs/**", "**/*.md"]
   pull_request:
 permissions:
   contents: read
@@ -56,3 +57,21 @@ jobs:
           chmod +x "$image"
           "./$image" --appimage-extract >/dev/null
           python3 "$GITHUB_WORKSPACE/scripts/test-electrum-regtest.py"
+      - name: Exercise Tor with the updated SSH dependencies on Linux
+        if: github.ref == 'refs/heads/ensayo/a09-curvas-ssh'
+        run: bash scripts/test-tor-live.sh
+
+  tor-windows:
+    if: github.ref == 'refs/heads/ensayo/a09-curvas-ssh'
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: dtolnay/rust-toolchain@df2a88e9fe4098bad09cb42c3dec7187f15861fc
+        with:
+          toolchain: 1.100.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+      - run: cargo build --locked --bin neutrino
+      - name: Exercise Tor with fresh and reused caches
+        shell: pwsh
+        run: ./scripts/test-tor-live-windows.ps1

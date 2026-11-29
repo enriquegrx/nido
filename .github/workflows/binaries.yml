@@ -7,9 +7,8 @@ on:
   workflow_dispatch:
   workflow_call:
   push:
-    # Also when the code or the packaging changes on a branch, so what only breaks on macOS
-    # or Windows shows up: workflow_dispatch only runs from main.
-    branches: ["**"]
+    # Audit branches run targeted tests. Packages can still be built explicitly.
+    branches-ignore: ["aporte/**", "ensayo/a[0-9]*"]
     paths:
       - ".github/workflows/binaries.yml"
       - "packaging/macos/**"

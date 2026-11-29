@@ -6,8 +6,8 @@ on:
   workflow_dispatch:
   workflow_call:
   push:
-    # Also when the packaging changes on a branch: workflow_dispatch only runs from main.
-    branches: ["**"]
+    # Audit branches run targeted tests. Packages can still be built explicitly.
+    branches-ignore: ["aporte/**", "ensayo/a[0-9]*"]
     paths: ["packaging/**", "vendor/**", "Cargo.toml", "Cargo.lock", ".github/workflows/deb.yml"]
 
 permissions:

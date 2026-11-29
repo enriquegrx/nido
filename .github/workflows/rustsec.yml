@@ -2,6 +2,7 @@ name: RustSec
 
 on:
   push:
+    paths-ignore: ["docs/**", "**/*.md"]
   pull_request:
   schedule:
     - cron: "19 6 * * 1"
