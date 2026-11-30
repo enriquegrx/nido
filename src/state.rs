@@ -48,6 +48,8 @@ pub struct AppState {
     pub socks5: Option<SocketAddr>,
     /// Nido's own Tor, in Tor mode (`--tor`, or the app's choice).
     pub tor: Option<Arc<crate::tor::Tor>>,
+    /// Embedded Tor carrying all traffic to the single selected Bitcoin peer.
+    pub strict_tor: Option<Arc<crate::tor::Tor>>,
     /// Without Tor mode, Nido's own Tor for the transactions sent only (unless the user
     /// chose clearnet with `--tx-clearnet` or in the app, gave a proxy, or is on regtest).
     pub tx_tor: Option<Arc<crate::tor::Tor>>,
@@ -166,6 +168,7 @@ impl AppState {
             desktop: None,
             restart: std::sync::atomic::AtomicBool::new(false),
             tor: None,
+            strict_tor: None,
             tx_tor: None,
             system_tor: None,
             tails: None,

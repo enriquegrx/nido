@@ -1,6 +1,43 @@
 Nido includes third-party software. Their licenses and notices follow.
 Nido itself is MIT licensed: see LICENSE.
 
+Tor exit relay country data
+
+The embedded IPv4 and IPv6 location data are from the IPFire Project's
+Location Database (https://location.ipfire.org/), licensed under Creative
+Commons Attribution-ShareAlike 4.0 International:
+https://creativecommons.org/licenses/by-sa/4.0/
+
+Tor converted the IPFire export using geoip-db-tool. Nido redistributes the
+database packaged by Arti's tor-geoip-db without modifying the data.
+Source and export metadata: https://gitlab.torproject.org/tpo/core/tor-geoip-db
+
+Circle Flags · local exit country icons
+https://github.com/HatScripts/circle-flags/tree/379588b5da95482d6bbf10bd45644a35b0609ea6
+The unmodified two-letter flag designs are arranged in src/ui/exit-flags.png, at 32 px per cell. Columns and rows use the first and second letters respectively, in alphabetical order.
+
+# MIT License
+
+Copyright (c) 2026 HatScripts
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
+
 ================================================================================
 nido (the RPC server)
 ================================================================================
@@ -2468,6 +2505,38 @@ CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
 OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
 IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
 DEALINGS IN THE SOFTWARE.
+
+--------------------------------------------------------------------------------
+MIT License (MIT)
+
+Used by:
+- neutrino 0.1.3-beta
+
+Circle Flags · local exit country icons
+https://github.com/HatScripts/circle-flags/tree/379588b5da95482d6bbf10bd45644a35b0609ea6
+The unmodified two-letter flag designs are arranged in src/ui/exit-flags.png, at 32 px per cell. Columns and rows use the first and second letters respectively, in alphabetical order.
+
+# MIT License
+
+Copyright (c) 2026 HatScripts
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in all
+copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
+SOFTWARE.
 
 --------------------------------------------------------------------------------
 MIT License (MIT)
@@ -7267,6 +7336,8 @@ Used by:
 - tor-dircommon 0.48.0 <https://gitlab.torproject.org/tpo/core/arti.git/>
 - tor-error 0.48.0 <https://gitlab.torproject.org/tpo/core/arti.git/>
 - tor-general-addr 0.48.0 <https://gitlab.torproject.org/tpo/core/arti.git/>
+- tor-geoip-db 0.1.1 <https://gitlab.torproject.org/tpo/core/tor-geoip-db>
+- tor-geoip 0.48.0 <https://gitlab.torproject.org/tpo/core/arti.git/>
 - tor-guardmgr 0.48.0 <https://gitlab.torproject.org/tpo/core/arti.git/>
 - tor-hsclient 0.48.0 <https://gitlab.torproject.org/tpo/core/arti.git/>
 - tor-hscrypto 0.48.0 <https://gitlab.torproject.org/tpo/core/arti.git/>

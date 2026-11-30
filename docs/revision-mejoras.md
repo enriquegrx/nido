@@ -17,6 +17,14 @@ El informe del 28 de noviembre reúne la evidencia inicial, el impacto y los cri
 
 Las opciones de conexión, los tipos de cartera admitidos y las condiciones de uso de un nodo podado se detallan en la guía. [Guía de Nido](../README.md)
 
+### País del relé de salida de Tor
+
+En la interfaz clásica, la bandera identifica el país aproximado del último relé del circuito que Arti está usando para una conexión pública. Nido consulta localmente la base de IPFire que distribuye Tor. La búsqueda de país y la carga de los iconos funcionan sin peticiones a servidores de geolocalización, «cuál es mi IP» o imágenes de terceros. Si las direcciones conocidas del relé apuntan a distintos países, la interfaz indica que el país es desconocido. [Datos geográficos de Tor](https://gitlab.torproject.org/tpo/core/tor-geoip-db) · [IPFire Location](https://www.ipfire.org/location/)
+
+Puede haber varios países a la vez. Cada bandera desaparece al cerrarse la última conexión que usa una salida de ese país. Los destinos `.onion` se indican por separado, ya que su circuito termina dentro de Tor. Si se utiliza un proxy externo, Nido indica que no puede verificar la ruta.
+
+En una prueba con un perfil desechable de macOS, Arti abrió una conexión TLS pública y reconoció un relé de salida en Alemania. Al abrir simultáneamente un servicio `.onion`, Nido conservó una salida alemana y contó una conexión onion. Al cerrar ambas, los contadores volvieron a cero. En Chromium y WKWebView también se comprobaron varios países, el modo privado, el bloqueo, la caída de la RPC y la carga de banderas con las peticiones a terceros bloqueadas. [Prueba de interfaz](../scripts/test-ui-tor-routes.mjs)
+
 ## Seguimiento de los 16 hallazgos
 
 Hay 15 hallazgos con una corrección verificada. A14 sigue parcialmente abierto hasta que el equipo habilite los controles en Forgejo. «Corregido» indica que se modificó la causa del defecto y que hay una prueba dirigida de su comportamiento. «Parcial» señala una comprobación relevante que falta, una incidencia relacionada que persiste o una medida que debe aplicar el administrador de la forja.

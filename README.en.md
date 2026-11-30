@@ -34,6 +34,11 @@ you have your own, without giving up privacy.
   Tor, which ships inside Nido. No node can link what you ask for to your IP. If you always use a
   VPN, you can choose to download blocks in the clear, which is faster; transactions still go out
   through Tor.
+- **Tor exit flags.** For an active public connection, Nido gets the circuit's last relay
+  from Arti and looks up its approximate country on your computer using the IPFire data
+  bundled with Tor. Nido serves the flag icons locally. The country lookup makes no external
+  request. Onion destinations have no exit relay. With an external proxy, the route is shown
+  as unverified. [Country data source](https://www.ipfire.org/location/)
 - **Tails and Whonix.** When the system already sends everything through Tor, Nido detects it and
   uses that Tor for everything. On Tails it offers to keep its data in the Persistent Folder.
 - **Sparrow talks to Nido as it does to Bitcoin Core.** Nido answers the RPC calls Sparrow uses:

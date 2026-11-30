@@ -93,6 +93,11 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 /* Tor on: the mark stands out from the network and the rest of the bar. */
 #tray-tor { color: var(--magenta); font-weight: 700; }
 #tray-tor.clear { color: var(--fg-dim); font-weight: 400; }
+.tor-routes:not(:empty) { margin-bottom: 8px; overflow-wrap: anywhere; }
+.exit-flag {
+  display: inline-block; width: 1.15em; height: 1.15em; vertical-align: -.16em;
+  margin-inline: .2em; background: url("/exit-flags.png") no-repeat; background-size: 2600% 2600%;
+}
 /* The bar's language, network and Tor: buttons that look like the rest of the bar. */
 .trayb { border: 0; padding: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; }
 .trayb:hover { color: var(--fg-bright); }
@@ -319,7 +324,7 @@ a.out:hover { text-decoration: underline; }
 <main class="desk" id="ws1">
   <section class="win master" data-win="detail"><div class="title"><span class="k">³</span>wallet</div><div id="detail"></div></section>
   <section class="win" data-win="list"><div class="title"><span class="k">¹</span>wallets <span id="wallet-count"></span></div><div id="list"></div></section>
-  <section class="win" data-win="summary"><div class="title"><span class="k">²</span>estado</div><div id="summary"></div></section>
+  <section class="win" data-win="summary"><div class="title"><span class="k">²</span>estado</div><div><div class="tor-routes" id="wallet-tor"></div><div id="summary"></div></div></section>
 </main>
 
 <main class="desk" id="ws2">
@@ -386,7 +391,7 @@ a.out:hover { text-decoration: underline; }
       <div id="peers"></div>
     </div>
   </section>
-  <section class="win" data-win="system"><div class="title"><span class="k">³</span>nido</div><div id="system"></div></section>
+  <section class="win" data-win="system"><div class="title"><span class="k">³</span>nido</div><div><div class="tor-routes" id="node-tor"></div><div id="system"></div></div></section>
 </main>
 
 <main class="desk" id="ws3">
@@ -1110,6 +1115,17 @@ Object.assign(EN, {
   "No se pudo consultar la configuración de comisiones.": "Could not retrieve the fee settings.",
   "Comprueba la dirección de loopback, el puerto y la ruta absoluta de la cookie.": "Check the loopback address, port and absolute cookie path.",
   "No se pudo guardar la configuración de comisiones.": "Could not save the fee settings.",
+  "Estado de Tor sin verificar": "Tor status unverified",
+  "Tor conectado": "Tor connected",
+  "Tor listo · sin conexiones activas": "Tor ready · no active connections",
+  "Conectando a Tor": "Connecting to Tor",
+  "Tor no disponible": "Tor unavailable",
+  "Tor desactivado": "Tor off",
+  "Proxy externo · Tor sin verificar": "External proxy · Tor unverified",
+  "Salida sin país identificado": "Exit country unknown",
+  ".onion · sin relé de salida": ".onion · no exit relay",
+  "Salida": "Exit",
+  "País aproximado del relé según la base local incluida en Tor.": "Approximate relay country from Tor’s bundled local database.",
 });
 
 // `es` in the page's language, with each {name} filled from `vars`.
@@ -1131,7 +1147,7 @@ function translateStatic(node) {
     node.nodeValue = lang === "en" ? es.replace(key, EN[key]) : es;
     return;
   }
-  if (node.nodeType !== Node.ELEMENT_NODE || node.matches(DRAWN) || node.matches("#fee-status, #fee-quotes")) return;
+  if (node.nodeType !== Node.ELEMENT_NODE || node.matches(DRAWN) || node.matches("#fee-status, #fee-quotes, .tor-routes")) return;
   for (const attr of ["title", "aria-label", "placeholder"]) {
     const kept = spanishAttrs.get(node) || {};
     const es = kept[attr] ?? node.getAttribute(attr);
@@ -1342,6 +1358,7 @@ const view = {
 function togglePrivate() {
   view.private = !view.private;
   store.set("nido.hideAddress", view.private ? "1" : "0");
+  renderTorRoutes();
   renderCoreFees();
   renderWallets();
   renderActivity();
@@ -2632,6 +2649,7 @@ function systemName(tor) {
 // Nido is starting again: say so until the app's window opens anew.
 function showRestarting() {
   view.stopped = true;
+  observeTor(null);
   clearWatches();
   clearActivity();
   clearTimeout(refresh.timer);
@@ -3028,6 +3046,7 @@ $("protect-again").addEventListener("keydown", (e) => { if (e.key === "Enter") {
 // Encrypted wallets: only the password opens Nido.
 function showLock(on) {
   view.locked = on;
+  if (on) observeTor(null);
   if (on) renderCoreFees();
   if (on) { clearActivity(); clearWatches(); }
   if (setDialog($("lock"), !!on) && on && !view.asking) $("lock-input").focus();
@@ -3225,15 +3244,17 @@ async function switchNetwork(net) {
   let r;
   try {
     activity.switching = true;
+    observeTor(null);
     clearWatches();
     clearActivity();
     r = await rpc("setnetwork", [net]);
   } catch (e) {
     activity.switching = false;
+    void refresh();
     toast(e.message, true);
     return;
   }
-  if (!r.restarting) { activity.switching = false; return; }
+  if (!r.restarting) { activity.switching = false; void refresh(); return; }
   view.stopped = true;
   clearWatches();
   clearActivity();
@@ -3294,6 +3315,7 @@ async function stopNido() {
     return;
   }
   view.stopped = true;
+  observeTor(null);
   clearWatches();
   clearActivity();
   clearTimeout(refresh.timer);
@@ -3313,6 +3335,91 @@ async function switchStore(on, from) {
   refresh();
 }
 
+let observedTor = null, torExpiry, torRenderKey;
+function observeTor(app) {
+  clearTimeout(torExpiry);
+  const tor = !view.stopped && !view.locked && !activity.switching && app?.tor;
+  observedTor = tor ? {
+    transport: tor.transport, level: tor.level, systemName: tor.system?.name,
+    changeable: !!app.switchable && !app.node && tor.level !== "proxy"
+  } : null;
+  // An unanswered RPC must not leave a relay looking active indefinitely.
+  if (observedTor) torExpiry = setTimeout(() => observeTor(null), 4 * POLL_MS);
+  renderTorRoutes();
+}
+
+function exitFlag(code) {
+  const flag = el("span", "exit-flag");
+  flag.setAttribute("aria-hidden", "true");
+  // Alphabetical columns and rows in one bundled atlas, including on Windows.
+  flag.style.backgroundPosition = (code.charCodeAt(0) - 65) * 4 + "% " + (code.charCodeAt(1) - 65) * 4 + "%";
+  return flag;
+}
+
+function renderTorRoutes() {
+  const hidden = !!(view.locked || view.stopped || activity.switching);
+  const transport = observedTor?.transport;
+  const active = transport?.source === "arti" ? transport.active : null;
+  const countries = Object.entries(active?.exit_countries || {})
+    .filter(([code, count]) => /^[A-Z]{2}$/.test(code) && count > 0).map(([code]) => code).sort();
+  const connected = !!(countries.length || active?.onion > 0 || active?.unknown_exit > 0);
+  const [icon, tone, label] = connected ? ["●", "ok", "Tor conectado"] : ({
+    ready: ["○", "label", "Tor listo · sin conexiones activas"],
+    starting: ["◌", "warn", "Conectando a Tor"],
+    failed: ["×", "bad", "Tor no disponible"],
+    off: ["○", "label", "Tor desactivado"],
+    unobservable: ["◇", "label", "Proxy externo · Tor sin verificar"]
+  }[transport?.state] || ["?", "label", "Estado de Tor sin verificar"]);
+  const publicRoutes = !hidden && !view.private;
+  const codes = publicRoutes ? countries : [];
+  const onion = publicRoutes && active?.onion > 0;
+  const unknown = publicRoutes && active?.unknown_exit > 0;
+  const key = JSON.stringify([lang, hidden, publicRoutes, label, codes, onion, unknown, observedTor?.level, observedTor?.systemName, observedTor?.changeable]);
+  if (key === torRenderKey) return;
+  torRenderKey = key;
+  const names = codes.length && typeof Intl.DisplayNames === "function" ? new Intl.DisplayNames([lang], {type: "region"}) : null;
+  const regions = codes.map(code => names?.of(code) || code);
+  const hints = [];
+  if (unknown) hints.push(t("Salida sin país identificado"));
+  if (onion) hints.push(t(".onion · sin relé de salida"));
+  const text = t(label);
+  for (const id of ["wallet-tor", "node-tor"]) {
+    const panel = $(id);
+    panel.replaceChildren();
+    if (!publicRoutes) continue;
+    panel.append(el("div", tone, icon + " " + text));
+    if (codes.length) {
+      const row = el("div", "label", t("Salida") + " · ");
+      row.title = t("País aproximado del relé según la base local incluida en Tor.");
+      codes.forEach((code, i) => {
+        if (i) row.append(" · ");
+        row.append(exitFlag(code), regions[i]);
+      });
+      panel.append(row);
+    }
+    for (const hint of hints) panel.append(el("div", "label", hint));
+  }
+  const tray = $("tray-tor");
+  tray.hidden = hidden || !observedTor;
+  tray.disabled = !observedTor?.changeable;
+  tray.classList.toggle("clear", !connected);
+  const level = {tx: "tx·tor", clearnet: "clearnet", proxy: "SOCKS5"}[observedTor?.level] || "Tor";
+  tray.textContent = tray.hidden ? "" : icon + " " + level;
+  for (const code of codes.slice(0, 2)) tray.append(exitFlag(code));
+  if (codes.length > 2) tray.append(" +" + (codes.length - 2));
+  const title = [text, ...(regions.length ? [t("Salida") + " · " + regions.join(", ")] : []), ...hints];
+  const mode = {
+    all: t("Bloques y transacciones solo por Tor"),
+    tx: t("Transacciones por Tor · cabeceras, filtros y bloques por la red normal"),
+    clearnet: t("⚠ Sin Tor: los nodos ven la IP de este ordenador y las transacciones que envías"),
+    system: t("● Todo por el Tor de {name}", { name: observedTor?.systemName || t("el sistema") })
+  }[observedTor?.level];
+  if (mode) title.push(mode);
+  if (!tray.disabled) title.push(t("pulsa para cambiar el nivel de Tor"));
+  tray.title = tray.hidden ? "" : title.join(" · ");
+  tray.setAttribute("aria-label", tray.title);
+}
+
 function renderBar() {
   const o = overall();
   const c = view.chain;
@@ -3325,18 +3432,7 @@ function renderBar() {
   $("tray-peers").textContent = view.peers ? num(view.peers.connected) : "—";
   $("tray-dot").className = `dot ${o.cls === "ok" ? "" : o.cls}`;
   $("tray-status").textContent = o.label;
-  const tor = app.tor;
-  const level = tor?.level;
-  $("tray-tor").hidden = !!app.node || !tor || (level === "proxy") || (level === "clearnet" && !app.switchable && !tor.tx);
-  $("tray-tor").textContent = { all: "tor", tx: "tx·tor", clearnet: "clearnet", system: "tor" }[level] || "clearnet";
-  $("tray-tor").classList.toggle("clear", level === "clearnet");
-  $("tray-tor").disabled = !app.switchable;
-  $("tray-tor").title = ({
-    all: t("Bloques y transacciones solo por Tor"),
-    tx: t("Transacciones por Tor · cabeceras, filtros y bloques por la red normal"),
-    clearnet: t("⚠ Sin Tor: los nodos ven la IP de este ordenador y las transacciones que envías"),
-    system: tor && t("● Todo por el Tor de {name}", { name: systemName(tor) }),
-  }[level] || "") + (app.switchable ? ` · ${t("pulsa para cambiar el nivel de Tor")}` : "");
+  renderTorRoutes();
 }
 
 function tick() {
@@ -3375,6 +3471,7 @@ async function refresh() {
   clearTimeout(refresh.timer);
   if (view.stopped) return;
   const sequence = refresh.sequence = (refresh.sequence || 0) + 1;
+  let appReceived = false;
   try {
     // Locked, the rest waits for the password.
     const app = await rpc("getappinfo");
@@ -3389,6 +3486,8 @@ async function refresh() {
     }
     $("lock-message").textContent = t(app.encryptionpending ? ENCRYPTION_PENDING : "Las wallets de Nido están cifradas. Escribe su contraseña para abrirlas.");
     showLock(app.locked);
+    observeTor(app);
+    appReceived = true;
     if (app.locked) {
       view.app = app;
       $("electrum-key").value = "";
@@ -3413,6 +3512,7 @@ async function refresh() {
     refresh.failed = false;
   } catch (e) {
     if (sequence !== refresh.sequence || view.stopped) return;
+    if (!appReceived) observeTor(null);
     view.chain = null;
     clearWatches();
     clearActivity();

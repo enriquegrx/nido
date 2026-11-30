@@ -1,0 +1,11 @@
+
+Tor exit relay country data
+
+The embedded IPv4 and IPv6 location data are from the IPFire Project's
+Location Database (https://location.ipfire.org/), licensed under Creative
+Commons Attribution-ShareAlike 4.0 International:
+https://creativecommons.org/licenses/by-sa/4.0/
+
+Tor converted the IPFire export using geoip-db-tool. Nido redistributes the
+database packaged by Arti's tor-geoip-db without modifying the data.
+Source and export metadata: https://gitlab.torproject.org/tpo/core/tor-geoip-db

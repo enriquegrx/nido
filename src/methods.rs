@@ -811,6 +811,36 @@ const ALLOWED_WHILE_LOCKED: [&str; 5] = [
 /// Tor as the interface shows it: whether this run uses it, whether the app starts with it,
 /// and how far it is.
 fn tor_info(state: &AppState) -> Value {
+    let mut info = tor_settings(state);
+    let embedded = state
+        .strict_tor
+        .as_ref()
+        .or(state.tor.as_ref())
+        .or(state.tx_tor.as_ref());
+    let (source, status) = match embedded {
+        Some(tor) => {
+            let status = match tor.status() {
+                crate::tor::Status::Starting(_) => "starting",
+                crate::tor::Status::Ready => "ready",
+                crate::tor::Status::Failed(_) => "failed",
+            };
+            ("arti", status)
+        }
+        None if state.socks5.is_some() => ("external_proxy", "unobservable"),
+        None => ("off", "off"),
+    };
+    let mut transport = json!({"source": source, "state": status});
+    if !state.locked() {
+        let active = embedded
+            .map(|tor| tor.opened.active_routes())
+            .unwrap_or_default();
+        transport["active"] = json!(active);
+    }
+    info["transport"] = transport;
+    info
+}
+
+fn tor_settings(state: &AppState) -> Value {
     if state.peer_book.own_node.is_some() {
         return json!({"enabled": false, "chosen": true, "level": "own_node", "proxy": state.socks5.is_some()});
     }
@@ -3895,11 +3925,16 @@ mod tests {
         assert!(!raw.contains("cormorant"));
 
         // Opened again.
-        let s = encryptable(&dir);
+        let mut s = encryptable(&dir);
+        s.tor = Some(Arc::new(crate::tor::Tor::fake(crate::tor::Status::Ready)));
         let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
         assert_eq!(
             (info["encrypted"].clone(), info["locked"].clone()),
             (json!(true), json!(true))
+        );
+        assert_eq!(
+            info["tor"]["transport"],
+            json!({"source": "arti", "state": "ready"})
         );
         for method in [
             "getblockchaininfo",
@@ -3932,6 +3967,7 @@ mod tests {
             json!(true)
         );
         assert!(!s.locked());
+        assert_eq!(tor_info(&s)["transport"], empty_transport("arti", "ready"));
         tokio::time::timeout(std::time::Duration::from_secs(1), s.wait_unlocked())
             .await
             .expect("restoring starts");
@@ -4308,6 +4344,26 @@ mod tests {
         std::fs::remove_dir_all(&dir).unwrap();
     }
 
+    fn empty_transport(source: &str, status: &str) -> Value {
+        json!({"source": source, "state": status,
+               "active": {"onion": 0, "unknown_exit": 0, "exit_countries": {}}})
+    }
+
+    #[test]
+    fn a_configured_proxy_is_distinct_from_nidos_own_live_tor() {
+        let mut app = state();
+        app.socks5 = Some("127.0.0.1:9050".parse().unwrap());
+        assert_eq!(
+            tor_info(&app)["transport"],
+            empty_transport("external_proxy", "unobservable")
+        );
+        app.strict_tor = Some(Arc::new(crate::tor::Tor::fake(crate::tor::Status::Ready)));
+        assert_eq!(
+            tor_info(&app)["transport"],
+            empty_transport("arti", "ready")
+        );
+    }
+
     #[tokio::test]
     async fn the_app_turns_tor_on_for_its_next_start_on_every_network() {
         let dir = vault_dir("tor");
@@ -4333,7 +4389,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             info["tor"],
-            json!({"enabled": false, "saved": true, "proxy": false, "level": "clearnet", "saved_level": "all", "chosen": false, "tx": {"tor": false, "saved": true}})
+            json!({"transport": empty_transport("off", "off"), "enabled": false, "saved": true, "proxy": false, "level": "clearnet", "saved_level": "all", "chosen": false, "tx": {"tor": false, "saved": true}})
         );
 
         let off = app("signet", None);
@@ -4366,7 +4422,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             info["tor"],
-            json!({"enabled": true, "saved": true, "tx_saved": true, "level": "all", "saved_level": "all", "chosen": true, "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "starting", "progress": 0.25})
+            json!({"transport": empty_transport("arti", "starting"), "enabled": true, "saved": true, "tx_saved": true, "level": "all", "saved_level": "all", "chosen": true, "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "starting", "progress": 0.25})
         );
         let same = dispatch(&starting, None, "settor", &json!([true]))
             .await
@@ -4382,7 +4438,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             info["tor"],
-            json!({"enabled": true, "saved": true, "tx_saved": true, "level": "all", "saved_level": "all", "chosen": true, "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "failed", "error": "sin red"})
+            json!({"transport": empty_transport("arti", "failed"), "enabled": true, "saved": true, "tx_saved": true, "level": "all", "saved_level": "all", "chosen": true, "opened": {"onion": 0, "ip": 0, "name": 0}, "state": "failed", "error": "sin red"})
         );
         let ready = app("signet", Some(crate::tor::Status::Ready));
         let info = dispatch(&ready, None, "getappinfo", &json!([]))
@@ -4444,7 +4500,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             info["tor"],
-            json!({"enabled": false, "saved": true, "proxy": false, "level": "tx", "saved_level": "all", "chosen": false, "tx": {"tor": true, "saved": true, "state": "starting", "progress": 0.5}})
+            json!({"transport": empty_transport("arti", "starting"), "enabled": false, "saved": true, "proxy": false, "level": "tx", "saved_level": "all", "chosen": false, "tx": {"tor": true, "saved": true, "state": "starting", "progress": 0.5}})
         );
         let failed = app(Some(crate::tor::Status::Failed("sin red".into())));
         let info = dispatch(&failed, None, "getappinfo", &json!([]))

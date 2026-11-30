@@ -34,6 +34,11 @@ el tuyo, sin sacrificar privacidad.
   por Tor, que va dentro de Nido. Ningún nodo puede relacionar lo que pides con tu IP. Si siempre
   usas una VPN, puedes elegir bajar los bloques en claro, que es más rápido; las transacciones
   siguen saliendo por Tor.
+- **Banderas de salida de Tor.** Con una conexión pública activa, Nido toma de Arti el último
+  relé del circuito y consulta en tu equipo su país aproximado en la base IPFire incluida con
+  Tor. Las banderas se sirven desde el propio Nido. Para mostrar el país no se consulta ningún
+  servicio externo. Un destino `.onion` aparece sin salida. Con un proxy externo la ruta figura
+  como no verificable. [Fuente de los datos de país](https://www.ipfire.org/location/)
 - **Tails y Whonix.** Si el sistema ya envía todo por Tor, Nido lo detecta y usa ese Tor para
   todo. En Tails ofrece guardar sus datos en la carpeta persistente.
 - **Sparrow habla con Nido como con Bitcoin Core.** Nido responde a las llamadas RPC que Sparrow

@@ -15,6 +15,9 @@ done
 {
   echo "Nido includes third-party software. Their licenses and notices follow."
   echo "Nido itself is MIT licensed: see LICENSE."
+  cat "$CFG/geoip-data.txt"
+  echo
+  cat "$CFG/circle-flags.txt"
   echo
   echo "================================================================================"
   echo "nido (the RPC server)"

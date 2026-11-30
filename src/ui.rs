@@ -19,6 +19,7 @@ const LOGO: &[u8] = include_bytes!("ui/logo.png");
 /// The nest with no bird yet: the bar shows it until the first wallet arrives.
 const EMPTY_LOGO: &[u8] = include_bytes!("ui/logo-vacio.png");
 const FAVICON: &[u8] = include_bytes!("ui/favicon.png");
+const EXIT_FLAGS: &[u8] = include_bytes!("ui/exit-flags.png");
 
 /// Nido's logo, open to anyone: the browser asks for it before and outside the page's auth.
 pub async fn logo() -> Response {
@@ -31,6 +32,10 @@ pub async fn empty_logo() -> Response {
 
 pub async fn favicon() -> Response {
     png(FAVICON)
+}
+
+pub async fn exit_flags() -> Response {
+    png(EXIT_FLAGS)
 }
 
 // No cache: a new version's logo shows at once instead of a day later.
@@ -216,7 +221,12 @@ mod tests {
 
     #[tokio::test]
     async fn the_logo_and_favicon_are_png() {
-        for r in [logo().await, empty_logo().await, favicon().await] {
+        for r in [
+            logo().await,
+            empty_logo().await,
+            favicon().await,
+            exit_flags().await,
+        ] {
             assert_eq!(r.status(), StatusCode::OK);
             assert_eq!(r.headers()[header::CONTENT_TYPE], "image/png");
             assert_eq!(
