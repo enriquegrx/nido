@@ -94,6 +94,11 @@ b, strong { color: var(--fg-bright); font-weight: 600; }
 /* Tor on: the mark stands out from the network and the rest of the bar. */
 #tray-tor { color: var(--magenta); font-weight: 700; }
 #tray-tor.clear { color: var(--fg-dim); font-weight: 400; }
+.connection-readout { margin-block: 4px 10px; overflow-wrap: anywhere; }
+.connection-readout:empty { display: none; }
+.connection-readout .label { font-size: .94em; }
+.connection-readout .connection-icon { margin-inline-end: .4em; }
+.exit-flag { display: inline-block; width: 1.15em; height: 1.15em; vertical-align: -.16em; margin-inline: .25em; background-image: url("/exit-flags.png"); background-size: 2600% 2600%; }
 /* The bar's language, network and Tor: buttons that look like the rest of the bar. */
 .trayb { border: 0; padding: 0; background: transparent; font: inherit; color: inherit; cursor: pointer; }
 .trayb:hover { color: var(--fg-bright); }
@@ -331,6 +336,179 @@ a.out:hover { text-decoration: underline; }
   #ws1 .win, #ws2 .win { grid-column: auto !important; grid-row: auto !important; }
   .big { font-size: 24px; }
 }
+
+/* The four layouts share their panels, navigation, actions and theme palette.
+   Use the document's usable width so native desktop zoom reflows the layout too. */
+:is([data-layout="wallets-first"], [data-layout="classic-terminal"], [data-layout="node-monitor"]) {
+  container: desktop-layout / inline-size;
+  --ui-sans: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  --ui-mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+}
+:is([data-layout="wallets-first"], [data-layout="classic-terminal"], [data-layout="node-monitor"]) .desk .win {
+  min-inline-size: 0;
+}
+:is([data-layout="wallets-first"], [data-layout="classic-terminal"], [data-layout="node-monitor"]) #list .list {
+  font-variant-numeric: tabular-nums;
+}
+:is([data-layout="wallets-first"], [data-layout="classic-terminal"], [data-layout="node-monitor"]) #list td:first-child {
+  width: 2ch;
+}
+:is([data-layout="wallets-first"], [data-layout="classic-terminal"], [data-layout="node-monitor"]) .name-row {
+  flex-wrap: wrap;
+}
+:is([data-layout="wallets-first"], [data-layout="classic-terminal"], [data-layout="node-monitor"]) .name-row h1 {
+  min-width: 0; overflow-wrap: anywhere;
+}
+
+/* Carteras primero gives the portfolio its own reading surface beside the selected wallet. */
+#wallet-overview { display: none; }
+.wallet-overview-band { display: contents; }
+[data-layout="wallets-first"] body { font: 15px/1.55 var(--ui-sans); background: var(--bg-dark); }
+[data-layout="wallets-first"] .bar { height: 48px; padding-inline: 18px; gap: 16px; background: var(--bg); }
+[data-layout="wallets-first"] #bar-logo { width: 30px; height: 30px; }
+[data-layout="wallets-first"] .ws button { height: 30px; padding-inline: 10px; border-radius: 4px; font-size: 13px; }
+[data-layout="wallets-first"] .ws button.on { color: var(--fg-bright); background: var(--selection); }
+[data-layout="wallets-first"] .ws .n, [data-layout="wallets-first"] .desk .k { display: none; }
+[data-layout="wallets-first"] .desk { inset-block-start: 48px; gap: 15px; padding: 16px clamp(15px, 3vw, 48px); }
+[data-layout="wallets-first"] #ws1 { grid-template-columns: minmax(0, 1.1fr) minmax(0, 1fr); grid-template-rows: minmax(0, 1.6fr) minmax(0, 1fr); }
+[data-layout="wallets-first"] #ws1 [data-win="list"] { grid-column: 1; grid-row: 1 / 3; }
+[data-layout="wallets-first"] #ws1 .master { grid-column: 2; grid-row: 1; }
+[data-layout="wallets-first"] #ws1 [data-win="summary"] { grid-column: 2; grid-row: 2; }
+[data-layout="wallets-first"] .desk .win {
+  border: 1px solid var(--muted); border-radius: 8px; padding: 16px clamp(14px, 2vw, 27px) 18px;
+}
+[data-layout="wallets-first"] .desk .win.focus { border-color: var(--accent); }
+[data-layout="wallets-first"] .desk .win > .title, [data-layout="wallets-first"] #ws4 .title {
+  position: static; transform: none; flex: none; padding: 0; margin: 0 0 12px;
+  color: var(--fg-bright); font: 500 24px/1.2 Georgia, "Times New Roman", serif;
+}
+[data-layout="wallets-first"] #detail .name-row h1 { font: 500 clamp(23px, 2.6vw, 32px)/1.2 Georgia, "Times New Roman", serif; }
+[data-layout="wallets-first"] .wallet-overview-band {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 10px 18px; padding: 13px 16px; margin-block-end: 14px;
+  border-inline-start: 3px solid var(--accent); background: var(--bg-light);
+}
+[data-layout="wallets-first"] #wallet-overview { display: block; min-width: 0; margin: 0; }
+[data-layout="wallets-first"] #wallet-overview dt { color: var(--fg-dim); font-weight: 600; font-size: 13px; }
+[data-layout="wallets-first"] #wallet-overview dd {
+  margin: 2px 0 0; color: var(--fg-bright); font-size: clamp(27px, 3vw, 45px);
+  line-height: 1.15; letter-spacing: -.035em; font-variant-numeric: tabular-nums; overflow-wrap: anywhere;
+}
+[data-layout="wallets-first"] #wallet-overview small { font: 14px var(--ui-mono); color: var(--fg-dim); }
+[data-layout="wallets-first"] #wallet-connections { min-width: 0; margin: 0; }
+[data-layout="wallets-first"] #list td { padding: 10px 5px; border-block-end: 1px solid var(--muted); }
+[data-layout="wallets-first"] #list .ellip { color: var(--fg-bright); font-weight: 600; }
+[data-layout="wallets-first"] .desk .section { font-weight: 600; color: var(--fg-bright); }
+[data-layout="wallets-first"] .desk .key, [data-layout="wallets-first"] .desk .tab { border-radius: 4px; padding: 3px 7px; }
+[data-layout="wallets-first"] .desk .hr { border-top-style: solid; }
+[data-layout="wallets-first"] .connect { inline-size: min(100%, 84ch); align-self: center; }
+[data-layout="wallets-first"] .connect-steps > li { border-block-start: 1px solid var(--muted); padding-block-start: 12px; }
+[data-layout="wallets-first"] .activity-row { border-radius: 5px; padding: 12px; }
+[data-layout="wallets-first"] .toasts { top: 56px; }
+
+/* Terminal clásica: a compact ledger above the detail and status panes. */
+[data-layout="classic-terminal"] body { background: var(--bg-dark); }
+[data-layout="classic-terminal"] .bar { height: 35px; background: var(--bg-darker); }
+[data-layout="classic-terminal"] .desk { inset-block-start: 35px; padding: 15px 13px 12px; gap: 15px 12px; }
+[data-layout="classic-terminal"] .desk .win { border-width: 1px; padding: 14px 12px 10px; }
+[data-layout="classic-terminal"] #ws1 { grid-template-columns: minmax(0, 1.6fr) minmax(0, 1fr); grid-template-rows: minmax(0, .78fr) minmax(0, 1.9fr); }
+[data-layout="classic-terminal"] #ws1 [data-win="list"] { grid-column: 1 / -1; grid-row: 1; }
+[data-layout="classic-terminal"] #ws1 .master { grid-column: 1; grid-row: 2; }
+[data-layout="classic-terminal"] #ws1 [data-win="summary"] { grid-column: 2; grid-row: 2; }
+[data-layout="classic-terminal"] #list .list { max-width: 102ch; }
+[data-layout="classic-terminal"] #list td { padding: 4px 7px; border-block-end: 1px dashed var(--muted); }
+[data-layout="classic-terminal"] #list .r { width: 20%; }
+[data-layout="classic-terminal"] #detail .big { font-size: 27px; }
+[data-layout="classic-terminal"] #ws4 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+[data-layout="classic-terminal"] .connect-steps h2 { color: var(--accent); }
+
+/* Monitor de nodo: keep workspaces and network status in a persistent side rail. */
+[data-layout="node-monitor"] { --rail: 155px; }
+[data-layout="node-monitor"] body { font-family: var(--ui-sans); background: var(--bg-darker); }
+[data-layout="node-monitor"] .bar {
+  container: none; inset: 0 auto 0 0; width: var(--rail); height: auto; padding: 18px 12px;
+  align-items: stretch; flex-direction: column; gap: 16px; overflow-y: auto;
+  background: var(--bg-dark); border: 0; border-inline-end: 1px solid var(--muted); white-space: normal;
+}
+[data-layout="node-monitor"] #bar-logo { display: block; width: 35px; height: 35px; }
+[data-layout="node-monitor"] .ws { flex-direction: column; gap: 4px; }
+[data-layout="node-monitor"] .ws button {
+  min-height: 32px; height: auto; text-align: start; padding: 4px 7px; border-inline-start: 2px solid transparent;
+}
+[data-layout="node-monitor"] .ws button.on { color: var(--fg-bright); background: var(--selection); border-color: var(--accent); }
+[data-layout="node-monitor"] .ws .n { font-family: var(--ui-mono); opacity: .8; }
+[data-layout="node-monitor"] .ws .t { text-transform: capitalize; }
+[data-layout="node-monitor"] .bar .clock { display: none; }
+[data-layout="node-monitor"] #tray-net { text-align: start; }
+[data-layout="node-monitor"] .tray {
+  margin: auto 0 0; border-block-start: 1px solid var(--muted); padding-block-start: 10px;
+  flex-direction: column; align-items: flex-start; gap: 7px; font-family: var(--ui-mono);
+}
+[data-layout="node-monitor"] .trayb { overflow-wrap: anywhere; text-align: start; }
+[data-layout="node-monitor"] .desk { inset: 0 0 0 var(--rail); padding: 16px; gap: 12px; }
+[data-layout="node-monitor"] #ws1 { grid-template-columns: minmax(0, 1fr) minmax(0, 1.5fr); grid-template-rows: minmax(0, 1.2fr) minmax(0, 1fr); }
+[data-layout="node-monitor"] #ws1 [data-win="summary"] { grid-row: 1; }
+[data-layout="node-monitor"] #ws1 [data-win="list"] { grid-row: 2; }
+[data-layout="node-monitor"] .desk .win { padding: 0; border: 1px solid var(--muted); }
+[data-layout="node-monitor"] .desk .win > .title, [data-layout="node-monitor"] #ws4 .title {
+  position: static; transform: none; padding: 9px 12px; margin: 0; background: var(--bg-light);
+  border-block-start: 2px solid transparent; color: var(--fg-bright); font: 600 14px/1.3 var(--ui-sans);
+}
+[data-layout="node-monitor"] .desk .win.focus > .title { border-color: var(--accent); }
+[data-layout="node-monitor"] .desk .title .k { display: none; }
+[data-layout="node-monitor"] .desk .win > :not(.title) { padding: 12px; }
+[data-layout="node-monitor"] .desk :is(.kv,.list,.sats,.big,.key,.hints) { font-family: var(--ui-mono); }
+[data-layout="node-monitor"] #summary .kv { gap: 5px 15px; }
+[data-layout="node-monitor"] #ws2 { grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); }
+[data-layout="node-monitor"] #ws4 { grid-template-columns: minmax(0, 1fr) minmax(0, 1.3fr); }
+[data-layout="node-monitor"] .activity-row { border-inline-start-width: 3px; }
+
+/* Below tablet width the workspaces become one scrolling document. The network,
+   readable navigation and layout switch remain accessible even with app zoom. */
+@container desktop-layout (max-width: 880px) {
+  [data-layout="wallets-first"] .ws button .n { display: inline; }
+}
+@container desktop-layout (max-width: 760px) {
+  body { height: auto; min-height: 100%; overflow: auto; }
+  :is([data-layout="wallets-first"], [data-layout="classic-terminal"], [data-layout="node-monitor"]) .bar {
+    position: sticky; inset: 0 0 auto; width: 100%; height: auto; padding: 5px 10px;
+    flex-direction: row; align-items: center; flex-wrap: wrap; gap: 4px 8px;
+    border: 0; border-bottom: 1px solid var(--muted); background: var(--bg-dark); overflow: visible;
+  }
+  :is([data-layout="wallets-first"], [data-layout="classic-terminal"], [data-layout="node-monitor"]) #bar-logo {
+    display: block; width: 20px; height: 20px;
+  }
+  :is([data-layout="wallets-first"], [data-layout="classic-terminal"], [data-layout="node-monitor"]) .bar :is(.ver,.clock) { display: none; }
+  :is([data-layout="wallets-first"], [data-layout="classic-terminal"], [data-layout="node-monitor"]) .ws {
+    order: 2; flex-direction: row; width: 100%; gap: 2px;
+  }
+  :is([data-layout="wallets-first"], [data-layout="classic-terminal"], [data-layout="node-monitor"]) .ws button {
+    flex: 1; min-width: 0; text-align: center; padding: 4px; height: auto; min-height: 26px;
+  }
+  :is([data-layout="wallets-first"], [data-layout="classic-terminal"], [data-layout="node-monitor"]) .ws button .t {
+    position: static; width: auto; height: auto; clip-path: none; overflow: visible;
+  }
+  :is([data-layout="wallets-first"], [data-layout="classic-terminal"], [data-layout="node-monitor"]) .ws button .n { display: none; }
+  :is([data-layout="wallets-first"], [data-layout="classic-terminal"], [data-layout="node-monitor"]) .tray {
+    flex: 1; width: 0; min-width: 0; flex-direction: row; align-items: center; justify-content: flex-start;
+    margin: 0 0 0 auto; padding: 0; border: 0; gap: 8px; overflow-x: auto; white-space: nowrap;
+  }
+  .tray > * { flex: none; }
+  #layout-open { order: -1; }
+  :is([data-layout="wallets-first"], [data-layout="classic-terminal"], [data-layout="node-monitor"]) .desk {
+    position: static; padding: 12px; gap: 14px;
+  }
+  .desk.on { grid-template-columns: minmax(0, 1fr) !important; grid-template-rows: none !important; }
+  #ws1 .win, #ws2 .win { grid-column: auto !important; grid-row: auto !important; }
+  [data-layout="wallets-first"] #ws1 [data-win="list"] { order: -1; }
+  [data-layout="classic-terminal"] #ws1 [data-win="list"] { order: -1; }
+  [data-layout="node-monitor"] #ws1 [data-win="summary"] { order: -2; }
+  [data-layout="node-monitor"] #ws1 [data-win="list"] { order: -1; }
+  .desk .kv { grid-template-columns: fit-content(45%) minmax(0, 1fr); gap: 5px 9px; overflow-wrap: anywhere; }
+  .desk .activity-fields { grid-template-columns: fit-content(45%) minmax(0, 1fr); }
+  .desk .win { scroll-margin-block-start: 5.5rem; }
+  .toasts { top: 70px; }
+}
 </style>
 </head>
 <body>
@@ -346,6 +524,7 @@ a.out:hover { text-decoration: underline; }
   <span class="ver" id="bar-version"></span>
   <div class="clock" id="clock"></div>
   <div class="tray">
+    <button class="trayb" id="layout-open" type="button" title="Cambiar diseño" aria-label="Cambiar diseño" aria-haspopup="dialog" disabled>▦</button>
     <button class="trayb" id="watch-notice" hidden aria-live="polite"></button>
     <button class="trayb" id="help-open" aria-label="Abrir la ayuda" title="Abrir la ayuda" aria-haspopup="dialog">?</button>
     <button class="opt trayb" id="tray-lang" title="idioma · language"></button>
@@ -359,8 +538,18 @@ a.out:hover { text-decoration: underline; }
 
 <main class="desk" id="ws1">
   <section class="win master" data-win="detail"><div class="title"><span class="k">³</span>wallet</div><div><p class="warn" data-panel-feedback="wallets" role="status" hidden></p><div id="detail"></div></div></section>
-  <section class="win" data-win="list"><div class="title"><span class="k">¹</span>wallets <span id="wallet-count"></span></div><div><p class="warn" data-panel-feedback="wallets" role="status" hidden></p><div id="list"></div></div></section>
-  <section class="win" data-win="summary"><div class="title"><span class="k">²</span>estado</div><div><p class="warn" data-panel-feedback="chain wallets peers disk download" role="status" hidden></p><div id="summary"></div></div></section>
+  <section class="win" data-win="list">
+    <div class="title"><span class="k">¹</span>wallets <span id="wallet-count"></span></div>
+    <div>
+      <div class="wallet-overview-band">
+        <dl id="wallet-overview"><dt>Saldo observado</dt><dd><span id="wallet-overview-amount">—</span> <small>sat</small></dd></dl>
+        <div id="wallet-connections" class="connection-readout"></div>
+      </div>
+      <p class="warn" data-panel-feedback="wallets" role="status" hidden></p>
+      <div id="list"></div>
+    </div>
+  </section>
+  <section class="win" data-win="summary"><div class="title"><span class="k">²</span>estado</div><div><div id="wallet-tor" class="connection-readout"></div><p class="warn" data-panel-feedback="chain wallets peers disk download" role="status" hidden></p><div id="summary"></div></div></section>
 </main>
 
 <main class="desk" id="ws2">
@@ -427,12 +616,13 @@ a.out:hover { text-decoration: underline; }
       <p class="warn" data-panel-feedback="peers" role="status" hidden></p><div id="peers"></div>
     </div>
   </section>
-  <section class="win" data-win="system"><div class="title"><span class="k">³</span>nido</div><div><p class="warn" data-panel-feedback="uptime disk filters" role="status" hidden></p><div id="system"></div></div></section>
+  <section class="win" data-win="system"><div class="title"><span class="k">³</span>nido</div><div><div class="choices"><span>Apariencia</span> <button type="button" id="layout-settings" class="key" aria-haspopup="dialog">Cambiar diseño</button></div><div id="node-tor" class="connection-readout"></div><p class="warn" data-panel-feedback="uptime disk filters" role="status" hidden></p><div id="system"></div></div></section>
 </main>
 
 <main class="desk" id="ws3">
   <section class="win" data-win="connect"><div class="title"><span class="k">¹</span>conectar</div>
     <div class="connect">
+      <div id="connect-clients" class="connection-readout"></div>
       <fieldset class="wallet-choice" id="connect-wallet">
         <legend>Elige tu cartera</legend>
         <label><input type="radio" name="connect-wallet" id="choose-sparrow" aria-controls="sparrow-panel" checked> Sparrow</label>
@@ -654,6 +844,7 @@ a.out:hover { text-decoration: underline; }
 "use strict";
 const NETWORKS = { main: "mainnet", mainnet: "mainnet", test: "testnet", testnet4: "testnet4", signet: "signet", regtest: "regtest" };
 const THEMES = ["tokyo-night", "catppuccin", "gruvbox", "everforest", "matte-black", "flexoki-light"];
+const LAYOUTS = new Map([["original", "Actual"], ["wallets-first", "Carteras primero"], ["classic-terminal", "Terminal clásica"], ["node-monitor", "Monitor de nodo"]]);
 const POLL_MS = 3000;
 const SEGMENTS = 40;
 
@@ -910,6 +1101,7 @@ const EN = {
   "listo": "ready",
   "Nido está listo. Conecta Sparrow para empezar.": "Nido is ready. Connect Sparrow to start.",
   "saldo total": "total balance",
+  "Saldo observado": "Observed balance",
   "bloque": "block",
   "disco": "disk",
   "velocidad": "speed",
@@ -1208,6 +1400,34 @@ Object.assign(EN, {
   "No se pudo consultar la configuración de comisiones.": "Could not retrieve the fee settings.",
   "Comprueba la dirección de loopback, el puerto y la ruta absoluta de la cookie.": "Check the loopback address, port and absolute cookie path.",
   "No se pudo guardar la configuración de comisiones.": "Could not save the fee settings.",
+  "Diseño de Nido": "Nido layout",
+  "Cambiar diseño": "Change layout",
+  "Apariencia": "Appearance",
+  "Actual": "Original",
+  "Carteras primero": "Wallets first",
+  "Terminal clásica": "Classic terminal",
+  "Monitor de nodo": "Node monitor",
+  "Clientes de Nido": "Nido clients",
+  "Estado sin verificar": "Status unverified",
+  "Sin sesiones Electrum": "No Electrum sessions",
+  "Electrum conectado": "Electrum connected",
+  "Sparrow conectado": "Sparrow connected",
+  "Cliente Electrum sin identificar": "Unidentified Electrum client",
+  "Sin consultas RPC esta sesión": "No RPC requests this session",
+  "Última consulta RPC hace {n} s": "Last RPC request {n} s ago",
+  "Última consulta RPC hace {n} min": "Last RPC request {n} min ago",
+  "Última consulta RPC hace {n} h": "Last RPC request {n} h ago",
+  "Tor conectado": "Tor connected",
+  "Tor listo · sin conexiones activas": "Tor ready · no active connections",
+  "Conectando a Tor": "Connecting to Tor",
+  "Tor no disponible": "Tor unavailable",
+  "Tor desactivado": "Tor off",
+  "Proxy externo · Tor sin verificar": "External proxy · Tor unverified",
+  "Salida sin país identificado": "Exit country unknown",
+  ".onion · sin relé de salida": ".onion · no exit relay",
+  "Salida": "Exit",
+  "Ubicación aproximada del relé según la base local de Tor.": "Approximate relay location from Tor’s local database.",
+  "No se pudo guardar el diseño.": "Could not save the layout.",
 });
 
 // `es` in the page's language, with each {name} filled from `vars`.
@@ -1229,7 +1449,7 @@ function translateStatic(node) {
     node.nodeValue = lang === "en" ? es.replace(key, EN[key]) : es;
     return;
   }
-  if (node.nodeType !== Node.ELEMENT_NODE || node.matches(DRAWN) || node.matches("#fee-status, #fee-quotes")) return;
+  if (node.nodeType !== Node.ELEMENT_NODE || node.matches(DRAWN) || node.matches("#fee-status, #fee-quotes, .connection-readout, #layout-settings")) return;
   for (const attr of ["title", "aria-label", "placeholder"]) {
     const kept = spanishAttrs.get(node) || {};
     const es = kept[attr] ?? node.getAttribute(attr);
@@ -1256,6 +1476,7 @@ function applyLanguage(next) {
   $("tray-lang").innerHTML = label;
   $("welcome-lang").innerHTML = label;
   translateStatic(document.body);
+  updateLayoutLabel();
   for (const box of document.querySelectorAll(".credit")) box.replaceChildren(...credit());
   if (view.tour !== null) paintTour();
 }
@@ -1316,7 +1537,7 @@ async function rpc(method, params = [], signal) {
   // location.origin drops any user:password typed in the URL, which fetch refuses.
   const r = await fetch(`${location.origin}/`, {
     method: "POST",
-    headers: { "Content-Type": "application/json" },
+    headers: { "Content-Type": "application/json", "X-Nido-UI": "1" },
     body: JSON.stringify({ jsonrpc: "1.0", id: method, method, params }),
     signal,
   }).catch((error) => {
@@ -1445,6 +1666,7 @@ function togglePrivate() {
   renderCoreFees();
   renderWallets();
   renderActivity();
+  renderBar();
   if (activityVisible()) void refresh();
 }
 
@@ -1475,6 +1697,43 @@ function setTheme(name, announce) {
   document.documentElement.dataset.theme = name;
   store.set("nido.theme", name);
   if (announce) toast(t("tema: {name}", { name }));
+}
+
+let layoutSaving = false;
+let layoutRevision = 0;
+function applyLayout(value) {
+  const name = LAYOUTS.has(value) ? value : "original";
+  document.documentElement.dataset.layout = name;
+  store.set("nido.layout", name);
+  updateLayoutLabel();
+}
+
+function updateLayoutLabel() {
+  const label = t(LAYOUTS.get(document.documentElement.dataset.layout) || "Actual");
+  $("layout-settings").textContent = label;
+  $("layout-open").title = $("layout-settings").title = t("Cambiar diseño") + " · " + label;
+}
+
+async function pickLayout() {
+  if (view.asking || layoutSaving || !view.app || view.locked || view.stopped || activity.switching) return;
+  const current = document.documentElement.dataset.layout;
+  const choice = await pick(t("Diseño de Nido"), [...LAYOUTS].map(([id, name]) =>
+    [id, (id === current ? "✓ " : "") + t(name)]));
+  if (!choice || choice === current) return;
+  if (!view.app || view.locked || view.stopped || activity.switching) {
+    toast(t("No se pudo guardar el diseño."), true);
+    return;
+  }
+  layoutSaving = true;
+  try {
+    if (view.app?.switchable) await rpc("setlayout", [choice]);
+    layoutRevision++;
+    applyLayout(choice);
+  } catch (error) {
+    toast(t("No se pudo guardar el diseño.") + " " + error.message, true);
+  } finally {
+    layoutSaving = false;
+  }
 }
 
 // Clear both rendered and cached wallet data when leaving this view. A request
@@ -1847,6 +2106,10 @@ function groupOf(w) {
 function renderList() {
   const box = $("list");
   const all = groups();
+  const reading = panelReads.get("wallets");
+  const knownBalance = reading?.updated && !reading.failed && view.wallets.every(w => Number.isSafeInteger(w.balance_sat));
+  $("wallet-overview-amount").textContent = knownBalance
+    ? secret(num(view.wallets.reduce((sum, w) => sum + w.balance_sat, 0))) : "—";
   $("wallet-count").textContent = all.length ? `(${all.length})` : "";
   if (!all.length) {
     box.replaceChildren(el("div", "empty", "—"));
@@ -2799,6 +3062,7 @@ function systemName(tor) {
 // Nido is starting again: say so until the app's window opens anew.
 function showRestarting() {
   view.stopped = true;
+  renderBar();
   renderNetworkIndicator(null);
   clearWatches();
   clearActivity();
@@ -3416,12 +3680,14 @@ async function switchNetwork(net) {
     switchingNetwork = net;
     renderNetworkIndicator();
     activity.switching = true;
+    renderBar();
     clearWatches();
     clearActivity();
     r = await rpc("setnetwork", [net]);
   } catch (e) {
     switchingNetwork = null;
     activity.switching = false;
+    renderBar();
     renderNetworkIndicator(null);
     toast(e.message, true);
     void refresh();
@@ -3430,7 +3696,7 @@ async function switchNetwork(net) {
   if (!r.restarting) {
     switchingNetwork = null;
     activity.switching = false;
-    renderNetworkIndicator();
+    renderBar();
     return;
   }
   view.stopped = true;
@@ -3492,6 +3758,7 @@ async function stopNido() {
     return;
   }
   view.stopped = true;
+  renderBar();
   renderNetworkIndicator(null);
   clearWatches();
   clearActivity();
@@ -3524,6 +3791,89 @@ function renderNetworkIndicator(app = view.app) {
   }
   button.disabled = !app?.switchable || !!switchingNetwork || view.stopped;
   button.title = button.disabled ? label : `${t("cambiar de red")} · ${label}`;
+  const layoutUnavailable = !app || !!app.locked || !!switchingNetwork || view.stopped;
+  $("layout-open").disabled = $("layout-settings").disabled = !!layoutUnavailable;
+}
+
+function flagIcon(code) {
+  const icon = el("span", "exit-flag");
+  icon.setAttribute("aria-hidden", "true");
+  // The atlas uses the two ISO letters as column and row. All flags are served together.
+  icon.style.backgroundPosition = (code.charCodeAt(0) - 65) * 4 + "% " + (code.charCodeAt(1) - 65) * 4 + "%";
+  return icon;
+}
+
+function torStatus(transport) {
+  const states = {
+    starting: ["◌", "warn", "Conectando a Tor"], ready: ["○", "label", "Tor listo · sin conexiones activas"],
+    failed: ["×", "bad", "Tor no disponible"], off: ["○", "label", "Tor desactivado"],
+    unobservable: ["◇", "label", "Proxy externo · Tor sin verificar"]
+  };
+  const active = transport?.active;
+  const countries = Object.entries(active?.exit_countries || {})
+    .filter(([code, count]) => /^[A-Z]{2}$/.test(code) && count > 0).map(([code]) => code).sort();
+  const connected = transport?.source === "arti" && (active?.onion > 0 || active?.unknown_exit > 0 || countries.length > 0);
+  const [icon, tone, label] = connected ? ["●", "ok", "Tor conectado"] :
+    states[transport?.state] || ["?", "label", "Estado sin verificar"];
+  return {icon, tone, label, countries: connected ? countries : [], connected};
+}
+
+function connectionLine(icon, tone, label) {
+  const row = el("div");
+  const mark = el("span", "connection-icon " + tone, icon);
+  mark.setAttribute("aria-hidden", "true");
+  row.append(mark, label);
+  return row;
+}
+
+function currentTorDetails(transport) {
+  const route = torStatus(transport);
+  const items = [connectionLine(route.icon, route.tone, t(route.label))];
+  if (route.connected) {
+    const names = typeof Intl.DisplayNames === "function" ? new Intl.DisplayNames([lang], {type: "region"}) : null;
+    if (route.countries.length) {
+      const line = el("div", "label", t("Salida") + " · ");
+      line.title = t("Ubicación aproximada del relé según la base local de Tor.");
+      for (const [i, code] of route.countries.entries()) {
+        if (i) line.append(" · ");
+        line.append(flagIcon(code), names?.of(code) || code);
+      }
+      items.push(line);
+    }
+    if (transport.active.unknown_exit) items.push(el("div", "label", t("Salida sin país identificado")));
+    if (transport.active.onion) items.push(el("div", "label", t(".onion · sin relé de salida")));
+  }
+  return items;
+}
+
+function clientDetails(bridge) {
+  const parts = [el("div", "label", t("Clientes de Nido"))];
+  const clients = bridge?.clients;
+  if (!clients) return [...parts, connectionLine("?", "label", t("Estado sin verificar"))];
+  const kinds = [["electrum", "Electrum conectado"], ["sparrow", "Sparrow conectado"], ["other", "Cliente Electrum sin identificar"]];
+  for (const [key, label] of kinds) {
+    if (clients[key] > 0) parts.push(connectionLine("●", "ok", t(label) + (clients[key] > 1 ? " ×" + num(clients[key]) : "")));
+  }
+  if (parts.length === 1) parts.push(connectionLine("○", "label", t("Sin sesiones Electrum")));
+  const seconds = bridge.last_core_rpc_seconds;
+  let last = t("Sin consultas RPC esta sesión");
+  if (Number.isSafeInteger(seconds) && seconds >= 0) {
+    const step = seconds < 60 ? 1 : seconds < 3600 ? 60 : 3600;
+    const key = step === 1 ? "Última consulta RPC hace {n} s" : step === 60 ? "Última consulta RPC hace {n} min" : "Última consulta RPC hace {n} h";
+    last = t(key, {n: num(Math.floor(seconds / step))});
+  }
+  parts.push(el("div", "label", last));
+  return parts;
+}
+
+function renderConnections() {
+  const visible = !view.private && !view.locked && !view.stopped && !activity.switching;
+  for (const id of ["wallet-connections", "connect-clients"]) {
+    $(id).replaceChildren(...(visible ? clientDetails(view.app?.electrum) : []));
+  }
+  for (const id of ["wallet-tor", "node-tor"]) {
+    $(id).replaceChildren(...(visible ? currentTorDetails(view.app?.tor?.transport) : []));
+  }
 }
 
 function renderBar() {
@@ -3531,22 +3881,23 @@ function renderBar() {
   const c = view.chain;
   const app = view.app || {};
   renderNetworkIndicator();
+  renderConnections();
   $("tray-tip").textContent = c ? num(c.blocks) : "—";
   $("tray-peers").textContent = view.peers ? num(view.peers.connected) : "—";
   $("tray-dot").className = `dot ${o.cls === "ok" ? "" : o.cls}`;
   $("tray-status").textContent = o.label;
   const tor = app.tor;
   const level = tor?.level;
-  $("tray-tor").hidden = !!app.node || !tor || (level === "proxy") || (level === "clearnet" && !app.switchable && !tor.tx);
-  $("tray-tor").textContent = { all: "tor", tx: "tx·tor", clearnet: "clearnet", system: "tor" }[level] || "clearnet";
-  $("tray-tor").classList.toggle("clear", level === "clearnet");
-  $("tray-tor").disabled = !app.switchable;
-  $("tray-tor").title = ({
-    all: t("Bloques y transacciones solo por Tor"),
-    tx: t("Transacciones por Tor · cabeceras, filtros y bloques por la red normal"),
-    clearnet: t("⚠ Sin Tor: los nodos ven la IP de este ordenador y las transacciones que envías"),
-    system: tor && t("● Todo por el Tor de {name}", { name: systemName(tor) }),
-  }[level] || "") + (app.switchable ? ` · ${t("pulsa para cambiar el nivel de Tor")}` : "");
+  const tray = $("tray-tor");
+  tray.hidden = !tor || view.locked || view.stopped || activity.switching;
+  const route = torStatus(tor?.transport);
+  tray.replaceChildren(document.createTextNode(route.icon + " Tor"));
+  if (!view.private && !tray.hidden) for (const code of route.countries.slice(0, 2)) tray.append(flagIcon(code));
+  if (!view.private && !tray.hidden && route.countries.length > 2) tray.append(" +" + (route.countries.length - 2));
+  tray.classList.toggle("clear", route.tone !== "ok");
+  tray.disabled = !app.switchable || !!app.node || level === "proxy";
+  tray.title = t(route.label) + (tray.disabled ? "" : " · " + t("pulsa para cambiar el nivel de Tor"));
+  tray.setAttribute("aria-label", tray.title);
 }
 
 function tick() {
@@ -3627,7 +3978,7 @@ function paintPanels() {
   if (app || peers) renderPeers();
   if (app || chain || disk || changedPanels.has("filters") || changedPanels.has("uptime")) renderNido();
   if (app) { renderCoreFees(); renderConnect(); }
-  if (app || chain || peers || wallets) renderBar();
+  if (app || chain || peers || wallets || changedPanels.has("connections")) renderBar();
   renderPanelFeedback();
   changedPanels.clear();
 }
@@ -3693,10 +4044,20 @@ async function readPanel(key, method) {
   }
 }
 
+// Connection ages and live circuit counts only repaint the readouts. Rebuilding the
+// whole wallet detail on each tick would discard focus and interrupt keyboard use.
+function panelAppInfo(app) {
+  if (!app) return null;
+  const { clients, last_core_rpc_seconds, ...bridge } = app.electrum || {};
+  const { transport, ...tor } = app.tor || {};
+  return JSON.stringify({ ...app, electrum: bridge, tor });
+}
+
 async function refresh() {
   clearTimeout(refresh.timer);
   if (view.stopped) return;
   const sequence = refresh.sequence = (refresh.sequence || 0) + 1;
+  const previousLayoutRevision = layoutRevision;
   const request = new AbortController();
   const timeout = setTimeout(() => request.abort(), READ_TIMEOUT_MS);
   try {
@@ -3704,12 +4065,14 @@ async function refresh() {
     if (sequence !== refresh.sequence || view.stopped || activity.switching) return;
     if (!app?.network) throw new Error(t("No se puede hablar con Nido."));
     const reset = view.app?.network !== app.network || !!view.locked !== !!app.locked;
-    const changed = JSON.stringify(view.app) !== JSON.stringify(app) || (app.language && app.language !== lang);
+    const changed = panelAppInfo(view.app) !== panelAppInfo(app) || (app.language && app.language !== lang);
     view.app = app;
     if (app.language && app.language !== lang) {
       applyLanguage(app.language);
       store.set("nido.lang", lang);
     }
+    if (!layoutSaving && previousLayoutRevision === layoutRevision && LAYOUTS.has(app.layout) &&
+        document.documentElement.dataset.layout !== app.layout) applyLayout(app.layout);
     renderNetworkIndicator(app);
     $("bar-version").textContent = app.version ? `v${app.version}` : "";
     if (app.supervised && view.zoom === undefined) {
@@ -3729,7 +4092,7 @@ async function refresh() {
     }
     showProtect(app);
     $("change-pass").hidden = !app.password_changeable;
-    if (changed) queuePanelPaint("app");
+    queuePanelPaint(changed ? "app" : "connections");
     for (const [key, [method]] of Object.entries(panelSources)) void readPanel(key, method);
     if (view.ws === 4) void pollActivity(app.network);
     if (app.has_confirmation_watches) void loadWatches();
@@ -3764,6 +4127,7 @@ $("help-close").onclick = () => setDialog($("help"), false);
 $("help").onclick = (e) => { if (e.target === $("help")) $("help-close").click(); };
 $("tray-lang").onclick = $("welcome-lang").onclick = () => setLanguage(lang === "en" ? "es" : "en");
 $("tray-net").onclick = pickNetwork;
+$("layout-open").onclick = $("layout-settings").onclick = pickLayout;
 $("tray-tor").onclick = pickTorLevel;
 $("url").textContent = location.origin;
 $("copy-url").onclick = () => copy(location.origin);
@@ -3889,6 +4253,7 @@ window.addEventListener("pageshow", (event) => { if (event.persisted) void refre
 
 setTheme(THEMES.includes(store.get("nido.theme")) ? store.get("nido.theme") : THEMES[0]);
 applyLanguage(store.get("nido.lang"));
+applyLayout(store.get("nido.layout"));
 // Each workspace has a bookmarkable URL fragment.
 const fromHash = () => Number(location.hash.slice(1));
 window.addEventListener("hashchange", () => { if ([1, 2, 3, 4].includes(fromHash())) setWorkspace(fromHash()); });

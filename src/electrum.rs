@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, HashSet};
 use std::io::ErrorKind;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock, Weak};
+use std::sync::{Arc, Mutex as StdMutex, OnceLock, Weak};
 use std::time::Duration;
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -28,7 +28,79 @@ pub struct Bridge {
     pub port: u16,
     preference: Option<PathBuf>,
     state: OnceLock<Weak<AppState>>,
-    server: Mutex<Option<JoinHandle<()>>>,
+    server: Mutex<Option<Server>>,
+}
+
+struct Server {
+    job: JoinHandle<()>,
+    // A new listener owns fresh counts even while its predecessor's tasks are being cancelled.
+    clients: Arc<StdMutex<ClientCounts>>,
+}
+
+impl Server {
+    fn start(listener: TcpListener, state: Arc<AppState>) -> Self {
+        let clients = Arc::default();
+        let job = tokio::spawn(serve(listener, state, Arc::clone(&clients)));
+        Self { job, clients }
+    }
+}
+
+#[derive(Default, serde::Serialize)]
+struct ClientCounts {
+    electrum: usize,
+    sparrow: usize,
+    other: usize,
+}
+
+#[derive(Clone, Copy)]
+enum Client {
+    Electrum,
+    Sparrow,
+    Other,
+}
+
+impl Client {
+    fn announced(name: &Value) -> Self {
+        let name = name.as_str().unwrap_or_default().trim();
+        let family = name.split(['/', ' ']).next().unwrap_or_default();
+        if family.eq_ignore_ascii_case("electrum") {
+            Self::Electrum
+        } else if family.eq_ignore_ascii_case("sparrow") {
+            Self::Sparrow
+        } else {
+            Self::Other
+        }
+    }
+
+    fn count(self, clients: &mut ClientCounts) -> &mut usize {
+        match self {
+            Self::Electrum => &mut clients.electrum,
+            Self::Sparrow => &mut clients.sparrow,
+            Self::Other => &mut clients.other,
+        }
+    }
+}
+
+#[derive(Default)]
+struct Presence {
+    clients: Arc<StdMutex<ClientCounts>>,
+    client: Option<Client>,
+}
+
+impl Presence {
+    fn register(&mut self, name: &Value) {
+        let client = Client::announced(name);
+        *client.count(&mut self.clients.lock().unwrap()) += 1;
+        self.client = Some(client);
+    }
+}
+
+impl Drop for Presence {
+    fn drop(&mut self) {
+        if let Some(client) = self.client {
+            *client.count(&mut self.clients.lock().unwrap()) -= 1;
+        }
+    }
 }
 
 impl Bridge {
@@ -62,14 +134,21 @@ impl Bridge {
     }
 
     pub async fn info(&self, state: &AppState) -> Value {
-        let enabled = self
-            .server
-            .lock()
-            .await
-            .as_ref()
-            .is_some_and(|job| !job.is_finished());
-        let mut info = json!({"enabled": enabled, "port": self.port});
+        let guard = self.server.lock().await;
+        let server = guard.as_ref().filter(|server| !server.job.is_finished());
+        let mut info = json!({"enabled": server.is_some(), "port": self.port});
         if !state.locked() {
+            info["clients"] = server.map_or_else(
+                || json!(ClientCounts::default()),
+                |server| json!(*server.clients.lock().unwrap()),
+            );
+            info["last_core_rpc_seconds"] = json!(
+                state
+                    .last_core_rpc
+                    .lock()
+                    .unwrap()
+                    .map(|t| t.elapsed().as_secs())
+            );
             info["paired_accounts"] = json!(enrolled_descriptors(state).len());
         }
         info
@@ -77,7 +156,9 @@ impl Bridge {
 
     pub async fn set_enabled(&self, enabled: bool, persist: bool) -> Result<()> {
         let mut server = self.server.lock().await;
-        let running = server.as_ref().is_some_and(|job| !job.is_finished());
+        let running = server
+            .as_ref()
+            .is_some_and(|server| !server.job.is_finished());
         let new = if enabled && !running {
             let state = self
                 .state
@@ -104,16 +185,16 @@ impl Bridge {
             }
         }
         if let Some((listener, state)) = new {
-            *server = Some(tokio::spawn(serve(listener, state)));
-        } else if !enabled && let Some(job) = server.take() {
-            job.abort();
-            let _ = job.await;
+            *server = Some(Server::start(listener, state));
+        } else if !enabled && let Some(server) = server.take() {
+            server.job.abort();
+            let _ = server.job.await;
         }
         Ok(())
     }
 }
 
-async fn serve(listener: TcpListener, state: Arc<AppState>) {
+async fn serve(listener: TcpListener, state: Arc<AppState>, clients: Arc<StdMutex<ClientCounts>>) {
     let mut sessions = JoinSet::new();
     let proofs = Arc::new(Proofs::default());
     let mut retry = Duration::ZERO;
@@ -139,7 +220,8 @@ async fn serve(listener: TcpListener, state: Arc<AppState>) {
                 if sessions.len() < 8 {
                     let state = state.clone();
                     let proofs = proofs.clone();
-                    sessions.spawn(async move { let _ = session(stream, &state, &proofs).await; });
+                    let clients = clients.clone();
+                    sessions.spawn(async move { let _ = session(stream, &state, &proofs, clients).await; });
                 }
             }
         }
@@ -148,7 +230,7 @@ async fn serve(listener: TcpListener, state: Arc<AppState>) {
 
 #[derive(Default)]
 struct Session {
-    negotiated: bool,
+    presence: Presence,
     header: Option<Value>,
     scripts: BTreeMap<String, Value>,
     // Individual subscribe requests wait for pairing or recovery while the
@@ -282,18 +364,18 @@ impl Session {
         method: &str,
         args: &Value,
     ) -> Result<Value> {
-        if !self.negotiated || method == "server.version" {
+        if self.presence.client.is_none() || method == "server.version" {
             // The first request alone negotiates the protocol. Any error here
             // is sent before closing the socket, including incompatible ranges.
             self.close = true;
             if method != "server.version" {
                 bail!("Send server.version first");
             }
-            if self.negotiated {
+            if self.presence.client.is_some() {
                 bail!("Electrum protocol already negotiated");
             }
             negotiate(args)?;
-            self.negotiated = true;
+            self.presence.register(&args[0]);
             self.close = false;
             return Ok(json!([concat!("Nido ", env!("CARGO_PKG_VERSION")), "1.4"]));
         }
@@ -432,7 +514,7 @@ impl Session {
         let id = req.get("id");
         let method = req["method"].as_str();
         if !req.is_object() || method.is_none() {
-            self.close |= !self.negotiated;
+            self.close |= self.presence.client.is_none();
             return Some(
                 json!({"jsonrpc":"2.0","id":Value::Null,"error":{"code":-32600,"message":"Invalid request"}}),
             );
@@ -533,10 +615,21 @@ async fn send(stream: &mut tokio::net::tcp::OwnedWriteHalf, value: Value) -> Res
     Ok(())
 }
 
-async fn session(stream: TcpStream, state: &AppState, proofs: &Proofs) -> Result<()> {
+async fn session(
+    stream: TcpStream,
+    state: &AppState,
+    proofs: &Proofs,
+    clients: Arc<StdMutex<ClientCounts>>,
+) -> Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
-    let mut active = Session::default();
+    let mut active = Session {
+        presence: Presence {
+            clients,
+            client: None,
+        },
+        ..Session::default()
+    };
     let mut frame = Vec::new();
     let opened = tokio::time::Instant::now();
     let mut tick = interval(Duration::from_secs(3));
@@ -545,7 +638,7 @@ async fn session(stream: TcpStream, state: &AppState, proofs: &Proofs) -> Result
         let chunk = tokio::select! {
             result = reader.fill_buf() => result?,
             _ = tick.tick() => {
-                if !active.negotiated && opened.elapsed() > Duration::from_secs(30) {
+                if active.presence.client.is_none() && opened.elapsed() > Duration::from_secs(30) {
                     return Ok(());
                 }
                 for message in active.notifications(state, proofs).await? {
@@ -651,7 +744,7 @@ mod tests {
         ] {
             let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
             let addr = listener.local_addr().unwrap();
-            let keep = tokio::spawn(serve(listener, state.clone()));
+            let keep = tokio::spawn(serve(listener, state.clone(), Arc::default()));
             let (read, mut write) = TcpStream::connect(addr).await.unwrap().into_split();
             let mut lines = BufReader::new(read).lines();
             let count = requests.len();
@@ -731,10 +824,8 @@ mod tests {
             .unwrap();
         state.engines.write().await.push(first.clone());
 
-        let mut session = Session {
-            negotiated: true,
-            ..Session::default()
-        };
+        let mut session = Session::default();
+        session.presence.register(&json!("test"));
         let proofs = Proofs::default();
         let subscribe = |id, hash: &str| json!({"id":id,"method":"blockchain.scripthash.subscribe","params":[hash]});
         assert!(
@@ -823,6 +914,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn client_presence_only_counts_live_negotiated_sessions() {
+        async fn handshake(socket: &mut BufReader<TcpStream>, name: &str, version: &str) -> Value {
+            let request = json!({"id":1, "method":"server.version", "params":[name,version]});
+            socket
+                .get_mut()
+                .write_all(format!("{request}\n").as_bytes())
+                .await
+                .unwrap();
+            let mut line = String::new();
+            socket.read_line(&mut line).await.unwrap();
+            serde_json::from_str(&line).unwrap()
+        }
+
+        let state = Arc::new(AppState::new(
+            "regtest",
+            "nido",
+            "test",
+            vec![],
+            None,
+            None,
+            None,
+        ));
+        let bind = || TcpListener::bind((Ipv4Addr::LOCALHOST, 0));
+        let listener = bind().await.unwrap();
+        let addr = listener.local_addr().unwrap();
+        *state.electrum.server.lock().await = Some(Server::start(listener, state.clone()));
+        let mut bad = BufReader::new(TcpStream::connect(addr).await.unwrap());
+        assert!(handshake(&mut bad, "Sparrow", "0.1").await["error"].is_object());
+
+        let mut electrum = BufReader::new(TcpStream::connect(addr).await.unwrap());
+        let mut sparrow = BufReader::new(TcpStream::connect(addr).await.unwrap());
+        let mut unknown = BufReader::new(TcpStream::connect(addr).await.unwrap());
+        let counts = |electrum, sparrow, other| json!({ "electrum":electrum, "sparrow":sparrow, "other":other });
+        assert_eq!(
+            state.electrum.info(&state).await["clients"],
+            counts(0, 0, 0)
+        );
+        for (socket, name) in [
+            (&mut electrum, "electrum/4.6.2"),
+            (&mut sparrow, "Sparrow"),
+            (&mut unknown, "Unidentified test client"),
+        ] {
+            assert_eq!(handshake(socket, name, "1.4").await["result"][1], "1.4");
+        }
+        assert_eq!(
+            state.electrum.info(&state).await["clients"],
+            counts(1, 1, 1)
+        );
+        drop(electrum);
+        timeout(Duration::from_secs(3), async {
+            while state.electrum.info(&state).await["clients"] != counts(0, 1, 1) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        state.electrum.set_enabled(false, false).await.unwrap();
+        assert_eq!(
+            state.electrum.info(&state).await["clients"],
+            counts(0, 0, 0)
+        );
+        let listener = bind().await.unwrap();
+        *state.electrum.server.lock().await = Some(Server::start(listener, state.clone()));
+        assert_eq!(
+            state.electrum.info(&state).await["clients"],
+            counts(0, 0, 0)
+        );
+        timeout(Duration::from_secs(3), async {
+            assert_eq!(sparrow.read_line(&mut String::new()).await.unwrap(), 0);
+            assert_eq!(unknown.read_line(&mut String::new()).await.unwrap(), 0);
+        })
+        .await
+        .unwrap();
+        state.electrum.set_enabled(false, false).await.unwrap();
+    }
+
+    #[tokio::test]
     async fn local_listener_is_opt_in_and_excludes_the_admin_rpc() {
         let mut state = AppState::new("regtest", "nido", "test", vec![], None, None, None);
         // Reserve an ephemeral port once. Binding to 0 keeps parallel tests independent.
@@ -832,7 +1000,7 @@ mod tests {
         assert_eq!(state.electrum.info(&state).await["enabled"], false);
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
         let addr = listener.local_addr().unwrap();
-        let keep = tokio::spawn(serve(listener, state.clone()));
+        let keep = tokio::spawn(serve(listener, state.clone(), Arc::default()));
         let stream = TcpStream::connect(addr).await.unwrap();
         let (read, mut write) = stream.into_split();
         let mut lines = BufReader::new(read).lines();

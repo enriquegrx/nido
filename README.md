@@ -72,6 +72,14 @@ los filtros se descargan directamente. Si actualizas una instalación con ajuste
 revisa `/etc/default/nido`, en particular `NIDO_LISTEN_PORT` y `NIDO_EXTRA_ARGS`.
 Si cambias el puerto, actualiza también la conexión de Sparrow.
 
+## Diseño y conexiones
+
+Abre **▦ Cambiar diseño** en la barra superior o entra en **Nido → Apariencia**. Puedes elegir **Actual**, **Carteras primero**, **Terminal clásica** o **Monitor de nodo** mientras el servicio sigue funcionando. La app de escritorio recuerda el diseño para todas las redes. El tema de colores se cambia por separado.
+
+En **Wallets** y **Conectar**, el indicador cuenta las sesiones abiertas del protocolo Electrum. Muestra el nombre de la aplicación cuando esta se identifica. Para clientes que usan la RPC de Bitcoin Core, como Sparrow en modo Bitcoin Core, muestra cuánto tiempo ha pasado desde la última consulta externa. Nido puede seguir escaneando una cartera guardada después de cerrar su aplicación.
+
+En **Wallets → Estado** y en **Nido** puedes ver si Arti está arrancando, está listo o tiene conexiones activas. Las banderas muestran el país aproximado de los relés de salida en uso según la base que incluye Nido. Un destino `.onion` no utiliza relé de salida. Si usas un proxy externo, Nido indica que desconoce su ruta. La vista privada oculta los clientes y los países.
+
 ## Conectar Sparrow
 
 1. Abre Nido. La primera vez te pregunta por dónde bajar los bloques y si quieres proteger tus

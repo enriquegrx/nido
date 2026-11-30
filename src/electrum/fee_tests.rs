@@ -191,7 +191,7 @@ async fn core_fees_serve_rpc_and_electrum_from_one_local_estimator() {
 
     let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
     let addr = listener.local_addr().unwrap();
-    let bridge = tokio::spawn(serve(listener, state.clone()));
+    let bridge = tokio::spawn(serve(listener, state.clone(), Arc::default()));
     let (read, mut write) = TcpStream::connect(addr).await.unwrap().into_split();
     let mut lines = BufReader::new(read).lines();
     for (method, params, answer) in [

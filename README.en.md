@@ -71,6 +71,14 @@ and transaction broadcasts use built-in Tor. Headers and compact filters use dir
 connections. On upgrades with local settings, review `NIDO_LISTEN_PORT` and
 `NIDO_EXTRA_ARGS` in `/etc/default/nido`. Update Sparrow if you change the RPC port.
 
+## Layout and connections
+
+Open **▦ Change layout** in the toolbar or go to **Nido → Appearance**. Choose **Original**, **Wallets first**, **Classic terminal** or **Node monitor** while the service keeps running. The desktop app remembers your layout across networks. You can change the color theme separately.
+
+**Wallets** and **Connect** count open Electrum protocol sessions and show the application name when the client identifies itself. For Bitcoin Core RPC clients, including Sparrow in Bitcoin Core mode, Nido shows the time since the last external request. Nido can keep scanning a saved wallet after you close its application.
+
+**Wallets → Status** and **Nido** show whether Arti is starting, ready, or carrying active connections. Flags indicate the approximate countries of the exit relays in use, using the database bundled with Nido. Onion destinations use no exit relay. If you use an external proxy, Nido reports its route as unverified. Private view hides clients and countries.
+
 ## Connect Sparrow
 
 1. Open Nido. The first time, it asks where to download blocks from and whether to protect your

@@ -87,6 +87,21 @@ async fn handle(
         }
     };
 
+    // A wallet's HTTP connections are short lived. Record only the time of its Core RPC
+    // traffic. Ignore the dashboard and Nido's own health and admin methods.
+    let external = !headers.contains_key("origin")
+        && !headers.contains_key("sec-fetch-mode")
+        && !headers.contains_key("x-nido-ui")
+        && !has_session(&state, &headers);
+    if external && !state.locked() {
+        let requests = parsed
+            .as_array()
+            .map_or(std::slice::from_ref(&parsed), Vec::as_slice);
+        if requests.iter().any(is_core_client_request) {
+            *state.last_core_rpc.lock().unwrap() = Some(std::time::Instant::now());
+        }
+    }
+
     // Run the request in its own task: if the client disconnects (e.g. gives up on an
     // importdescriptors that waits for the header chain), the work still completes.
     let work = tokio::spawn(async move {
@@ -112,6 +127,33 @@ async fn handle(
                 .into_response()
         }
     }
+}
+
+fn is_core_client_request(req: &Value) -> bool {
+    matches!(
+        req["method"].as_str(),
+        Some(
+            "getnetworkinfo"
+                | "getblockchaininfo"
+                | "getblockhash"
+                | "getblockheader"
+                | "getblockstats"
+                | "listwallets"
+                | "getwalletinfo"
+                | "loadwallet"
+                | "createwallet"
+                | "listdescriptors"
+                | "importdescriptors"
+                | "listsinceblock"
+                | "gettransaction"
+                | "estimatesmartfee"
+                | "getmempoolinfo"
+                | "getrawmempool"
+                | "getrawtransaction"
+                | "getmempoolentry"
+                | "sendrawtransaction"
+        )
+    )
 }
 
 async fn handle_one(state: &AppState, wallet: Option<&str>, req: &Value) -> Value {
@@ -305,6 +347,53 @@ mod tests {
             "Sparrow shows why"
         );
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn client_presence_counts_external_core_rpc_but_excludes_nidos_own_requests() {
+        let mut s = AppState::new("regtest", "u", "p", vec![], None, None, None);
+        s.ui_token = Some("session-test".to_owned());
+        let state = Arc::new(s);
+        let wallet_query = Bytes::from_static(br#"{"id":1,"method":"listwallets","params":[]}"#);
+        for h in [
+            headers(&[("x-nido-ui", "1")]),
+            headers(&[("cookie", "nido_ui=session-test")]),
+            headers(&[("host", "localhost"), ("origin", "http://localhost")]),
+            headers(&[("sec-fetch-mode", "same-origin")]),
+            HeaderMap::new(),
+        ] {
+            handle_root(State(state.clone()), h, wallet_query.clone()).await;
+        }
+        let status = Bytes::from_static(
+            br#"[{"id":1,"method":"getappinfo"},{"id":2,"method":"uptime"},{"id":3,"method":"getpeerstatus"}]"#,
+        );
+        handle_root(State(state.clone()), headers(&[]), status).await;
+        assert!(state.electrum.info(&state).await["last_core_rpc_seconds"].is_null());
+        let batch = Bytes::from_static(
+            br#"[{"id":1,"method":"getappinfo"},{"id":2,"method":"listwallets"}]"#,
+        );
+        handle_wallet(
+            State(state.clone()),
+            Path("cormorant".into()),
+            headers(&[]),
+            batch,
+        )
+        .await;
+        assert!(state.electrum.info(&state).await["last_core_rpc_seconds"].is_u64());
+        *state.last_core_rpc.lock().unwrap() =
+            Some(std::time::Instant::now() - std::time::Duration::from_secs(15));
+        handle_root(
+            State(state.clone()),
+            headers(&[("x-nido-ui", "1")]),
+            wallet_query,
+        )
+        .await;
+        assert!(
+            state.electrum.info(&state).await["last_core_rpc_seconds"]
+                .as_u64()
+                .unwrap()
+                >= 15
+        );
     }
 
     #[tokio::test]

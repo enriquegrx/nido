@@ -6,6 +6,7 @@
 //! connection gets a circuit of its own, as Core does with -proxyrandomize: two peers cannot be
 //! linked by their exit. Without Tor ready there is no connection at all, never a way around it.
 
+use std::collections::BTreeMap;
 use std::future::Future;
 use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
@@ -40,22 +41,84 @@ pub enum Target {
     Name(String, u16),
 }
 
+impl Target {
+    fn is_onion(&self) -> bool {
+        matches!(self, Target::Name(name, _) if name.trim_end_matches('.')
+            .rsplit_once('.').is_some_and(|(_, suffix)| suffix.eq_ignore_ascii_case("onion")))
+    }
+}
+
+/// Only aggregate active streams. Never retain relay/peer addresses or a history of routes.
+#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum StreamRoute {
+    Onion,
+    Exit(Option<String>),
+}
+
+#[derive(Default, serde::Serialize)]
+pub struct ActiveRoutes {
+    onion: usize,
+    unknown_exit: usize,
+    exit_countries: BTreeMap<String, usize>,
+}
+
 /// Connections the proxy opened, by what they reached: shown in the interface.
 #[derive(Default)]
 pub struct Opened {
     pub onion: AtomicU64,
     pub ip: AtomicU64,
     pub name: AtomicU64,
+    active: Mutex<BTreeMap<StreamRoute, usize>>,
 }
 
 impl Opened {
-    fn count(&self, target: &Target) {
+    fn connected(&self, target: &Target, route: StreamRoute) -> ActiveStream<'_> {
         let n = match target {
             Target::Ip(_) => &self.ip,
-            Target::Name(name, _) if name.ends_with(".onion") => &self.onion,
+            Target::Name(..) if target.is_onion() => &self.onion,
             Target::Name(..) => &self.name,
         };
         n.fetch_add(1, Ordering::Relaxed);
+        *self
+            .active
+            .lock()
+            .expect("Tor routes")
+            .entry(route.clone())
+            .or_default() += 1;
+        ActiveStream {
+            opened: self,
+            route,
+        }
+    }
+
+    pub fn active_routes(&self) -> ActiveRoutes {
+        let mut result = ActiveRoutes::default();
+        for (route, count) in self.active.lock().expect("Tor routes").iter() {
+            match route {
+                StreamRoute::Onion => result.onion = *count,
+                StreamRoute::Exit(None) => result.unknown_exit = *count,
+                StreamRoute::Exit(Some(code)) => {
+                    result.exit_countries.insert(code.clone(), *count);
+                }
+            }
+        }
+        result
+    }
+}
+
+struct ActiveStream<'a> {
+    opened: &'a Opened,
+    route: StreamRoute,
+}
+
+impl Drop for ActiveStream<'_> {
+    fn drop(&mut self) {
+        let mut active = self.opened.active.lock().expect("Tor routes");
+        let count = active.get_mut(&self.route).expect("registered Tor stream");
+        *count -= 1;
+        if *count == 0 {
+            active.remove(&self.route);
+        }
     }
 }
 
@@ -63,6 +126,9 @@ impl Opened {
 pub trait Exit: Send + Sync + 'static {
     type Stream: AsyncRead + AsyncWrite + Unpin + Send + 'static;
     fn connect(&self, target: Target) -> impl Future<Output = io::Result<Self::Stream>> + Send;
+    fn exit_country(&self, _stream: &Self::Stream) -> Option<String> {
+        None
+    }
     fn resolve(&self, name: &str) -> impl Future<Output = io::Result<Vec<IpAddr>>> + Send;
 }
 
@@ -134,7 +200,13 @@ async fn handle<E: Exit>(mut client: TcpStream, exit: &E, opened: &Opened) -> io
     match (req[1], target) {
         (CMD_CONNECT, target) => match exit.connect(target.clone()).await {
             Ok(mut tor) => {
-                opened.count(&target);
+                // An onion circuit ends inside Tor. Its final hop is not an exit relay.
+                let route = if target.is_onion() {
+                    StreamRoute::Onion
+                } else {
+                    StreamRoute::Exit(exit.exit_country(&tor))
+                };
+                let _active = opened.connected(&target, route);
                 reply(&mut client, REP_OK, None).await?;
                 tokio::io::copy_bidirectional(&mut client, &mut tor).await?;
                 Ok(())
@@ -214,6 +286,24 @@ impl Exit for Arti {
             .map_err(io::Error::other)
     }
 
+    fn exit_country(&self, stream: &Self::Stream) -> Option<String> {
+        use tor_linkspec::HasAddrs;
+        use tor_proto::client::stream::ClientStreamCtrl;
+
+        // This stream's tunnel, never a freshly requested circuit or the Bitcoin peer.
+        let exit = stream
+            .client_stream_ctrl()?
+            .tunnel()?
+            .last_hop_info()
+            .ok()??;
+        let db = tor_geoip::GeoipDb::new_embedded();
+        let code = db.lookup_country_code_multi(exit.addrs().map(|addr| addr.ip()))?;
+        code.get()
+            .bytes()
+            .all(|c| c.is_ascii_uppercase())
+            .then(|| code.to_string())
+    }
+
     async fn resolve(&self, name: &str) -> io::Result<Vec<IpAddr>> {
         let mut prefs = arti_client::StreamPrefs::new();
         prefs.new_isolation_group();
@@ -227,6 +317,7 @@ impl Exit for Arti {
 /// Tor running for Nido: its SOCKS5 proxy for kyoto and its status for the interface.
 pub struct Tor {
     pub proxy: SocketAddr,
+    client: Option<Arc<arti_client::TorClient<tor_rtcompat::PreferredRuntime>>>,
     status: Arc<Mutex<Status>>,
     pub opened: Arc<Opened>,
 }
@@ -241,19 +332,28 @@ impl Tor {
         let proxy = listener.local_addr()?;
         let status = Arc::new(Mutex::new(Status::Starting(0.0)));
         let opened = Arc::new(Opened::default());
-        match arti(dir) {
+        let client = match arti(dir) {
             Ok(client) => {
                 tokio::spawn(watch(client.clone(), status.clone()));
-                tokio::spawn(serve(listener, Arc::new(Arti { client }), opened.clone()));
+                tokio::spawn(serve(
+                    listener,
+                    Arc::new(Arti {
+                        client: client.clone(),
+                    }),
+                    opened.clone(),
+                ));
+                Some(client)
             }
             Err(e) => {
                 tracing::warn!(target: crate::logs::SAFE, "Tor no ha podido arrancar: {e}");
                 *status.lock().expect("tor status") = Status::Failed(e.to_string());
                 tokio::spawn(serve(listener, Arc::new(Closed), opened.clone()));
+                None
             }
-        }
+        };
         Ok(Tor {
             proxy,
+            client,
             status,
             opened,
         })
@@ -264,13 +364,25 @@ impl Tor {
     pub fn fake(status: Status) -> Tor {
         Tor {
             proxy: SocketAddr::from((Ipv4Addr::LOCALHOST, 9)),
+            client: None,
             status: Arc::new(Mutex::new(status)),
             opened: Arc::default(),
         }
     }
 
     pub fn status(&self) -> Status {
-        self.status.lock().expect("tor status").clone()
+        let initial = self.status.lock().expect("tor status").clone();
+        let Some(client) = &self.client else {
+            return initial;
+        };
+        let live = client.bootstrap_status();
+        if live.ready_for_traffic() {
+            Status::Ready
+        } else if matches!(initial, Status::Failed(_)) {
+            initial
+        } else {
+            Status::Starting(live.as_frac())
+        }
     }
 }
 
@@ -416,17 +528,6 @@ async fn watch(
     client: Arc<arti_client::TorClient<tor_rtcompat::PreferredRuntime>>,
     status: Arc<Mutex<Status>>,
 ) {
-    use futures::StreamExt;
-    let mut events = client.bootstrap_events();
-    let progress = status.clone();
-    tokio::spawn(async move {
-        while let Some(event) = events.next().await {
-            let mut s = progress.lock().expect("tor status");
-            if matches!(*s, Status::Starting(_)) {
-                *s = Status::Starting(event.as_frac());
-            }
-        }
-    });
     let done = match client.bootstrap().await {
         Ok(()) => {
             tracing::info!(target: crate::logs::SAFE, "Tor listo: los bloques de las wallets y las transacciones salen por Tor");
@@ -457,6 +558,7 @@ mod tests {
     struct Fake {
         asked: StdMutex<Vec<String>>,
         echo: Option<SocketAddr>,
+        country: Option<&'static str>,
         connect_delay: Duration,
         fail: bool,
     }
@@ -473,6 +575,9 @@ mod tests {
             }
             tokio::time::sleep(self.connect_delay).await;
             TcpStream::connect(self.echo.unwrap()).await
+        }
+        fn exit_country(&self, _stream: &TcpStream) -> Option<String> {
+            self.country.map(str::to_owned)
         }
         async fn resolve(&self, name: &str) -> io::Result<Vec<IpAddr>> {
             self.asked.lock().unwrap().push(format!("resolve {name}"));
@@ -562,6 +667,7 @@ mod tests {
     async fn a_connection_to_an_ip_or_an_onion_goes_through_the_exit() {
         let (proxy, exit, opened) = proxy(Fake {
             echo: Some(echo().await),
+            country: Some("DE"),
             ..Fake::default()
         })
         .await;
@@ -576,7 +682,7 @@ mod tests {
         let mut req = vec![5, 1, 0, 3, onion.len() as u8];
         req.extend_from_slice(onion.as_bytes());
         req.extend_from_slice(&8333u16.to_be_bytes());
-        let (_s, r) = ask(proxy, &req).await;
+        let (onion_stream, r) = ask(proxy, &req).await;
         assert_eq!(r[..2], [5, 0]);
         assert_eq!(
             *exit.asked.lock().unwrap(),
@@ -591,6 +697,40 @@ mod tests {
             (1, 1, 0),
             "counted by kind"
         );
+        assert_eq!(
+            opened.active_routes().exit_countries,
+            BTreeMap::from([("DE".into(), 1)])
+        );
+        assert_eq!(opened.active_routes().onion, 1);
+        drop(s);
+        drop(onion_stream);
+        tokio::time::timeout(Duration::from_secs(3), async {
+            while !opened.active.lock().unwrap().is_empty() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .expect("a closed stream must remove its route");
+        assert_eq!(n(&opened.ip), 1, "the lifetime counter is independent");
+    }
+
+    #[test]
+    fn simultaneous_exit_countries_and_unknown_routes_are_counted_independently() {
+        let opened = Opened::default();
+        let target = Target::Ip("192.0.2.1:8333".parse().unwrap());
+        let _fr = opened.connected(&target, StreamRoute::Exit(Some("FR".into())));
+        let _de = opened.connected(&target, StreamRoute::Exit(Some("DE".into())));
+        let other_de = opened.connected(&target, StreamRoute::Exit(Some("DE".into())));
+        let _unknown = opened.connected(&target, StreamRoute::Exit(None));
+        assert_eq!(opened.active_routes().exit_countries["DE"], 2);
+        drop(other_de);
+        let active = opened.active_routes();
+        assert_eq!(
+            active.exit_countries,
+            BTreeMap::from([("DE".into(), 1), ("FR".into(), 1)])
+        );
+        assert_eq!(active.unknown_exit, 1);
+        assert!(Target::Name("test.ONION.".into(), 80).is_onion());
     }
 
     #[tokio::test]

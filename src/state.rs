@@ -26,6 +26,8 @@ pub struct AppState {
     pub network: String,
     pub network_kind: Network,
     pub rpc_user: String,
+    /// Last external wallet-client RPC request in this run, without identifying its sender.
+    pub last_core_rpc: Mutex<Option<Instant>>,
     pub core_fees: crate::core_fees::FeeSource,
     pub activity: crate::activity::Activity,
     pub electrum: crate::electrum::Bridge,
@@ -48,6 +50,8 @@ pub struct AppState {
     pub socks5: Option<SocketAddr>,
     /// Nido's own Tor, in Tor mode (`--tor`, or the app's choice).
     pub tor: Option<Arc<crate::tor::Tor>>,
+    /// Embedded Tor carrying all traffic to the single selected Bitcoin peer.
+    pub strict_tor: Option<Arc<crate::tor::Tor>>,
     /// Without Tor mode, Nido's own Tor for the transactions sent only (unless the user
     /// chose clearnet with `--tx-clearnet` or in the app, gave a proxy, or is on regtest).
     pub tx_tor: Option<Arc<crate::tor::Tor>>,
@@ -152,6 +156,7 @@ impl AppState {
             network: network.to_string(),
             network_kind,
             rpc_user: user.to_string(),
+            last_core_rpc: Mutex::default(),
             core_fees: crate::core_fees::FeeSource::new(network_kind, data_dir.as_deref()),
             activity: crate::activity::Activity::default(),
             electrum: crate::electrum::Bridge::new(network_kind, data_dir.as_deref()),
@@ -166,6 +171,7 @@ impl AppState {
             desktop: None,
             restart: std::sync::atomic::AtomicBool::new(false),
             tor: None,
+            strict_tor: None,
             tx_tor: None,
             system_tor: None,
             tails: None,

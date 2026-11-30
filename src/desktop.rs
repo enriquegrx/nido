@@ -124,6 +124,33 @@ pub fn save_language(base: &Path, language: &str) -> std::io::Result<()> {
     std::fs::write(base.join(LANGUAGE), format!("{language}\n"))
 }
 
+pub const LAYOUTS: [&str; 4] = [
+    "original",
+    "wallets-first",
+    "classic-terminal",
+    "node-monitor",
+];
+
+pub fn saved_layout(base: &Path) -> &'static str {
+    let layout = std::fs::read_to_string(base.join("interfaz")).unwrap_or_default();
+    LAYOUTS
+        .into_iter()
+        .find(|value| *value == layout.trim())
+        .unwrap_or("original")
+}
+
+pub fn save_layout(base: &Path, layout: &str) -> std::io::Result<()> {
+    std::fs::create_dir_all(base)?;
+    let unique = getrandom::u64().map_err(std::io::Error::other)?;
+    let tmp = base.join(format!("interfaz-{unique:016x}.tmp"));
+    let result =
+        crate::vault::write_plain_atomically(&tmp, &base.join("interfaz"), layout.as_bytes());
+    if result.is_err() {
+        let _ = std::fs::remove_file(tmp);
+    }
+    result
+}
+
 /// Where the app keeps whether it starts with Tor: one choice for every network.
 const TOR: &str = "tor";
 

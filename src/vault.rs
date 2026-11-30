@@ -155,6 +155,12 @@ pub fn write_atomically(tmp: &Path, path: &Path, contents: impl AsRef<[u8]>) -> 
         Some(Lock::Shut) => return Err(locked()),
         None => contents.as_ref(),
     };
+    write_plain_atomically(tmp, path, bytes)
+}
+
+/// Replace a file with the exact bytes supplied. Desktop appearance settings are plaintext
+/// even when an explicit data directory overlaps the desktop preferences directory.
+pub(crate) fn write_plain_atomically(tmp: &Path, path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = private_replacement(tmp)?;
     io::Write::write_all(&mut file, bytes)?;
     // On disk before the rename, and the rename before the next write: a power cut keeps the

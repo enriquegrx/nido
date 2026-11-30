@@ -2670,7 +2670,10 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
+ "tor-geoip",
  "tor-hscrypto",
+ "tor-linkspec",
+ "tor-proto",
  "tor-rtcompat",
  "tracing",
  "tracing-subscriber",
@@ -4887,6 +4890,23 @@ dependencies = [
  "thiserror 2.0.21",
  "void",
 ]
+
+[[package]]
+name = "tor-geoip"
+version = "0.48.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "47730256944e36d5043c9c53df46c8dbf1061805e10d2b7140999b1e84a3779e"
+dependencies = [
+ "derive_more",
+ "thiserror 2.0.21",
+ "tor-geoip-db",
+]
+
+[[package]]
+name = "tor-geoip-db"
+version = "0.1.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0148a9a955ce4636b949900949aaec01f19210997f1b36b690ff4e524b962751"
 
 [[package]]
 name = "tor-guardmgr"

@@ -452,6 +452,7 @@ async fn main() {
         )));
     }
     state.tor = tor;
+    state.strict_tor = strict_transport;
     state.tx_tor = tx_tor;
     state.ui_token = args.ui_token.clone();
     state.password_dir = args.password_dir.clone();
@@ -560,6 +561,7 @@ async fn main() {
         .route("/logo.png", get(ui::logo))
         .route("/logo-vacio.png", get(ui::empty_logo))
         .route("/favicon.png", get(ui::favicon))
+        .route("/exit-flags.png", get(ui::exit_flags))
         .route("/wallet/{wallet}", post(rpc::handle_wallet))
         .layer(axum::middleware::from_fn(
             move |req: axum::extract::Request, next: axum::middleware::Next| {
