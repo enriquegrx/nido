@@ -5,6 +5,12 @@ name: app
 # checked to have started nido, and shut down before it is uploaded.
 on:
   workflow_dispatch:
+    inputs:
+      platform:
+        description: Desktop installers to build
+        type: choice
+        options: [all, macos]
+        default: all
   workflow_call:
   push:
     # Audit branches run targeted tests. Packages can still be built explicitly.
@@ -139,6 +145,7 @@ jobs:
           if-no-files-found: error
 
   windows:
+    if: github.event_name != 'workflow_dispatch' || inputs.platform != 'macos'
     runs-on: windows-latest
     defaults:
       run:
@@ -244,6 +251,7 @@ jobs:
           if-no-files-found: error
 
   linux:
+    if: github.event_name != 'workflow_dispatch' || inputs.platform != 'macos'
     # The oldest glibc GitHub still offers: the AppImage and the .deb run on more distros.
     runs-on: ubuntu-22.04
     steps:
