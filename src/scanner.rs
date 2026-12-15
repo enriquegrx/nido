@@ -252,7 +252,8 @@ impl NodeConfig {
         }
         let mut builder = Builder::new(self.network)
             .retry_whitelist()
-            .maximum_connection_time(peer_book::ROTATE_AFTER);
+            .maximum_connection_time(peer_book::ROTATE_AFTER)
+            .filter_header_quorum(filter_header_quorum(self.network));
         // Route the P2P sync (and the C3 gossip connection) through a SOCKS5 proxy
         // when configured — e.g. Tor at 127.0.0.1:9050, or Nido's own in Tor mode — so the
         // user's IP is not exposed to the filter-serving peers.
@@ -1711,8 +1712,19 @@ fn record_info(peer_book: &PeerBook, link: &ScanLink, info: Info) {
         Info::PrincipalChanged { peer, filters_per_second } => {
             tracing::info!(target: crate::logs::SAFE, "nuevo peer de filtros: {peer:?} a {filters_per_second} filtros/s");
         }
+        Info::FilterHeaderQuorumFallback { voters, quorum } => {
+            tracing::warn!(target: crate::logs::SAFE, "solo {voters} de {quorum} peers de redes distintas respondieron las cabeceras de filtros: sigo con uno, sin contrastarlas");
+        }
         _ => {}
     }
+}
+
+/// Peers of distinct network groups (each onion counts alone) that must agree on the filter
+/// headers before their filters are used: a single peer could hide a wallet's payments by
+/// lying about a block's filter, and the filter headers chain every filter up to the tip. If
+/// that many do not answer in time, Kyoto goes on with one and says so. Regtest has one node.
+fn filter_header_quorum(network: Network) -> u8 {
+    if network == Network::Regtest { 1 } else { 2 }
 }
 
 /// Whether a node is stuck: still scanning toward the tip and `STALL_AFTER` without moving
