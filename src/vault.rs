@@ -8,6 +8,10 @@
 //! in the middle of encrypting or decrypting leaves nothing unreadable, and the next unlock
 //! finishes the job.
 
+#[cfg(target_os = "macos")]
+#[path = "config_backup.rs"]
+pub(crate) mod config_backup;
+
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -217,7 +221,7 @@ fn session_key(secret: &str) -> Key {
 const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
 
 /// Whether a data dir's file speaks of the wallets, a leftover of a half-done write included.
-fn is_wallet_file(mut name: &str) -> bool {
+pub(crate) fn is_wallet_file(mut name: &str) -> bool {
     // Converting a temporary wallet file can itself be interrupted.
     while let Some(base) = name
         .strip_suffix(".tmp")
@@ -369,6 +373,16 @@ impl Vault {
             .any(|dir| matches!(locks.get(dir), Some(Lock::Shut)))
     }
 
+    #[cfg(target_os = "macos")]
+    pub fn session_open(&self) -> bool {
+        let locks = LOCKS.read().unwrap();
+        !self.dirs.is_empty()
+            && self
+                .dirs
+                .iter()
+                .all(|dir| matches!(locks.get(dir), Some(Lock::Open(_))))
+    }
+
     fn set(&self, lock: Option<Lock>) {
         let mut locks = LOCKS.write().unwrap();
         for dir in &self.dirs {
@@ -454,6 +468,16 @@ impl Vault {
         for dir in &self.dirs {
             locks.insert(dir.clone(), Lock::Open(key.clone()));
         }
+        Ok(())
+    }
+
+    /// Reauthenticate the desktop only. Never change wallet keys, files or scan state.
+    #[cfg(target_os = "macos")]
+    pub fn verify_screen_password(&self, password: &str) -> Result<()> {
+        let config = self.config()?.ok_or(WrongPassword)?;
+        Self::data_key(&config, password)?
+            .filter(|key| Self::checks(&config, key))
+            .ok_or(WrongPassword)?;
         Ok(())
     }
 

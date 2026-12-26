@@ -130,6 +130,8 @@ pub fn preview(state: &AppState, params: &Value) -> Result<Value, RpcError> {
 
 pub async fn import(state: &AppState, params: &Value) -> Result<Value, RpcError> {
     let (kind, pair) = descriptors(params, state.network_kind)?;
+    let external = pair[0]["desc"].as_str().expect("receive descriptor");
+    let paired = crate::electrum::enrolled_accounts(state).contains(external);
     if !state.wallet_exists(WALLET) {
         Box::pin(dispatch(state, None, "createwallet", &json!([WALLET]))).await?;
     }
@@ -152,7 +154,21 @@ pub async fn import(state: &AppState, params: &Value) -> Result<Value, RpcError>
             ));
         }
     }
-    Ok(json!({"wallet": WALLET, "type": kind.name()}))
+    // Keep the historical Core wallet name for callers. Each account has its
+    // own stable scan id, even if a different import finished in the meantime.
+    let id = state
+        .engines
+        .read()
+        .await
+        .iter()
+        .find(|e| e.external() == external)
+        .map(|e| e.id())
+        .ok_or_else(|| RpcError::new(-18, "Electrum wallet no longer available"))?;
+    let can_name = !paired && state.names.get(&id).is_none();
+    Ok(json!({
+        "wallet": WALLET, "type": kind.name(), "id": id,
+        "already_paired": paired, "can_name": can_name,
+    }))
 }
 
 #[cfg(test)]
@@ -281,6 +297,86 @@ mod tests {
             && d["timestamp"] == 0
             && d["desc"].as_str().unwrap().starts_with("wpkh(")));
         assert!(s.descriptors("cormorant").is_empty());
+    }
+
+    #[tokio::test]
+    async fn paired_wallets_keep_separate_scans_and_labels_after_restart() {
+        let dir = std::env::temp_dir().join(format!(
+            "nido-multi-electrum-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir(&dir).unwrap();
+        let open = || AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        let key = |n: u8| {
+            let private = Xpriv::new_master(Network::Regtest, &[n; 32]).unwrap();
+            let public = Xpub::from_priv(&Secp256k1::new(), &private);
+            json!([public.to_string(), "p2wpkh"])
+        };
+        let (a, b) = (key(17), key(18));
+        let state = open();
+        let (left, right) = tokio::join!(import(&state, &a), import(&state, &b));
+        let (first, second) = (left.unwrap(), right.unwrap());
+        assert_ne!(first["id"], second["id"]);
+        for (pair, name) in [(&first, "Personal"), (&second, "Ahorro")] {
+            assert_eq!(pair["can_name"], true);
+            dispatch(&state, None, "setwalletname", &json!([pair["id"], name]))
+                .await
+                .unwrap();
+        }
+        let repeat = import(&state, &a).await.unwrap();
+        assert_eq!(repeat["id"], first["id"]);
+        assert_eq!(repeat["already_paired"], true);
+        assert_eq!(repeat["can_name"], false);
+        assert_eq!(state.descriptors(WALLET).len(), 4);
+        // A standalone Core wallet must not be offered as a paired account.
+        state.create_wallet("cormorant");
+        let (_, mut core) = descriptors(&key(19), Network::Regtest).unwrap();
+        for entry in &mut core {
+            entry.as_object_mut().unwrap().remove("nido_electrum");
+        }
+        dispatch(
+            &state,
+            Some("cormorant"),
+            "importdescriptors",
+            &json!([core]),
+        )
+        .await
+        .unwrap();
+        drop(state);
+
+        let state = open();
+        crate::methods::restore_wallets(&state).await;
+        let scans = dispatch(&state, None, "getscanstatus", &json!([]))
+            .await
+            .unwrap();
+        let scans = scans.as_array().unwrap();
+        assert_eq!(scans.len(), 3);
+        assert_eq!(scans.iter().filter(|w| w["electrum"] == true).count(), 2);
+        for (saved, params, label) in [(&first, &a, "Personal"), (&second, &b, "Ahorro")] {
+            let scan = scans.iter().find(|w| w["wallet"] == saved["id"]).unwrap();
+            assert_eq!(scan["electrum"], true);
+            assert_eq!(scan["name"], label);
+            assert_eq!(
+                scan["first_address"],
+                preview(&state, params).unwrap()["address"]
+            );
+        }
+        dispatch(&state, None, "removewallet", &json!([first["id"]]))
+            .await
+            .unwrap();
+        assert_eq!(crate::electrum::enrolled_accounts(&state).len(), 1);
+        assert_eq!(state.descriptors(WALLET).len(), 2);
+        assert_eq!(state.descriptors("cormorant").len(), 2);
+        assert_eq!(
+            state.names.get(second["id"].as_str().unwrap()).as_deref(),
+            Some("Ahorro")
+        );
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

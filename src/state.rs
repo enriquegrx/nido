@@ -23,6 +23,10 @@ use crate::peer_book::PeerBook;
 use crate::scanner::Scanner;
 
 pub struct AppState {
+    #[cfg(target_os = "macos")]
+    pub controls: Option<crate::desktop_controls::Controls>,
+    #[cfg(target_os = "macos")]
+    pub clients: crate::client_gate::Clients,
     pub network: String,
     pub network_kind: Network,
     pub rpc_user: String,
@@ -48,7 +52,7 @@ pub struct AppState {
     pub socks5: Option<SocketAddr>,
     /// Nido's own Tor, in Tor mode (`--tor`, or the app's choice).
     pub tor: Option<Arc<crate::tor::Tor>>,
-    /// Embedded Tor carrying all traffic to the single selected Bitcoin peer.
+    /// Embedded Tor carrying all Bitcoin traffic (exclusive node or fortress).
     pub strict_tor: Option<Arc<crate::tor::Tor>>,
     /// Without Tor mode, Nido's own Tor for the transactions sent only (unless the user
     /// chose clearnet with `--tx-clearnet` or in the app, gave a proxy, or is on regtest).
@@ -63,6 +67,8 @@ pub struct AppState {
     /// tests (no network), where every wallet recovers from genesis.
     pub headers: Option<HeaderChain>,
     start: Instant,
+    /// Arrival of the last successful external Core request. No client identifiers or history.
+    last_rpc: Mutex<Option<Instant>>,
     /// wallet name -> imported descriptor objects (for listdescriptors + lifecycle).
     wallets: Mutex<HashMap<String, Vec<Value>>>,
     /// Live wallets, one per descriptor pair (Cormorant pools many Sparrow wallets into
@@ -166,6 +172,10 @@ impl AppState {
             shutdown: tokio::sync::Notify::new(),
             ui_token: None,
             desktop: None,
+            #[cfg(target_os = "macos")]
+            controls: None,
+            #[cfg(target_os = "macos")]
+            clients: crate::client_gate::Clients::default(),
             restart: std::sync::atomic::AtomicBool::new(false),
             tor: None,
             strict_tor: None,
@@ -182,6 +192,7 @@ impl AppState {
             socks5,
             headers: None,
             start: Instant::now(),
+            last_rpc: Mutex::default(),
             wallets: Mutex::new(HashMap::new()),
             engines: Arc::new(RwLock::new(Vec::new())),
         }
@@ -209,6 +220,28 @@ impl AppState {
 
     pub fn uptime_secs(&self) -> u64 {
         self.start.elapsed().as_secs()
+    }
+
+    pub(crate) fn record_rpc(&self, received: Instant) {
+        // A slow import can finish after a more recent request.
+        let mut last = self.last_rpc.lock().unwrap();
+        *last = (*last).max(Some(received));
+    }
+
+    pub(crate) fn rpc_age_secs(&self) -> Option<u64> {
+        self.last_rpc.lock().unwrap().map(|t| t.elapsed().as_secs())
+    }
+
+    pub(crate) fn electrum_paired(&self) -> bool {
+        self.wallets
+            .lock()
+            .unwrap()
+            .get(crate::electrum_account::WALLET)
+            .is_some_and(|entries| {
+                entries
+                    .iter()
+                    .any(|entry| crate::electrum::enrolled_descriptor(entry).is_some())
+            })
     }
 
     pub fn list_wallets(&self) -> Vec<String> {

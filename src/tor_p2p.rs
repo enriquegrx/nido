@@ -236,6 +236,8 @@ impl Conn {
         services: ServiceFlags,
         relay: bool,
     ) -> io::Result<Self> {
+        #[cfg(target_os = "macos")]
+        let proxy = proxy.or_else(|| crate::macos_vpn::peer_proxy(peer));
         let open = async {
             let stream = match (proxy, peer) {
                 (Some(proxy), _) => {

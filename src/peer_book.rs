@@ -131,6 +131,15 @@ pub fn onion_peer((key, port): Onion) -> TrustedPeer {
     TrustedPeer::new(AddrV2::TorV3(key), Some(port), services)
 }
 
+fn peer_label(address: &AddrV2) -> Option<String> {
+    use safelog::DisplayRedacted;
+    match address {
+        AddrV2::TorV3(key) => Some(tor_hscrypto::pk::HsId::from(*key)
+            .display_unredacted().to_string()),
+        _ => ip_of(address.clone()).map(|ip| ip.to_string()),
+    }
+}
+
 pub struct PeerBook {
     pub own_node: Option<crate::own_node::OwnNode>,
     pub preferred: Option<crate::own_node::OwnNode>,
@@ -147,6 +156,8 @@ struct Inner {
     in_use: HashMap<u64, Vec<IpAddr>>,
     /// Peers each running node last reported connected, for the interface.
     connected: HashMap<u64, Vec<AddrV2>>,
+    #[cfg(target_os = "macos")]
+    observations: crate::health::Observed,
     /// Whether each running node that downloads filters has a filter peer now.
     fed: HashMap<u64, bool>,
     /// Onion peers that announced filters in some peer's gossip. Not stored: the file keeps
@@ -203,6 +214,32 @@ impl PeerBook {
         network: Network,
         offer: &Offer,
     ) -> bip157::Builder {
+        // Only a numeric, exclusive loopback endpoint can bypass SOCKS:
+        // whitelist_only() below disables Kyoto's DNS and fallback peers.
+        #[cfg(target_os = "macos")]
+        let vpn = match &self.own_node {
+            Some(node) => crate::macos_vpn::peer_proxy(&node.target()),
+            None => crate::macos_vpn::proxy(),
+        };
+        #[cfg(not(target_os = "macos"))]
+        let vpn = None;
+        self.configure_route(builder, proxy, network, offer, vpn)
+    }
+
+    fn configure_route(
+        &self,
+        builder: bip157::Builder,
+        proxy: Option<std::net::SocketAddr>,
+        network: Network,
+        offer: &Offer,
+        vpn: Option<std::net::SocketAddr>,
+    ) -> bip157::Builder {
+        // Kyoto also resolves DNS seeds and configured hostnames through
+        // SOCKS. Keep the VPN hop separate from Tor and its onion peer policy.
+        let builder = match (proxy, vpn) {
+            (None, Some(vpn)) => builder.socks5_proxy(bip157::Socks5Proxy::new(vpn)),
+            _ => builder,
+        };
         if let Some(node) = &self.own_node {
             let builder = match proxy {
                 Some(proxy) => crate::tor::with_proxy(builder, proxy),
@@ -392,6 +429,8 @@ impl PeerBook {
         let mut inner = self.lock();
         inner.in_use.remove(&node);
         inner.connected.remove(&node);
+        #[cfg(target_os = "macos")]
+        Self::observe_times(&mut inner);
         inner.fed.remove(&node);
     }
 
@@ -439,7 +478,27 @@ impl PeerBook {
             Some(IpAddr::V6(v6)) => AddrV2::Ipv6(v6),
             None => addr.clone(),
         });
-        self.lock().connected.insert(node, peers.collect());
+        let mut inner = self.lock();
+        inner.connected.insert(node, peers.collect());
+        #[cfg(target_os = "macos")]
+        Self::observe_times(&mut inner);
+    }
+
+    #[cfg(target_os = "macos")]
+    fn observe_times(inner: &mut Inner) {
+        inner.observations.record(inner.connected.values().flatten());
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn observed_times(&self) -> Vec<(String, u64, u32)> {
+        let inner = self.lock();
+        let all: std::collections::HashSet<&AddrV2> = inner.connected.values().flatten().collect();
+        all.into_iter()
+            .filter_map(|addr| {
+                let (secs, reconnects) = inner.observations.get(addr)?;
+                Some((peer_label(addr)?, secs, reconnects))
+            })
+            .collect()
     }
 
     /// Distinct peers the running nodes are connected to.
@@ -451,18 +510,11 @@ impl PeerBook {
 
     pub fn connections(&self) -> Vec<serde_json::Value> {
         let inner = self.lock();
-        use safelog::DisplayRedacted;
         let mut rows = std::collections::BTreeMap::new();
         for (node, peers) in &inner.connected {
             for address in peers {
                 let ip = ip_of(address.clone());
-                let name = match (ip, address) {
-                    (Some(ip), _) => ip.to_string(),
-                    (None, AddrV2::TorV3(key)) => tor_hscrypto::pk::HsId::from(*key)
-                        .display_unredacted()
-                        .to_string(),
-                    _ => continue,
-                };
+                let Some(name) = peer_label(address) else { continue };
                 let entry = ip.and_then(|ip| inner.entries.get(&ip));
                 let roles = rows
                     .entry(name)
@@ -474,9 +526,24 @@ impl PeerBook {
                 }
             }
         }
-        rows.into_iter().map(|(address, (headers, filters, speed))|
-            serde_json::json!({"address":address,"headers":headers,"filters":filters,"filters_per_second":speed})
-        ).collect()
+        drop(inner);
+        let geoip = tor_geoip::GeoipDb::new_embedded();
+        rows.into_iter()
+            .map(|(address, (headers, filters, speed))| {
+                let country = address
+                    .parse::<IpAddr>()
+                    .ok()
+                    .and_then(|ip| geoip.lookup_country_code(ip))
+                    .map(ToString::to_string)
+                    .filter(|code| {
+                        code.len() == 2 && code != "ZZ" && code.bytes().all(|c| c.is_ascii_uppercase())
+                    });
+                serde_json::json!({
+                    "address": address, "headers": headers, "filters": filters,
+                    "filters_per_second": speed, "country": country,
+                })
+            })
+            .collect()
     }
 
     /// Up to `n` peers to ask for blocks through Tor: none a node is connected to or was
@@ -767,6 +834,38 @@ fn unix_now() -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn macos_vpn_kyoto_uses_the_guard_for_automatic_peers() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let network = Network::Regtest;
+        let guard = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let book = PeerBook::open(None, ips(&["127.0.0.1"]));
+        let (node, client) = book.configure_route(
+            bip157::Builder::new(network).headers_only_sync().required_peers(1),
+            None,
+            network,
+            &book.offer(1),
+            Some(guard.local_addr().unwrap()),
+        ).build();
+        let running = tokio::spawn(node.run());
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let (mut client, _) = guard.accept().await.unwrap();
+            let mut hello = [0; 3];
+            client.read_exact(&mut hello).await.unwrap();
+            assert_eq!(hello, [5, 1, 0]);
+            client.write_all(&[5, 0]).await.unwrap();
+            let mut request = [0; 8];
+            client.read_exact(&mut request).await.unwrap();
+            assert_eq!(request, [5, 1, 0, 1, 127, 0, 0, 1]);
+            assert_eq!(client.read_u16().await.unwrap(), 18444);
+        }).await.unwrap();
+        let _ = client.requester.shutdown();
+        running.abort();
+    }
 
     #[tokio::test]
     async fn restricted_node_only_retries_the_selected_address_and_port() {

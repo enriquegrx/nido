@@ -11,9 +11,23 @@
 mod activity;
 mod activity_detail;
 mod cbf_probe;
+#[cfg(target_os = "macos")]
+mod client_gate;
+#[cfg(target_os = "macos")]
+mod security_flag;
 mod core_fees;
 mod data_lock;
 mod desktop;
+#[cfg(target_os = "macos")]
+mod desktop_controls;
+#[cfg(target_os = "macos")]
+mod health;
+#[cfg(target_os = "macos")]
+mod mac_metrics;
+#[cfg(target_os = "macos")]
+mod portfolio;
+#[cfg(target_os = "macos")]
+mod signed_updates;
 mod electrum;
 mod electrum_account;
 mod electrum_chain;
@@ -23,6 +37,8 @@ mod filter_store;
 mod header_store;
 mod headers;
 mod logs;
+#[cfg(target_os = "macos")]
+mod macos_vpn;
 mod mem;
 mod methods;
 mod own_node;
@@ -35,6 +51,8 @@ mod test_hooks;
 mod tor;
 mod tor_p2p;
 mod traffic;
+#[cfg(target_os = "macos")]
+mod tray_status;
 mod ui;
 mod vault;
 mod wallet_names;
@@ -57,7 +75,7 @@ use state::AppState;
 #[command(
     name = "nido",
     version,
-    about = "Nido: the Bitcoin Core RPC for Sparrow over compact block filters (BIP157/158)"
+    about = "Nido: a light Bitcoin client for Sparrow and Electrum (BIP157/158)"
 )]
 struct Args {
     #[arg(long, default_value = "127.0.0.1")]
@@ -251,6 +269,15 @@ async fn main() {
     let force_tor = cli.tor;
     let mut args = with_app_defaults(cli, |k| std::env::var(k).ok());
 
+    // Binding by name can itself invoke the system DNS resolver.
+    #[cfg(target_os = "macos")]
+    if args.base.as_deref().is_some_and(macos_vpn::saved_required)
+        && !args.listen_host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+    {
+        eprintln!("Con la VPN obligatoria el RPC requiere una IP de loopback.");
+        std::process::exit(1);
+    }
+
     let configured: Vec<IpAddr> = args
         .peers
         .split(',')
@@ -322,6 +349,26 @@ async fn main() {
         })
     };
     let _vault_lock = args.base.as_deref().map(hold);
+    #[cfg(target_os = "macos")]
+    if let Some(base) = &args.base {
+        macos_vpn::configure_provider(base);
+        if macos_vpn::fortress() {
+            // The overlay never inherits an external proxy or a clearnet override.
+            args.socks5 = None;
+            args.tx_clearnet = false;
+            args.tor = true;
+        }
+    }
+    // Re-read the preference under the desktop lock. No external service, bootstrap
+    // or peer lookup is started until all outbound paths have a policy.
+    #[cfg(target_os = "macos")]
+    if let Some(base) = &args.base
+        && macos_vpn::saved_required(base)
+        && let Err(error) = macos_vpn::start(args.socks5, bound).await
+    {
+        eprintln!("No se pudo activar el bloqueo de VPN: {error}");
+        std::process::exit(1);
+    }
     if let Some(base) = port_profile
         && bound.port() != preferred_port
     {
@@ -374,11 +421,19 @@ async fn main() {
         own_node::Settings::default()
     };
     let strict = node_settings.exclusive.is_some();
+    #[cfg(target_os = "macos")]
+    let fortress = macos_vpn::fortress();
+    #[cfg(not(target_os = "macos"))]
+    let fortress = false;
+    #[cfg(target_os = "macos")]
+    if !fortress && let Some(node) = &node_settings.preferred {
+        macos_vpn::allow_preferred(node);
+    }
     let needs_onion = node_settings
         .exclusive
         .as_ref()
         .is_some_and(own_node::OwnNode::is_onion);
-    let run_tor = if strict {
+    let run_tor = fortress || if strict {
         (force_tor || needs_onion) && args.socks5.is_none()
     } else {
         args.tor || args.tx_tor()
@@ -387,14 +442,24 @@ async fn main() {
         true => {
             let home = args.base.clone().or_else(|| args.data_dir.clone());
             let dir = desktop::tor_dir(&home.unwrap_or_else(std::env::temp_dir));
-            let tor = tor::Tor::start(&dir)
+            #[cfg(target_os = "macos")]
+            let blocked = fortress && !macos_vpn::compatible_nodes(&node_settings);
+            #[cfg(not(target_os = "macos"))]
+            let blocked = false;
+            let tor = tor::Tor::start(&dir, blocked)
                 .await
                 .unwrap_or_else(|e| panic!("cannot serve Tor's proxy: {e}"));
+            #[cfg(target_os = "macos")]
+            if fortress {
+                macos_vpn::install_tor(tor.proxy);
+            }
             Some(Arc::new(tor))
         }
         false => None,
     };
-    if strict {
+    if fortress {
+        tracing::info!(target: crate::logs::SAFE, "Fortaleza: todo el tráfico Bitcoin requiere la VPN seleccionada y Tor integrado");
+    } else if strict {
         tracing::info!(target: crate::logs::SAFE, "modo nodo propio: todos los datos Bitcoin pasan por el nodo elegido");
     } else if args.tor {
         tracing::info!(target: crate::logs::SAFE, "modo Tor: los bloques de las wallets y las transacciones salen solo por Tor");
@@ -407,6 +472,9 @@ async fn main() {
     // The separate block/transaction clients used in automatic mode choose their own peers.
     let (strict_transport, tor, tx_tor) = match (strict, args.tor) {
         (true, _) => (own_tor, None, None),
+        // Keep separate circuits for wallet blocks and broadcasts while also
+        // requiring the same embedded Tor listener for headers and filters.
+        (false, _) if fortress => (own_tor.clone(), own_tor, None),
         (false, true) => (None, own_tor, None),
         (false, false) => (None, None, own_tor),
     };
@@ -432,8 +500,8 @@ async fn main() {
         args.data_dir.clone(),
         socks5,
     );
-    // Headers and filters, the same for every light client, come in the clear; the blocks
-    // that matched and the transactions sent, which tell what the wallet holds, only by Tor.
+    // A wallet gets isolated connections even if the rest of the node also
+    // uses Tor. The exclusive-node policy never adds extra peers.
     let tor_p2p = tor.as_ref().map(|t| {
         Arc::new(tor_p2p::TorP2p::new(
             t.proxy,
@@ -450,6 +518,10 @@ async fn main() {
             state.network_kind,
             state.peer_book.clone(),
         )));
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(base) = &args.base {
+        state.clients = client_gate::Clients::load(base);
     }
     state.tor = tor;
     state.strict_tor = strict_transport;
@@ -522,14 +594,22 @@ async fn main() {
     // Meanwhile, look for peers that serve compact filters, so the wallet engine never
     // runs out of them. Behind a proxy, the probes go through it.
     if !strict {
-        tokio::spawn(cbf_probe::discover(
-            state.peer_book.clone(),
-            state.network_kind,
-            state.socks5,
-        ));
+        let (book, network, proxy) = (state.peer_book.clone(), state.network_kind, state.socks5);
+        let strict_tor = state.strict_tor.clone();
+        tokio::spawn(async move {
+            if let Some(tor) = strict_tor && !tor.wait_ready().await {
+                return;
+            }
+            cbf_probe::discover(book, network, proxy).await;
+        });
     }
     if let Some(port) = args.electrum_port {
         state.electrum.port = port;
+    }
+    #[cfg(target_os = "macos")]
+    if let Some(desktop) = state.desktop.as_ref().filter(|d| d.supervised) {
+        state.controls = Some(desktop_controls::Controls::new(&desktop.base));
+        signed_updates::start();
     }
     let state = Arc::new(state);
     tokio::spawn(activity::watches::monitor(state.clone()));
@@ -589,6 +669,10 @@ async fn main() {
     if opens_browser(&args, std::io::stdout().is_terminal()) {
         desktop::open(&url);
     }
+    #[cfg(target_os = "macos")]
+    if state.desktop.as_ref().is_some_and(|d| d.supervised) {
+        tokio::spawn(tray_status::publish(Arc::downgrade(&state)));
+    }
     let stopping = state.clone();
     axum::serve(listener, app)
         .with_graceful_shutdown(async move { stopping.shutdown.notified().await })
@@ -597,11 +681,17 @@ async fn main() {
     let _ = state.electrum.set_enabled(false, false).await;
     // A recovery stopped halfway goes on from here when Nido starts again.
     state.scanner.save_checkpoints().await;
+    #[cfg(target_os = "macos")]
+    desktop_controls::flush(&state);
     let restart = state.restart.load(std::sync::atomic::Ordering::SeqCst);
     // Leave now: background work (header sync, peer probes) would otherwise keep the
     // process, and its writes, alive for a while, next to the Nido that replaces it. The
     // stores already survive a stop in the middle of a write.
     if !restart {
+        #[cfg(target_os = "macos")]
+        if state.controls.is_some() {
+            signed_updates::on_clean_exit();
+        }
         tracing::info!(target: crate::logs::SAFE, "Nido apagado desde su interfaz o con el RPC stop");
         std::process::exit(0);
     }

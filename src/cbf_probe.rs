@@ -86,6 +86,10 @@ async fn seed_candidates(seeds: &[&str]) -> Vec<SocketAddr> {
     for seed in seeds {
         let host = format!("x49.{seed}");
         lookups.spawn(async move {
+            #[cfg(target_os = "macos")]
+            if crate::macos_vpn::required() {
+                return crate::macos_vpn::resolve_seed(&host).await;
+            }
             let lookup = tokio::net::lookup_host((host, 8333));
             match tokio::time::timeout(STEP_TIMEOUT, lookup).await {
                 Ok(Ok(addrs)) => addrs.collect::<Vec<_>>(),
@@ -242,6 +246,8 @@ fn peer_addr(peer: &Target) -> SocketAddr {
 
 // Connect directly or let the SOCKS5 proxy resolve the destination.
 async fn dial(peer: &Target, proxy: Option<SocketAddr>) -> Option<TcpStream> {
+    #[cfg(target_os = "macos")]
+    let proxy = proxy.or_else(|| crate::macos_vpn::peer_proxy(peer));
     let connect = async {
         match (proxy, peer) {
             (None, Target::Ip(addr)) => TcpStream::connect(addr).await.ok(),

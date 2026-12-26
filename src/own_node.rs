@@ -41,6 +41,11 @@ impl OwnNode {
     }
 
     pub fn target(&self) -> crate::tor::Target {
+        // A locked resolver must never ask a remote DNS server for localhost.
+        #[cfg(target_os = "macos")]
+        if crate::macos_vpn::required() && self.host.eq_ignore_ascii_case("localhost") {
+            return crate::tor::Target::Ip(SocketAddr::from(([127, 0, 0, 1], self.port)));
+        }
         match self.host.parse::<IpAddr>() {
             Ok(ip) => crate::tor::Target::Ip(SocketAddr::new(ip, self.port)),
             Err(_) => crate::tor::Target::Name(self.host.clone(), self.port),

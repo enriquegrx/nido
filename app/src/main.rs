@@ -2,10 +2,10 @@
 //! sidecar) behind the scenes, with a one-time secret, and shows its interface in a window
 //! that opens it with that secret: the window has no login prompt of its own.
 //!
-//! Nido runs while its window is open: closing the window, quitting the app or the tray's
-//! "Apagar Nido" shut it down, so with encrypted wallets it asks for their password again when
-//! opened. If Nido is shut down from its interface the app quits with it. When the interface switches network, Nido exits
-//! asking to be started again, and the window follows it to the new network's address.
+//! Closing the window shuts Nido down except on macOS, where it hides the window and
+//! keeps Nido running in the menu bar. Quitting the app or using "Apagar Nido" shuts it
+//! down. If Nido is shut down from its interface the app quits with it. When the interface
+//! switches network, Nido exits asking to be started again, and the window follows it.
 //!
 //! On Linux there is no tray icon: GNOME shows none without an extension, and with the window
 //! closing Nido there is nothing for it to open. Run as an AppImage, it adds itself to the
@@ -17,6 +17,10 @@
 #[cfg(target_os = "linux")]
 mod appimage;
 mod links;
+#[cfg(target_os = "macos")]
+mod macos_tray;
+#[cfg(target_os = "macos")]
+mod macos_events;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -25,9 +29,9 @@ use std::sync::mpsc;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 use tauri::menu::{Menu, MenuItem};
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 use tauri::tray::TrayIconBuilder;
 use tauri::{AppHandle, Manager, RunEvent, Url, WebviewUrl, WebviewWindowBuilder, WindowEvent};
 
@@ -58,7 +62,11 @@ fn new_token() -> String {
 
 /// Start the bundled nido as the app, on the network chosen in its interface, and wait for
 /// the address it announces once it listens. None when it exits first (its port is taken).
-fn start(app: &AppHandle, nido: &Nido) -> Option<Url> {
+fn start(
+    app: &AppHandle,
+    nido: &Nido,
+    #[cfg(target_os = "macos")] status: mpsc::SyncSender<macos_tray::Report>,
+) -> Option<Url> {
     // The previous listener can already belong to another process during a restart.
     *nido.url.lock().unwrap() = None;
     let exe = std::env::current_exe().ok()?;
@@ -76,6 +84,8 @@ fn start(app: &AppHandle, nido: &Nido) -> Option<Url> {
         const CREATE_NO_WINDOW: u32 = 0x0800_0000;
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
+    #[cfg(target_os = "macos")]
+    cmd.stdin(Stdio::piped()).env("NIDO_MAC_EVENTS", "1");
     let mut child = cmd.spawn().ok()?;
     let stdout = child.stdout.take()?;
     *nido.child.lock().unwrap() = Some(child);
@@ -84,6 +94,18 @@ fn start(app: &AppHandle, nido: &Nido) -> Option<Url> {
     let app = app.clone();
     std::thread::spawn(move || {
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
+            #[cfg(target_os = "macos")]
+            if let Some(json) = line.strip_prefix("NIDO_STATUS ") {
+                if let Some(report) = macos_tray::Report::parse(json) {
+                    // Never block the URL or confirmation notices on a menu update.
+                    let _ = status.try_send(report);
+                }
+                continue;
+            }
+            #[cfg(target_os = "macos")]
+            if line.starts_with("NIDO_") {
+                macos_events::handle(&app, &line);
+            }
             if let Some(url) = line.strip_prefix("NIDO_URL ") {
                 let _ = tx.send(url.trim().to_string());
             } else if line == "NIDO_CONFIRMATION_NOTICE" {
@@ -216,6 +238,22 @@ fn show_window(app: &AppHandle) {
     }
 }
 
+// Only the app's macOS login launch requests a hidden window. This affects
+// presentation only. The sidecar still performs its normal vault checks.
+#[cfg(target_os = "macos")]
+fn start_hidden(args: impl Iterator<Item = std::ffi::OsString>) -> bool {
+    args.skip(1).any(|arg| arg == "--start-hidden")
+}
+
+#[cfg(target_os = "macos")]
+#[test]
+fn login_flag_is_explicit() {
+    let hidden = |args: &[&str]| start_hidden(args.iter().map(std::ffi::OsString::from));
+    assert!(!hidden(&["nido-app"]));
+    assert!(!hidden(&["nido-app", "--start-hidden=false"]));
+    assert!(hidden(&["nido-app", "-psn_0_1", "--start-hidden"]));
+}
+
 /// Point the window at `url`, opening it the first time.
 fn point_window(app: &AppHandle, url: Url, retry: &mpsc::SyncSender<()>) {
     let handle = app.clone();
@@ -226,7 +264,14 @@ fn point_window(app: &AppHandle, url: Url, retry: &mpsc::SyncSender<()>) {
             return;
         }
         let retry_url = Url::parse(RECOVERY_PAGE).unwrap().join("retry").unwrap();
-        let _ = WebviewWindowBuilder::new(&handle, WINDOW, WebviewUrl::External(url))
+        let builder = WebviewWindowBuilder::new(&handle, WINDOW, WebviewUrl::External(url));
+        #[cfg(target_os = "macos")]
+        let builder = if start_hidden(std::env::args_os()) {
+            builder.visible(false).focused(false)
+        } else {
+            builder
+        };
+        let _ = builder
             .title("Nido")
             .inner_size(1280.0, 820.0)
             .min_inner_size(720.0, 480.0)
@@ -248,12 +293,26 @@ fn point_window(app: &AppHandle, url: Url, retry: &mpsc::SyncSender<()>) {
 
 /// Start nido, show it, and follow it: start it again when it switches network, and quit
 /// with it when it is shut down from its interface.
-fn run_nido(app: AppHandle, nido: Arc<Nido>) {
+fn run_nido(
+    app: AppHandle,
+    nido: Arc<Nido>,
+    #[cfg(target_os = "macos")] mut tray: macos_tray::Tray,
+) {
     let (retry, requested) = mpsc::sync_channel(0);
     loop {
-        if let Some(url) = start(&app, &nido) {
+        // A fresh channel per child prevents a late report from a previous network.
+        #[cfg(target_os = "macos")]
+        let (status, reports) = tray.starting();
+        if let Some(url) = start(
+            &app,
+            &nido,
+            #[cfg(target_os = "macos")]
+            status,
+        ) {
             point_window(&app, window_url(&nido, &url), &retry);
             let code = loop {
+                #[cfg(target_os = "macos")]
+                tray.refresh(&reports);
                 std::thread::sleep(Duration::from_millis(500));
                 if let Some(code) = exit_code(&nido) {
                     break code;
@@ -267,6 +326,8 @@ fn run_nido(app: AppHandle, nido: Arc<Nido>) {
                 return;
             }
         }
+        #[cfg(target_os = "macos")]
+        tray.stopped();
         *nido.url.lock().unwrap() = None;
         reap_child(&nido);
         point_window(&app, Url::parse(RECOVERY_PAGE).unwrap(), &retry);
@@ -301,16 +362,33 @@ fn main() {
     let app = tauri::Builder::default()
         .manage(nido.clone())
         .setup(move |app| {
-            #[cfg(not(target_os = "linux"))]
+            #[cfg(not(any(target_os = "linux", target_os = "macos")))]
             tray(app)?;
+            #[cfg(target_os = "macos")]
+            let tray = macos_tray::Tray::new(app)?;
+            #[cfg(target_os = "macos")]
+            macos_events::listen(nido.clone());
             let handle = app.handle().clone();
             let nido = nido.clone();
-            std::thread::spawn(move || run_nido(handle, nido));
+            std::thread::spawn(move || {
+                run_nido(
+                    handle,
+                    nido,
+                    #[cfg(target_os = "macos")]
+                    tray,
+                )
+            });
             Ok(())
         })
         .on_window_event(|window, event| {
-            // Closing the window shuts Nido down: nothing of the wallets stays open behind it.
-            if let WindowEvent::CloseRequested { .. } = event {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                #[cfg(target_os = "macos")]
+                if window.label() == WINDOW && window.hide().is_ok() {
+                    api.prevent_close();
+                    return;
+                }
+                #[cfg(not(target_os = "macos"))]
+                let _ = api;
                 window.app_handle().exit(0);
             }
         })
@@ -326,7 +404,7 @@ fn main() {
 }
 
 /// The tray icon's menu: open the window, or shut Nido down.
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn tray(app: &tauri::App) -> tauri::Result<()> {
     let open = MenuItem::with_id(app, "open", "Abrir Nido", true, None::<&str>)?;
     let quit = MenuItem::with_id(app, "quit", "Apagar Nido", true, None::<&str>)?;

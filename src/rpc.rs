@@ -2,6 +2,7 @@
 //! `/wallet/<name>`), and single/batch request dispatch.
 
 use std::sync::Arc;
+use std::time::Instant;
 
 use axum::{
     Json,
@@ -74,6 +75,8 @@ async fn handle(
     if !authorized(&state, &headers) {
         return (StatusCode::UNAUTHORIZED, "401 Unauthorized").into_response();
     }
+    let desktop_session = has_session(&state, &headers);
+    let external = external_client(&headers).then(Instant::now);
 
     let parsed: Value = match serde_json::from_slice(&body) {
         Ok(v) => v,
@@ -94,11 +97,22 @@ async fn handle(
             Value::Array(batch) => {
                 let mut out = Vec::with_capacity(batch.len());
                 for req in &batch {
-                    out.push(handle_one(&state, wallet.as_deref(), req).await);
+                    out.push(
+                        handle_one(&state, wallet.as_deref(), req, external, desktop_session).await,
+                    );
                 }
                 Value::Array(out)
             }
-            single => handle_one(&state, wallet.as_deref(), &single).await,
+            single => {
+                handle_one(
+                    &state,
+                    wallet.as_deref(),
+                    &single,
+                    external,
+                    desktop_session,
+                )
+                .await
+            }
         }
     });
     match work.await {
@@ -114,7 +128,63 @@ async fn handle(
     }
 }
 
-async fn handle_one(state: &AppState, wallet: Option<&str>, req: &Value) -> Value {
+// The web interface polls Core methods too, including uptime and getblockchaininfo.
+// Classify requests for the indicator only. Authentication is independent of these hints.
+fn external_client(headers: &HeaderMap) -> bool {
+    !headers.keys().any(|name| {
+        matches!(name.as_str(), "cookie" | "origin" | "referer")
+            || name.as_str().starts_with("sec-fetch-")
+            || name.as_str().starts_with("sec-ch-ua")
+    }) && !headers.get_all("user-agent").iter().any(|value| {
+        let agent = value.to_str().unwrap_or_default().to_ascii_lowercase();
+        [
+            "mozilla/",
+            "applewebkit/",
+            "chrome/",
+            "firefox/",
+            "safari/",
+            "opera/",
+        ]
+        .into_iter()
+        .any(|token| agent.contains(token))
+    })
+}
+
+// Keep Nido's own control methods (including getappinfo) out of the activity signal
+// even if a monitor calls them over Basic auth without any browser headers.
+fn core_method(method: &str) -> bool {
+    matches!(
+        method,
+        "getnetworkinfo"
+            | "getblockchaininfo"
+            | "uptime"
+            | "getblockhash"
+            | "getblockheader"
+            | "getblockstats"
+            | "listwallets"
+            | "loadwallet"
+            | "createwallet"
+            | "getwalletinfo"
+            | "listdescriptors"
+            | "importdescriptors"
+            | "listsinceblock"
+            | "gettransaction"
+            | "estimatesmartfee"
+            | "getmempoolinfo"
+            | "getrawmempool"
+            | "getrawtransaction"
+            | "getmempoolentry"
+            | "sendrawtransaction"
+    )
+}
+
+async fn handle_one(
+    state: &AppState,
+    wallet: Option<&str>,
+    req: &Value,
+    external: Option<Instant>,
+    desktop_session: bool,
+) -> Value {
     let id = req.get("id").cloned().unwrap_or(Value::Null);
     let method = req
         .get("method")
@@ -122,8 +192,37 @@ async fn handle_one(state: &AppState, wallet: Option<&str>, req: &Value) -> Valu
         .unwrap_or_default();
     let params = req.get("params").cloned().unwrap_or_else(|| json!([]));
 
-    match methods::dispatch(state, wallet, method, &params).await {
+    #[cfg(target_os = "macos")]
+    let reply = if !desktop_session && !state.clients.rpc_allowed(core_method(method)) {
+        // Re-check each item, even in a batch accepted before revocation.
+        Err(methods::RpcError::new(-32046, "local_client_denied"))
+    } else if crate::macos_vpn::fortress()
+        && matches!(
+            method,
+            "settor" | "settxtor" | "settorlevel" | "setownnode" | "testownnode" | "editnodebook"
+        )
+    {
+        Err(methods::RpcError::new(-32047, "fortress"))
+    } else if desktop_session && state.controls.is_some() {
+        crate::desktop_controls::dispatch(state, wallet, method, &params).await
+    } else {
+        methods::dispatch(state, wallet, method, &params).await
+    };
+    #[cfg(not(target_os = "macos"))]
+    let reply = {
+        let _ = desktop_session;
+        methods::dispatch(state, wallet, method, &params).await
+    };
+    match reply {
         Ok(result) => {
+            if let Some(received) = external
+                && core_method(method)
+                && req.get("jsonrpc").is_none_or(|v| v == "1.0" || v == "2.0")
+                && (id.is_null() || id.is_number() || id.is_string())
+                && (params.is_array() || params.is_object() || params.is_null())
+            {
+                state.record_rpc(received);
+            }
             match crate::logs::tells_wallets() {
                 true => tracing::info!(wallet = ?wallet, "{method} -> ok"),
                 false => tracing::info!(target: crate::logs::RPC, "{method} -> ok"),
@@ -192,6 +291,10 @@ pub fn authorized(state: &AppState, headers: &HeaderMap) -> bool {
         return true;
     }
 
+    #[cfg(target_os = "macos")]
+    if !state.clients.rpc_allowed(true) {
+        return false;
+    }
     let Some(header) = headers.get("authorization").and_then(|v| v.to_str().ok()) else {
         return false;
     };
@@ -251,6 +354,114 @@ mod tests {
         )
     }
 
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn client_lock_blocks_basic_auth_administration_and_checks_every_batch_item() {
+        let dir = std::env::temp_dir().join(format!("nido-client-rpc-{}", std::process::id()));
+        let mut state = AppState::new("regtest", "u", "p", vec![], None, None, None);
+        state.ui_token = Some("session-test".into());
+        let state = Arc::new(state);
+        state.clients.set(&dir, "client_lock", true).unwrap();
+        let fake = headers(&[("cookie", "nido_ui=fake"), ("user-agent", "Sparrow")]);
+        assert!(!authorized(&state, &fake));
+        assert!(authorized(
+            &state,
+            &headers(&[("cookie", "nido_ui=session-test")])
+        ));
+        state.clients.set(&dir, "allow_rpc", true).unwrap();
+        let r = handle_root(
+            State(state.clone()),
+            fake,
+            Bytes::from_static(
+                br#"[{"method":"uptime"},{"method":"getrpcauth"},{"method":"stop"}]"#,
+            ),
+        )
+        .await;
+        let bytes = axum::body::to_bytes(r.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let reply: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(reply[0]["result"].is_number());
+        assert_eq!(reply[1]["error"]["code"], -32046);
+        assert_eq!(reply[2]["error"]["code"], -32046);
+        state.clients.set(&dir, "allow_rpc", false).unwrap();
+        assert!(!authorized(&state, &headers(&[])));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn desktop_lock_is_enforced_by_rpc_without_disconnecting_clients() {
+        let dir = std::env::temp_dir().join(format!("nido-screen-{}", std::process::id()));
+        std::fs::create_dir(&dir).unwrap();
+        let data = dir.join("regtest");
+        std::fs::create_dir(&data).unwrap();
+        let mut s = AppState::new("regtest", "u", "p", vec![], None, Some(data.clone()), None);
+        let vault = crate::vault::Vault::open(dir.clone(), vec![data.clone()]);
+        vault.set_password(Some("test-password"), None).unwrap();
+        s.vault = Some(vault);
+        s.ui_token = Some("session-test".into());
+        s.controls = Some(crate::desktop_controls::Controls::new(&dir));
+        let state = Arc::new(s);
+        let call = |desktop: bool, method: &'static str, params: Value| {
+            let state = state.clone();
+            async move {
+                let mut h = headers(&[]);
+                if desktop {
+                    h.remove("authorization");
+                    h.insert("cookie", "nido_ui=session-test".parse().unwrap());
+                }
+                let body =
+                    Bytes::from(json!({"method":method, "id":1, "params":params}).to_string());
+                let response = handle_root(State(state), h, body).await;
+                let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
+                    .await
+                    .unwrap();
+                serde_json::from_slice::<Value>(&bytes).unwrap()
+            }
+        };
+        assert!(!call(false, "desktopsettings", json!(["minutes", 0])).await["error"].is_null());
+        assert_eq!(
+            call(true, "desktopsettings", json!(["minutes", 3])).await["result"]["minutes"],
+            3
+        );
+        assert!(call(true, "desktopsettings", json!(["minutes", 2])).await["result"].is_null());
+        assert_eq!(
+            call(true, "lockscreen", json!([])).await["result"]["screen_locked"],
+            true
+        );
+        assert_eq!(
+            call(true, "getappinfo", json!([])).await["result"]["screen_locked"],
+            true
+        );
+        assert_eq!(
+            call(true, "getscanstatus", json!([])).await["error"]["code"],
+            -32045
+        );
+        assert_eq!(
+            call(true, "screenactivity", json!([])).await["result"]["screen_locked"],
+            true
+        );
+        assert!(call(false, "getblockchaininfo", json!([])).await["error"].is_null());
+        assert!(!state.locked());
+        assert!(call(true, "unlockscreen", json!(["touch"])).await["result"].is_null());
+        assert!(
+            call(true, "unlockscreen", json!(["password", "incorrect"])).await["result"].is_null()
+        );
+        assert_eq!(
+            call(true, "unlockscreen", json!(["password", "test-password"])).await["result"],
+            true
+        );
+        assert!(call(true, "getscanstatus", json!([])).await["error"].is_null());
+        assert!(
+            !std::fs::read_to_string(dir.join("interface.json"))
+                .unwrap()
+                .contains("test-password")
+        );
+        drop(state);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
     #[tokio::test]
     async fn the_apps_session_cookie_also_authorizes_the_rpc() {
         let mut s = AppState::new("regtest", "u", "p", vec![], None, None, None);
@@ -258,8 +469,49 @@ mod tests {
         let mut h = HeaderMap::new();
         h.insert("cookie", "nido_ui=t0k3n".parse().unwrap());
         let body = Bytes::from_static(br#"{"id":1,"method":"uptime","params":[]}"#);
-        let r = handle_root(State(Arc::new(s)), h, body).await;
+        let s = Arc::new(s);
+        let r = handle_root(State(s.clone()), h, body).await;
         assert_eq!(r.status(), StatusCode::OK);
+        assert_eq!(s.rpc_age_secs(), None);
+    }
+
+    #[tokio::test]
+    async fn only_successful_external_core_calls_mark_rpc_activity() {
+        let s = state();
+        let body = Bytes::from_static(br#"{"id":1,"method":"uptime","params":[]}"#);
+        for h in [
+            HeaderMap::new(),
+            headers(&[("host", "localhost"), ("origin", "http://localhost")]),
+            headers(&[("cookie", "other=value")]),
+            headers(&[("referer", "http://localhost/")]),
+            headers(&[("sec-fetch-site", "same-origin")]),
+            headers(&[("user-agent", "Mozilla/5.0")]),
+        ] {
+            let _ = handle_root(State(s.clone()), h, body.clone()).await;
+            assert_eq!(s.rpc_age_secs(), None);
+        }
+        for request in [
+            "{",
+            r#"{"method":"unknown"}"#,
+            r#"{"method":"uptime","jsonrpc":0}"#,
+            r#"{"method":"uptime","id":false}"#,
+            r#"{"method":"uptime","params":false}"#,
+            r#"{"method":"loadwallet","params":["unknown"]}"#,
+            r#"[{"method":"getappinfo"},{"method":"getrpcauth"}]"#,
+        ] {
+            let _ = handle_root(State(s.clone()), headers(&[]), Bytes::from(request)).await;
+            assert_eq!(s.rpc_age_secs(), None);
+        }
+        s.create_wallet("cormorant");
+        let batch = Bytes::from_static(
+            br#"[{"id":1,"method":"getwalletinfo"},{"id":2,"method":"getappinfo"}]"#,
+        );
+        let reply = handle_wallet(State(s), Path("cormorant".into()), headers(&[]), batch).await;
+        let bytes = axum::body::to_bytes(reply.into_body(), usize::MAX)
+            .await
+            .unwrap();
+        let replies: Value = serde_json::from_slice(&bytes).unwrap();
+        assert!(replies[1]["result"]["clients"]["rpc_age_secs"].is_u64());
     }
 
     #[tokio::test]
@@ -276,6 +528,7 @@ mod tests {
             None,
         );
         let s = Arc::new(s);
+        s.record_rpc(Instant::now());
         let batch = Bytes::from_static(
             br#"[{"id":1,"method":"getappinfo","params":[]},{"id":2,"method":"getblockchaininfo","params":[]}]"#,
         );
@@ -285,6 +538,15 @@ mod tests {
             .unwrap();
         let replies: Value = serde_json::from_slice(&bytes).unwrap();
         assert_eq!(replies[0]["result"]["locked"], json!(true));
+        assert_eq!(
+            replies[0]["result"]["clients"],
+            json!({
+                "rpc_age_secs": null,
+                "electrum_sessions": 0,
+                "electrum_pending": 0,
+                "electrum_paired": false,
+            })
+        );
         assert_eq!(
             replies[1]["error"]["code"],
             json!(-28),

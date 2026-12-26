@@ -808,9 +808,26 @@ const ALLOWED_WHILE_LOCKED: [&str; 5] = [
     "stop",
 ];
 
+/// Memory-only activity, shared by the interface and the desktop menu. A locked
+/// instance never reveals pairing, pending subscriptions or past RPC activity.
+pub(crate) fn client_status(state: &AppState) -> Value {
+    let locked = state.locked();
+    let (sessions, pending) = if locked {
+        (0, 0)
+    } else {
+        state.electrum.client_counts()
+    };
+    json!({
+        "rpc_age_secs": if locked { None } else { state.rpc_age_secs() },
+        "electrum_sessions": sessions,
+        "electrum_pending": pending,
+        "electrum_paired": !locked && state.electrum_paired(),
+    })
+}
+
 /// Tor as the interface shows it: whether this run uses it, whether the app starts with it,
 /// and how far it is.
-fn tor_info(state: &AppState) -> Value {
+pub(crate) fn tor_info(state: &AppState) -> Value {
     let mut info = tor_settings(state);
     let embedded = state
         .strict_tor
@@ -841,6 +858,19 @@ fn tor_info(state: &AppState) -> Value {
 }
 
 fn tor_settings(state: &AppState) -> Value {
+    #[cfg(target_os = "macos")]
+    if crate::macos_vpn::fortress() {
+        let mut info = json!({"enabled": true, "saved": true, "proxy": true,
+            "chosen": true, "level": "fortress", "saved_level": "fortress"});
+        if let Some(tor) = &state.strict_tor {
+            add_status(&mut info, tor);
+            if !state.locked() {
+                let n = |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed);
+                info["opened"] = json!({"onion": n(&tor.opened.onion), "ip": n(&tor.opened.ip), "name": n(&tor.opened.name)});
+            }
+        }
+        return info;
+    }
     if state.peer_book.own_node.is_some() {
         return json!({"enabled": false, "chosen": true, "level": "own_node", "proxy": state.socks5.is_some()});
     }
@@ -902,6 +932,10 @@ fn tor_settings(state: &AppState) -> Value {
 /// only), "clearnet" (nothing), "system" (everything through the Tor of Tails or Whonix,
 /// chosen in the app) or "proxy" (everything through the user's --socks5).
 fn tor_level(state: &AppState) -> &'static str {
+    #[cfg(target_os = "macos")]
+    if crate::macos_vpn::fortress() {
+        return "fortress";
+    }
     let system = state
         .desktop
         .as_ref()
@@ -1057,8 +1091,13 @@ pub async fn dispatch(
         "gettransactionactivitydetail" => crate::activity::detail(state, params).await,
         "getscanstatus" => {
             let mut out = Vec::new();
+            let paired = crate::electrum::enrolled_accounts(state);
             let stored = state.all_descriptors();
-            for e in engines(state).await {
+            let accounts = engines(state).await;
+            let single = accounts.len() == 1;
+            let mut combined = crate::engine::CombinedOutputs::default();
+            let mut seeds = HashMap::<String, crate::engine::CombinedOutputs>::new();
+            for e in accounts {
                 let mut v = match e.scan_state().await {
                     ScanState::Failed(reason) => json!({"state":"error", "reason": reason}),
                     ScanState::Scanning { from, height, tip } => {
@@ -1076,16 +1115,34 @@ pub async fn dispatch(
                 v["name"] = json!(state.names.get(&id));
                 v["type"] = json!(e.script_type());
                 v["first_address"] = json!(e.first_address().await);
-                v["balance_sat"] = json!(e.balance_sat().await);
-                // Replaced txs are listed to Sparrow, as Core lists them, but not counted here.
-                let txids: std::collections::HashSet<_> = e
-                    .transactions()
-                    .await
-                    .into_iter()
-                    .filter(|t| !t.replaced)
-                    .map(|t| t.txid)
-                    .collect();
-                v["txs"] = json!(txids.len());
+                v["electrum"] = json!(paired.contains(&canonical_desc(e.external())));
+                // Use the canonical BDK graph directly. A status poll need not
+                // serialize every transaction or build per-output RPC entries.
+                let account = account_of(e.external());
+                let (balance, txs) = if single {
+                    (e.balance_sat().await, e.read_wallet().await.transactions().count())
+                } else {
+                    let mut group = account.map(|(seed, _)| seeds.entry(seed.to_string()).or_default());
+                    let wallet = e.read_wallet().await;
+                    let mut balance = 0;
+                    for o in wallet.list_output() {
+                        balance += combined.observe(&o);
+                        if let Some(seed) = group.as_deref_mut() {
+                            seed.observe(&o);
+                        }
+                    }
+                    let mut txs = 0;
+                    for tx in wallet.transactions() {
+                        combined.note_tx(&tx);
+                        if let Some(seed) = group.as_deref_mut() {
+                            seed.note_tx(&tx);
+                        }
+                        txs += 1;
+                    }
+                    (balance, txs)
+                };
+                v["balance_sat"] = json!(balance);
+                v["txs"] = json!(txs);
                 let (fetched, with_txs) = e.block_counts();
                 v["blocks_fetched"] = json!(fetched);
                 v["blocks_with_txs"] = json!(with_txs);
@@ -1115,7 +1172,7 @@ pub async fn dispatch(
                     state.birthday.is_none() && pair_birthday(state, &own) == Some(Birthday::Now)
                 );
                 // The accounts of one seed share `seed`, so the page shows them as one wallet.
-                if let Some((seed, n)) = account_of(e.external()) {
+                if let Some((seed, n)) = account {
                     v["seed"] = json!(seed.to_string());
                     v["account"] = json!(n);
                 }
@@ -1129,8 +1186,26 @@ pub async fn dispatch(
                 if let Some(ago) = e.synced_ago() {
                     v["synced_ago"] = json!(ago);
                 }
-                v["progress"] = json!((e.progress() * 10.0).round() / 1000.0);
+                // Do not round the last few filters up to a completed pass.
+                v["progress"] = json!((e.progress() * 100.0).floor() / 10_000.0);
                 out.push(v);
+            }
+            let total = if single {
+                out[0]["balance_sat"].clone()
+            } else {
+                json!(combined.total())
+            };
+            let seed_totals = seeds.into_iter()
+                .map(|(key, group)| (key, (group.total(), group.uncertain)))
+                .collect::<HashMap<_, _>>();
+            for wallet in &mut out {
+                if let Some(&(sat, uncertain)) = wallet["seed"].as_str().and_then(|id| seed_totals.get(id)) {
+                    wallet["seed_balance_sat"] = if uncertain { Value::Null } else { json!(sat) };
+                    wallet["seed_uncertain"] = json!(uncertain);
+                }
+                wallet["combined_uncertain"] = json!(combined.uncertain);
+                wallet["combined_balance_sat"] = if combined.uncertain { Value::Null } else { total.clone() };
+                wallet["combined_overlap"] = json!(combined.overlap);
             }
             Ok(json!(out))
         }
@@ -1307,7 +1382,7 @@ pub async fn dispatch(
             state.forget_descriptors(&[external, &external.replace("/0/*", "/1/*")]);
             state
                 .names
-                .set(id, "")
+                .forget(id)
                 .map_err(|e| RpcError::new(-1, e.to_string()))?;
             if let Some(dir) = &state.data_dir {
                 for file in old.files(dir) {
@@ -1324,15 +1399,38 @@ pub async fn dispatch(
         }
         // Nido's own: the P2P peers, for a graphical client. `searching`: a node that
         // downloads filters has no peer to download them from yet; `proxy`: through one.
-        "getpeerstatus" => Ok(json!({
-            "connected": state.peer_book.connected(),
-            "known": state.peer_book.known(),
-            "connections": state.peer_book.connections(),
-            "filter_peers": state.peer_book.filter_peers(),
-            "onion_filter_peers": state.peer_book.onions(),
-            "searching": state.peer_book.searching(),
-            "proxy": state.socks5.is_some(),
-        })),
+        "getpeerstatus" => {
+            let peers = json!({
+                "connected": state.peer_book.connected(),
+                "known": state.peer_book.known(),
+                "connections": state.peer_book.connections(),
+                "filter_peers": state.peer_book.filter_peers(),
+                "onion_filter_peers": state.peer_book.onions(),
+                "searching": state.peer_book.searching(),
+                "proxy": state.socks5.is_some(),
+            });
+            #[cfg(target_os = "macos")]
+            let mut peers = peers;
+            #[cfg(target_os = "macos")]
+            if state.desktop.is_some() {
+                let mut vpn = tokio::task::spawn_blocking(crate::macos_vpn::status)
+                    .await
+                    .unwrap_or_else(|_| json!({"state": "unknown"}));
+                // Return only destinations already exposed in the peer list, not Tor relay IPs.
+                let destinations = vpn.as_object_mut().and_then(|v| v.remove("destinations"));
+                if let (Some(destinations), Some(connections)) =
+                    (destinations, peers["connections"].as_array_mut())
+                {
+                    for connection in connections {
+                        if let Some(route) = connection["address"].as_str().and_then(|ip| destinations.get(ip)) {
+                            connection["vpn_route"] = route.clone();
+                        }
+                    }
+                }
+                peers["vpn"] = vpn;
+            }
+            Ok(peers)
+        },
         // Nido's own: what it downloaded from the network since it started, and how fast
         // over the last seconds, in bytes and bytes per second.
         "getdownloadinfo" => {
@@ -1578,6 +1676,7 @@ pub async fn dispatch(
                 "switchable": state.desktop.is_some(),
                 "has_confirmation_watches": !state.locked() && crate::activity::watches::active(state),
                 "electrum": state.electrum.info().await,
+                "clients": client_status(state),
                 "node_editable": state.node_settings_dir.is_some(),
                 "node": state.peer_book.own_node,
                 "preferred_node": state.peer_book.preferred,
@@ -5008,7 +5107,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             status,
-            json!({"connected": 1, "known": 1, "filter_peers": 0, "onion_filter_peers": 0, "searching": false, "proxy": false, "connections": [{"address": "1.2.3.4", "filters": false, "filters_per_second": null, "headers": true}]})
+            json!({"connected": 1, "known": 1, "filter_peers": 0, "onion_filter_peers": 0, "searching": false, "proxy": false, "connections": [{"address": "1.2.3.4", "country": "AU", "filters": false, "filters_per_second": null, "headers": true}]})
         );
     }
 

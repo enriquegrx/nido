@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 use std::io::ErrorKind;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, OnceLock, Weak};
 use std::time::Duration;
 
@@ -29,6 +30,8 @@ pub struct Bridge {
     preference: Option<PathBuf>,
     state: OnceLock<Weak<AppState>>,
     server: Mutex<Option<JoinHandle<()>>>,
+    sessions: AtomicUsize,
+    pending: AtomicUsize,
 }
 
 impl Bridge {
@@ -45,6 +48,8 @@ impl Bridge {
             preference: directory.map(|p| p.join("electrum-enabled")),
             state: OnceLock::new(),
             server: Mutex::default(),
+            sessions: AtomicUsize::default(),
+            pending: AtomicUsize::default(),
         }
     }
 
@@ -63,6 +68,12 @@ impl Bridge {
 
     pub async fn info(&self) -> Value {
         json!({"enabled": self.server.lock().await.as_ref().is_some_and(|job| !job.is_finished()), "port": self.port})
+    }
+
+    pub(crate) fn client_counts(&self) -> (usize, usize) {
+        let sessions = self.sessions.load(Ordering::Relaxed);
+        let pending = self.pending.load(Ordering::Relaxed);
+        (sessions, if sessions == 0 { 0 } else { pending })
     }
 
     pub async fn set_enabled(&self, enabled: bool, persist: bool) -> Result<()> {
@@ -129,28 +140,60 @@ async fn serve(listener: TcpListener, state: Arc<AppState>) {
                 if sessions.len() < 8 {
                     let state = state.clone();
                     let proofs = proofs.clone();
-                    sessions.spawn(async move { let _ = session(stream, &state, &proofs).await; });
+                    #[cfg(target_os = "macos")]
+                    let Some(revoked) = state.clients.electrum_lease() else {
+                        continue;
+                    };
+                    sessions.spawn(async move {
+                        let serve = session(stream, &state, &proofs);
+                        #[cfg(target_os = "macos")]
+                        tokio::select! {
+                            biased;
+                            _ = revoked => (),
+                            _ = serve => (),
+                        }
+                        #[cfg(not(target_os = "macos"))]
+                        let _ = serve.await;
+                    });
                 }
             }
         }
     }
 }
 
+// A negotiated session and each outstanding subscribe request own their count.
+// Dropping the server's JoinSet also cancels sessions in the middle of an await.
+struct Counted<'a>(&'a AtomicUsize);
+
+impl<'a> Counted<'a> {
+    fn new(count: &'a AtomicUsize) -> Self {
+        count.fetch_add(1, Ordering::Relaxed);
+        Self(count)
+    }
+}
+
+impl Drop for Counted<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
 #[derive(Default)]
-struct Session {
-    negotiated: bool,
+struct Session<'a> {
     header: Option<Value>,
     scripts: BTreeMap<String, Value>,
     // Individual subscribe requests wait for pairing or recovery while the
     // same connection continues serving its other wallets and block headers.
-    pending: Vec<PendingSubscription>,
+    pending: Vec<PendingSubscription<'a>>,
+    negotiated: Option<Counted<'a>>,
     close: bool,
 }
 
-struct PendingSubscription {
+struct PendingSubscription<'a> {
     hash: String,
     id: Value,
-    cancelled: bool,
+    // Cleared on unsubscribe, even before the next notification tick sends its reply.
+    waiting: Option<Counted<'a>>,
 }
 
 #[derive(Debug)]
@@ -191,17 +234,30 @@ impl Accounts {
     }
 }
 
+pub(crate) fn enrolled_descriptor(entry: &Value) -> Option<&str> {
+    if entry["nido_electrum"] == true && entry["internal"] != true {
+        entry["desc"].as_str()
+    } else {
+        None
+    }
+}
+
+/// Use the same enrollment criterion for the protocol and the UI. A Core
+/// wallet name alone is not proof of explicit enrollment.
+pub(crate) fn enrolled_accounts(state: &AppState) -> std::collections::HashSet<String> {
+    state
+        .descriptors(crate::electrum_account::WALLET)
+        .iter()
+        .filter_map(enrolled_descriptor)
+        .map(canonical_desc)
+        .collect()
+}
+
 async fn accounts(state: &AppState, proofs: &Proofs) -> Result<Accounts> {
     if state.locked() {
         return Err(Waiting("Unlock the wallets in Nido").into());
     }
-    let descriptors = state.descriptors(crate::electrum_account::WALLET);
-    let enrolled: std::collections::HashSet<_> = descriptors
-        .iter()
-        .filter(|v| v["nido_electrum"] == true && v["internal"] != true)
-        .filter_map(|v| v["desc"].as_str())
-        .map(canonical_desc)
-        .collect();
+    let enrolled = enrolled_accounts(state);
     let engines: Vec<_> = state
         .engines
         .read()
@@ -260,26 +316,26 @@ fn negotiate(params: &Value) -> Result<()> {
     Ok(())
 }
 
-impl Session {
+impl<'a> Session<'a> {
     async fn call(
         &mut self,
-        state: &AppState,
+        state: &'a AppState,
         proofs: &Proofs,
         method: &str,
         args: &Value,
     ) -> Result<Value> {
-        if !self.negotiated || method == "server.version" {
+        if self.negotiated.is_none() || method == "server.version" {
             // The first request alone negotiates the protocol. Any error here
             // is sent before closing the socket, including incompatible ranges.
             self.close = true;
             if method != "server.version" {
                 bail!("Send server.version first");
             }
-            if self.negotiated {
+            if self.negotiated.is_some() {
                 bail!("Electrum protocol already negotiated");
             }
             negotiate(args)?;
-            self.negotiated = true;
+            self.negotiated = Some(Counted::new(&state.electrum.sessions));
             self.close = false;
             return Ok(json!([concat!("Nido ", env!("CARGO_PKG_VERSION")), "1.4"]));
         }
@@ -332,8 +388,7 @@ impl Session {
                 let hash = args[0].as_str().context("Expected a script hash")?;
                 let mut removed = self.scripts.remove(hash).is_some();
                 for pending in &mut self.pending {
-                    if pending.hash == hash && !pending.cancelled {
-                        pending.cancelled = true;
+                    if pending.hash == hash && pending.waiting.take().is_some() {
                         removed = true;
                     }
                 }
@@ -410,7 +465,7 @@ impl Session {
 
     async fn request(
         &mut self,
-        state: &AppState,
+        state: &'a AppState,
         proofs: &Proofs,
         req: &Value,
         individual: bool,
@@ -418,7 +473,7 @@ impl Session {
         let id = req.get("id");
         let method = req["method"].as_str();
         if !req.is_object() || method.is_none() {
-            self.close |= !self.negotiated;
+            self.close |= self.negotiated.is_none();
             return Some(
                 json!({"jsonrpc":"2.0","id":Value::Null,"error":{"code":-32600,"message":"Invalid request"}}),
             );
@@ -441,7 +496,7 @@ impl Session {
                     self.pending.push(PendingSubscription {
                         hash: hash.to_owned(),
                         id: id.clone(),
-                        cancelled: false,
+                        waiting: Some(Counted::new(&state.electrum.pending)),
                     });
                     return None;
                 }
@@ -468,10 +523,10 @@ impl Session {
             }
         }
         self.pending.retain(|sub| {
-            if sub.cancelled {
+            if sub.waiting.is_none() {
                 messages.push(json!({"jsonrpc":"2.0","id":sub.id,"error":{"code":1,"message":"Subscription cancelled"}}));
             }
-            !sub.cancelled
+            sub.waiting.is_some()
         });
         if !self.scripts.is_empty() || !self.pending.is_empty() {
             let accounts = match accounts(state, proofs).await {
@@ -531,7 +586,7 @@ async fn session(stream: TcpStream, state: &AppState, proofs: &Proofs) -> Result
         let chunk = tokio::select! {
             result = reader.fill_buf() => result?,
             _ = tick.tick() => {
-                if !active.negotiated && opened.elapsed() > Duration::from_secs(30) {
+                if active.negotiated.is_none() && opened.elapsed() > Duration::from_secs(30) {
                     return Ok(());
                 }
                 for message in active.notifications(state, proofs).await? {
@@ -659,6 +714,7 @@ mod tests {
             );
             keep.abort();
             let _ = keep.await;
+            assert_eq!(state.electrum.client_counts(), (0, 0));
         }
     }
 
@@ -702,6 +758,7 @@ mod tests {
         let (a, b) = (first_hash(&first).await, first_hash(&second).await);
         let wallet = crate::electrum_account::WALLET;
         state.create_wallet(wallet);
+        assert!(!state.electrum_paired());
         state
             .import_descriptors(
                 wallet,
@@ -711,17 +768,19 @@ mod tests {
                     .collect(),
             )
             .unwrap();
+        assert!(state.electrum_paired());
         first
             .apply_update(bdk_wallet::Update::default())
             .await
             .unwrap();
         state.engines.write().await.push(first.clone());
 
-        let mut session = Session {
-            negotiated: true,
-            ..Session::default()
-        };
+        let mut session = Session::default();
         let proofs = Proofs::default();
+        session
+            .call(&state, &proofs, "server.version", &json!(["test", "1.4"]))
+            .await
+            .unwrap();
         let subscribe = |id, hash: &str| json!({"id":id,"method":"blockchain.scripthash.subscribe","params":[hash]});
         assert!(
             session
@@ -744,6 +803,7 @@ mod tests {
             .unwrap();
         assert!(batch["error"].is_object());
         assert_eq!(session.pending.len(), 1);
+        assert_eq!(state.electrum.client_counts(), (1, 1));
         let cancel_hash = "55".repeat(32);
         assert!(
             session
@@ -751,6 +811,7 @@ mod tests {
                 .await
                 .is_none()
         );
+        assert_eq!(state.electrum.client_counts(), (1, 2));
         assert_eq!(
             session
                 .call(
@@ -763,6 +824,7 @@ mod tests {
                 .unwrap(),
             true
         );
+        assert_eq!(state.electrum.client_counts(), (1, 1));
         let cancelled = session.notifications(&state, &proofs).await.unwrap();
         assert_eq!(cancelled.len(), 1);
         assert_eq!(cancelled[0]["id"], 6);
@@ -800,12 +862,75 @@ mod tests {
         );
         assert!(session.scripts.contains_key(&b));
         assert!(session.pending.is_empty());
+        assert_eq!(state.electrum.client_counts(), (1, 0));
+
+        // Electrum can share one socket between wallets or open a second
+        // session. The subscriptions belong to each session independently.
+        let mut other = Session::default();
+        other
+            .call(&state, &proofs, "server.version", &json!(["test2", "1.4"]))
+            .await
+            .unwrap();
+        assert_eq!(state.electrum.client_counts(), (2, 0));
+        let response = other
+            .request(&state, &proofs, &subscribe(1, &b), true)
+            .await
+            .unwrap();
+        assert_eq!(response["result"], Value::Null);
+        assert!(other.scripts.contains_key(&b));
+        assert!(!other.scripts.contains_key(&a));
+        drop(other);
+        assert_eq!(state.electrum.client_counts(), (1, 0));
+        assert!(session.scripts.contains_key(&a) && session.scripts.contains_key(&b));
         let unknown = session
             .request(&state, &proofs, &subscribe(4, &"00".repeat(32)), true)
             .await
             .unwrap();
         assert!(unknown["error"].is_object());
         assert!(!session.close);
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn client_lock_closes_idle_electrum_and_never_uses_the_claimed_application_name() {
+        let dir = std::env::temp_dir().join(format!("nido-client-electrum-{}", std::process::id()));
+        timeout(Duration::from_secs(5), async {
+            let state = Arc::new(AppState::new(
+                "regtest",
+                "nido",
+                "test",
+                vec![],
+                None,
+                None,
+                None,
+            ));
+            let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let task = tokio::spawn(serve(listener, state.clone()));
+            state.clients.set(&dir, "client_lock", true).unwrap();
+            let mut denied = BufReader::new(TcpStream::connect(addr).await.unwrap()).lines();
+            assert!(matches!(denied.next_line().await, Ok(None) | Err(_)));
+            state.clients.set(&dir, "allow_electrum", true).unwrap();
+            let mut stream = TcpStream::connect(addr).await.unwrap();
+            stream
+                .write_all(
+                    b"{\"id\":1,\"method\":\"server.version\",\"params\":[\"Electrum\",\"1.4\"]}\n",
+                )
+                .await
+                .unwrap();
+            let mut allowed = BufReader::new(stream).lines();
+            let greeting = allowed.next_line().await.unwrap().unwrap();
+            assert!(serde_json::from_str::<Value>(&greeting).unwrap()["result"].is_array());
+            assert_eq!(state.electrum.client_counts(), (1, 0));
+            state.clients.set(&dir, "allow_electrum", false).unwrap();
+            state.clients.set(&dir, "allow_electrum", true).unwrap();
+            assert!(matches!(allowed.next_line().await, Ok(None) | Err(_)));
+            assert_eq!(state.electrum.client_counts(), (0, 0));
+            task.abort();
+        })
+        .await
+        .unwrap();
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[tokio::test]
@@ -822,6 +947,7 @@ mod tests {
         let stream = TcpStream::connect(addr).await.unwrap();
         let (read, mut write) = stream.into_split();
         let mut lines = BufReader::new(read).lines();
+        assert_eq!(state.electrum.client_counts(), (0, 0));
         for (id, method, params, field) in [
             (
                 2,
@@ -847,10 +973,30 @@ mod tests {
             assert!(answer.get(field).is_some());
             if id == 2 {
                 assert_eq!(answer["result"][1], "1.4");
+                assert_eq!(state.electrum.client_counts(), (1, 0));
             }
         }
+        // A ping proves the server consumed the pending request without replying to it.
+        let subscribe =
+            json!({"id":6,"method":"blockchain.scripthash.subscribe","params":["ab".repeat(32)]});
+        let ping = json!({"id":7,"method":"server.ping","params":[]});
+        write
+            .write_all(format!("{subscribe}\n{ping}\n").as_bytes())
+            .await
+            .unwrap();
+        let answer: Value =
+            serde_json::from_str(&lines.next_line().await.unwrap().unwrap()).unwrap();
+        assert_eq!(answer["id"], 7);
+        assert_eq!(state.electrum.client_counts(), (1, 1));
         keep.abort();
         let _ = keep.await;
+        timeout(Duration::from_secs(2), async {
+            while state.electrum.client_counts() != (0, 0) {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
         state.electrum.set_enabled(true, false).await.unwrap();
         assert_eq!(state.electrum.info().await["enabled"], true);
         state.electrum.set_enabled(false, false).await.unwrap();

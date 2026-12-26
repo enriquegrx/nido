@@ -5,11 +5,30 @@
 <h1 align="center">Nido</h1>
 
 <p align="center">
-  <strong>Your Sparrow Wallet companion: privacy without running a node.</strong><br>
+  <strong>Nido 1.5.0 for Sparrow Wallet and Electrum.</strong><br>
   A <a href="https://semillabitcoin.com">Semilla Bitcoin</a> project · <a href="README.md">Español</a>
 </p>
 
 ---
+
+## Nido 1.5.0 · macOS contribution
+
+This development branch brings Sparrow and Electrum together on one Mac. The version identifies this contribution. Semilla Bitcoin publishes its own releases separately.
+
+![Nido overview with peer countries, Tor exits and client status](docs/imagenes/1.5/resumen.png)
+
+| View | Why it matters |
+|---|---|
+| **Overview · 5** | Distinguish client connectivity, header sync and wallet scans to investigate missing history. |
+| **Explorer · 6** | Inspect known transactions and block headers without sending a transaction ID to a public service. |
+| **Portfolio · 7** | Group accounts by device, count shared outputs once, browse the calendar and export CSV or Excel XML. |
+| **System · 8** | Check VPN and Tor, manage per-session protocol grants, check vaults and monitor resources. Fortress and protected startup are opt-in. |
+
+![Expanded peer and Tor exit map](docs/imagenes/1.5/mapa.png)
+
+*These images use simulated data. Routes are grouped by country and the origin is symbolic.*
+
+[Five screenshots, design rationale and testing instructions in Spanish](docs/nido-1.5.md)
 
 [Audit findings and changes on this branch (Spanish)](docs/revision-mejoras.md)
 
@@ -76,6 +95,28 @@ and transaction broadcasts use built-in Tor. Headers and compact filters use dir
 connections. On upgrades with local settings, review `NIDO_LISTEN_PORT` and
 `NIDO_EXTRA_ARGS` in `/etc/default/nido`. Update Sparrow if you change the RPC port.
 
+## Overview and diagnostics
+
+The window opens on **Overview**. Press **5** to return to it. Shortcuts **1** to **4** keep their previous meaning. The eye button or **O** switches private view.
+
+- Select a country flag and zoom in with **+**. Filter Bitcoin peers and Tor exits separately. Approximate locations are rendered offline with [Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/) map data. Unknown addresses never trigger an online location lookup.
+- **Privacy center → Run diagnostics** reviews headers, observed TCP routes, Tor, tunnel DNS when verifiable, local client process names and FSKit mounts. A sample can miss brief connections and cannot prove the path of every packet. macOS reports TCP latency when available. Peer uptime, reconnects, filter rate, session events and storage usage appear below the map.
+- **Wallets → Why is my balance missing?** checks scan coverage, pending blocks and address ranges. History is complete only within the scanned ranges. Time estimates require observed progress. The scanner can retry after a stall without clearing saved progress and waits if the required VPN is missing.
+- **Node → Startup and security** offers optional generic macOS alerts and a screen lock on sleep or system lock, enabled by default for encrypted wallets.
+- **Node → Encrypted settings backup** saves a password-protected `.nido` file to Downloads. Use 12 or more characters. Verify and review the current network, saved nodes, ports, Tor, VPN and window preferences for manual recovery. Wallets, keys, passwords and macOS grants are excluded.
+
+### Multiple Electrum wallets
+
+In **Connections → Configure Electrum → Add another wallet**, enter an optional name and that account’s master public key. Compare receiving address 0 with Electrum, check the confirmation only if they match and select **Pair account and start scan**. Repeat for each supported single-signature account. The list shows separate progress, scan details and rename actions. All accounts share the same local server. A single connection can serve several wallets.
+
+## Startup and security on macOS
+
+Under **Node → Startup and security**, choose hidden launch at login, reduced polling when hidden, an idle timeout and optional Touch ID. Encrypted wallets still need their password after startup. Once they are open, the desktop can lock separately after five minutes by default. Local clients keep working. To end the session, shut down Nido from the menu bar. Touch ID reopens the locked window without storing your wallet password.
+
+Choose **Proton VPN** or **Mullvad VPN** and enable **Require selected VPN** to bind outbound peers, embedded Tor and DNS to that provider's interface. Changing the provider or policy restarts the service. Mullvad requires its official CLI and a status report identifying the tunnel. There is no fallback to another provider. External traffic pauses when the tunnel is unavailable. External SOCKS proxies are incompatible. Local wallet clients remain reachable. Check **Node** for aggregate inbound traffic and observed peer history in memory. Private mode clears the history.
+
+**Signed updates** verifies downloads and offers opt-in installation at shutdown where the user owns the installation and has write access. Managed installations require an administrator. See the [release channel guide in Spanish](docs/actualizaciones-macos.md).
+
 ## Connect Sparrow
 
 1. Open Nido. The first time, it asks where to download blocks from and whether to protect your
@@ -104,7 +145,7 @@ the Bitcoin accounts you pair with Nido. Electrum holds the private keys and sig
 2. In Electrum, open **Wallet → Information**. Copy the account’s **master public key** and
    paste it into Nido. Use the address type shown by Electrum. With automatic selection Nido
    recognizes SegWit keys by their prefix and uses Legacy for `xpub` and `tpub`.
-3. Select **Preview first address**. In Electrum’s **Addresses** tab, compare receiving address 0 of that account. If it matches, select **Pair account**. Nido scans both the receiving and change branches. You can follow
+3. Select **Preview first address**. In Electrum’s **Addresses** tab, compare receiving address 0 of that account. If it matches, check the confirmation and select **Pair account and start scan**. Nido scans both the receiving and change branches. You can follow
    progress on desktop **1 → Wallets**. For an existing account, let the historical scan finish.
 4. In Electrum, open **Tools → Network → Server**, choose **Connect only to a single server**
    and enter the address displayed by Nido, for example `127.0.0.1:50001:t` on mainnet.

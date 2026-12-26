@@ -5,11 +5,30 @@
 <h1 align="center">Nido</h1>
 
 <p align="center">
-  <strong>Tu compañero de Sparrow Wallet: privacidad sin tener que montar un nodo.</strong><br>
+  <strong>Nido 1.5.0 para Sparrow Wallet y Electrum</strong><br>
   Un proyecto de <a href="https://semillabitcoin.com">Semilla Bitcoin</a> · <a href="README.en.md">English</a>
 </p>
 
 ---
+
+## Nido 1.5.0 · Propuesta para macOS
+
+Esta rama reúne mejoras para usar Sparrow y Electrum en el mismo Mac. La versión corresponde a esta propuesta de desarrollo. Las publicaciones oficiales de Semilla Bitcoin mantienen su propio calendario.
+
+![Panel de Nido con el mapa de peers, las salidas Tor y el estado de los clientes](docs/imagenes/1.5/resumen.png)
+
+| Vista | Qué resuelve |
+|---|---|
+| **Resumen · 5** | Distingue la conexión del cliente, la altura de la cadena y el escaneo de cada cuenta. Ayuda a identificar por qué falta historial. |
+| **Explorador · 6** | Consulta cabeceras y movimientos conocidos por el nodo sin enviar el TXID a un tercero. |
+| **Patrimonio · 7** | Agrupa cuentas por dispositivo y cuenta una sola vez cada salida compartida. Incluye calendario, avisos y exportación CSV o Excel XML. |
+| **Sistema · 8** | Reúne datos de la VPN, Tor, permisos por sesión, bóvedas y recursos. Fortaleza y el inicio protegido se activan expresamente. |
+
+![Mapa ampliado con países de los peers y salidas Tor](docs/imagenes/1.5/mapa.png)
+
+*Capturas con datos simulados. Las líneas representan agrupaciones por país. El origen es simbólico.*
+
+[Ver las cinco capturas, el motivo de cada cambio y cómo probarlo](docs/nido-1.5.md)
 
 [Hallazgos y cambios de esta rama](docs/revision-mejoras.md)
 
@@ -77,11 +96,58 @@ los filtros se descargan directamente. Si actualizas una instalación con ajuste
 revisa `/etc/default/nido`, en particular `NIDO_LISTEN_PORT` y `NIDO_EXTRA_ARGS`.
 Si cambias el puerto, actualiza también la conexión de Sparrow.
 
+## Resumen y diagnóstico
+
+**Resumen** se abre al entrar en la interfaz. Pulsa **5** para volver al panel. Las teclas **1** a **4** siguen abriendo Wallets, Nodo, Conexiones y Actividad. Con el botón del ojo o la tecla **O** puedes ocultar la información sensible de la ventana.
+
+- Selecciona una bandera para centrar el mapa en un país y usa **+** para ampliarlo. Puedes filtrar peers y salidas de Tor. Las ubicaciones son aproximadas y se calculan localmente con el atlas de países y la [cartografía de Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/). Una ubicación desconocida no genera ninguna consulta de geolocalización por Internet.
+- **Centro de privacidad → Ejecutar diagnóstico** muestra el estado de la cadena, las conexiones TCP observadas, Tor, el DNS del túnel cuando se puede verificar, los procesos con sockets locales y los montajes FSKit de Sparrow Vault y Electrum Vault. Una muestra puede perder conexiones breves. El estado de la VPN no certifica el recorrido de cada paquete. La configuración de red solo cambia al confirmarlo en Ajustes.
+- Consulta la latencia TCP si macOS la comunica, el tiempo conectado, las reconexiones observadas y la velocidad de los peers que sirven filtros. El almacenamiento se calcula por categoría en la red elegida. Los eventos del panel se conservan en memoria durante la sesión de la ventana.
+- En **Wallets → ¿Por qué no veo mi saldo?** revisa la fecha de inicio, los rangos de direcciones y los bloques pendientes. El historial completo se limita a los rangos revisados. La previsión del tiempo de escaneo necesita varias muestras con avance. Nido puede reintentar un escaneo detenido conservando el progreso y espera si falta la VPN exigida.
+- En **Nodo → Inicio y seguridad**, la opción de bloqueo al entrar en reposo o bloquear macOS está activada inicialmente para carteras cifradas. Los avisos nativos son opcionales. Informan de cambios de red, escaneos y actualizaciones sin incluir saldos ni identificadores.
+- En **Nodo → Copia cifrada de ajustes** elige una contraseña independiente de 12 caracteres o más y guarda el archivo `.nido` en Descargas. **Verificar y consultar** permite comprobar la copia y leer los ajustes para volver a aplicarlos manualmente. Cubre la red actual, nodos guardados, puertos, Tor, VPN y preferencias de la ventana. Excluye las carteras, claves, contraseñas y autorizaciones de macOS. Guarda la contraseña por separado.
+
+### Varias carteras de Electrum
+
+En **Conexiones → Configurar Electrum → Añadir otra cartera**, escribe un nombre opcional y pega la clave pública maestra de esa cuenta. Comprueba en Electrum la dirección de recepción de índice 0 y marca la confirmación solo si coincide. Pulsa **Emparejar cuenta e iniciar escaneo**. Repite el proceso con cada cuenta compatible de firma única. La lista muestra un estado independiente, **Ver escaneo** y **Renombrar**. Las cuentas comparten el mismo servidor local. El número de sesiones de Electrum y el de cuentas emparejadas pueden ser distintos.
+
+## Inicio y seguridad en macOS
+
+En **Nodo → Ajustes de Nido → Inicio y seguridad** puedes configurar lo siguiente.
+
+- **Iniciar Nido oculto al entrar en macOS** registra un agente para tu sesión. Instala Nido en `/Applications/Nido.app`. La primera apertura de las carteras cifradas sigue pidiendo la contraseña. Revísalo en Ítems de inicio si macOS requiere autorización. Desactivar la opción conserva el proceso actual y retira el agente de los siguientes inicios.
+- **Bloquear por inactividad** protege la ventana tras 1, 3, 5, 10, 15 o 30 minutos, con 5 minutos por defecto si tienes contraseña. Puedes elegir Nunca o pulsar **Bloquear ahora**. Este bloqueo mantiene las carteras abiertas en el motor y permite las consultas de clientes autorizados. Para cerrar el motor elige **Apagar Nido** en la barra superior.
+- **Touch ID** sirve para reabrir la ventana durante esa sesión tras el primer desbloqueo con contraseña. La confirmación es local, voluntaria y explícita. No se guarda la contraseña. Si Touch ID no está disponible, utiliza la contraseña de las carteras.
+- **Ahorrar energía en segundo plano** reduce las consultas de la ventana oculta a una de estado cada 30 segundos. Una ventana bloqueada suspende las consultas. Los procesos de sincronización y el menú siguen en marcha.
+- **Proveedor de VPN** permite elegir Proton VPN o Mullvad VPN. El valor inicial es Proton. Elige el que usas y activa **Exigir la VPN seleccionada** para limitar las salidas a su túnel. Al confirmar cualquiera de estos cambios, Nido reinicia el motor. No arranca ni configura el cliente de VPN. Para Mullvad se necesita la aplicación oficial y una versión de su herramienta de línea de comandos que devuelva la interfaz en `mullvad status --json`. Nido no elige otra VPN cuando falta la seleccionada. Usa sockets vinculados al túnel elegido para peers externos, Tor integrado y resolución de nombres. Si el túnel se pierde o cambia, cierra las conexiones protegidas y espera una ruta válida. Sin DNS del túnel puede usar direcciones IP y nodos .onion. El RPC, Electrum y el nodo local configurado pueden seguir usando el bucle local. Incompatible con un SOCKS externo. Este control solo se aplica a Nido y no sustituye al cortafuegos del sistema.
+
+En **Nodo → Nodos de la red**, los gráficos muestran la velocidad media de recepción en 10 segundos y el volumen recibido por intervalos durante los últimos dos minutos de observación. Son totales de cabeceras, filtros y bloques. El historial conserva en memoria el país aproximado, la función y la duración observada de las conexiones, hasta 100 finalizadas. Se borra al salir, al bloquear la interfaz o al entrar en vista privada. Al volver tras una pausa larga se inicia una muestra nueva.
+
+En **Nodo → Actualizaciones firmadas** puedes consultar el canal, activar las descargas verificadas y, si eres propietario de la instalación y tienes permisos, optar por instalar al apagar. En una cuenta estándar con una instalación administrada, un administrador debe aplicar la actualización. Consulta la [guía del canal firmado](docs/actualizaciones-macos.md).
+
+## Conexiones y estado
+
+Abre **Conexiones** con la tecla **3**. Puedes usar Sparrow y Electrum a la vez.
+El panel separa la actividad de los clientes del progreso de cada escaneo en **Wallets** (tecla **1**).
+
+- **Sparrow · RPC** muestra la última consulta de un cliente compatible con Bitcoin Core. Se considera reciente durante 60 segundos. El protocolo no identifica de forma fiable a la aplicación. La interfaz de Nido queda fuera del recuento.
+- **Electrum** indica si el servidor local está activo, cuántas sesiones han negociado el protocolo y si hay alguna cuenta emparejada. Si hay consultas pendientes, revisa el escaneo en Wallets.
+- **Tor** distingue entre estar listo y tener conexiones activas. En **Nodo** (tecla **2**) puedes ver las salidas observadas.
+- **VPN** indica el estado en macOS y avisa si se observan conexiones TCP de Nido fuera del túnel. Es una muestra puntual. El bloqueo de las conexiones externas se configura por separado en **Inicio y seguridad**.
+
+En macOS, cerrar la ventana con la X deja Nido en la barra superior. El icono verde indica que está al día, el ámbar indica que está arrancando o sincronizando y el rojo señala una incidencia. El candado indica que Nido está bloqueado. Abre el menú para ver el motivo, volver a la ventana o elegir **Apagar Nido**. El servicio actualiza el menú cada seis segundos, incluso con la ventana oculta. Después de 24 segundos sin datos aparece «Sin respuesta».
+
+Para iniciar Nido en segundo plano al entrar en macOS, el agente de inicio del usuario puede ejecutar `/usr/bin/open -gj /Applications/Nido.app --args --start-hidden`. El icono permanece disponible. Si las carteras están cifradas, se mantienen bloqueadas hasta introducir la contraseña en la ventana de Nido. El inicio normal desde Finder sigue abriendo la ventana.
+
+**Nodo** muestra la altura y el estado de la cadena en la franja superior. La lista de conexiones incluye el país aproximado de cada IP cuando figura en la base local. Estos países también aparecen junto al número de peers en **Wallets → Estado de Nido**. Cambian al actualizarse las conexiones y se ocultan en la vista privada. Las banderas de Tor indican las salidas y se muestran por separado.
+
+En el detalle de una cartera, **Reescanear todo** lleva la tecla **R** en un recuadro. La tecla **4** abre **Actividad** y la tecla **T** cambia el tema. El tema Nido se utiliza en instalaciones nuevas. Las preferencias de tema anteriores se conservan.
+
 ## Conectar Sparrow
 
 1. Abre Nido. La primera vez te pregunta por dónde bajar los bloques y si quieres proteger tus
    wallets con una contraseña.
-2. Ve al escritorio 3 («conectar») de Nido: ahí están la URL, el usuario y la contraseña.
+2. Abre **Conexiones → Configurar Sparrow** para consultar la URL, el usuario y la contraseña.
 3. En Sparrow, abre **Preferencias → Servidor**, elige **Bitcoin Core** y pega esos datos.
 4. Abre tus wallets en Sparrow. Nido las escanea y Sparrow muestra el saldo y el historial al
    terminar.
@@ -93,7 +159,7 @@ Si cambias el puerto, actualiza también la conexión de Sparrow.
 | signet | 38335 |
 
 Los puertos son distintos de los de Bitcoin Core para que los dos puedan convivir.
-Si otra aplicación o sesión de usuario ocupa el puerto, Nido de escritorio elige uno libre y lo recuerda para esa red. En Sparrow usa la URL que aparece en «conectar».
+Si otra aplicación o sesión de usuario ocupa el puerto, Nido de escritorio elige uno libre y lo recuerda para esa red. En Sparrow usa la URL que aparece en «Conexiones».
 
 ## Conectar Electrum de escritorio
 
@@ -101,12 +167,12 @@ El servidor Electrum integrado es opcional y escucha en este ordenador. Permite 
 transacciones de las cuentas Bitcoin que emparejes con Nido. El cliente Electrum conserva las
 claves privadas y firma las transacciones.
 
-1. Abre Nido y Electrum en la misma red Bitcoin. En Nido, ve al escritorio **3 → Conectar → Electrum**
+1. Abre Nido y Electrum en la misma red Bitcoin. En Nido, ve al escritorio **3 → Conexiones → Configurar Electrum**
    y pulsa **Activar servidor Electrum**.
 2. En Electrum, abre **Cartera → Información**. Copia la **clave pública maestra** de tu cuenta
    y pégala en Nido. Usa el tipo de dirección que muestra Electrum. Nido reconoce las cuentas
    SegWit por el prefijo de su clave y asume Legacy para `xpub` o `tpub` si dejas la selección automática.
-3. Pulsa **Ver primera dirección**. En la pestaña **Direcciones** de Electrum, coteja la dirección de recepción del índice 0 de esa cuenta. Si coincide, pulsa **Emparejar cuenta**. Nido escanea las ramas de recepción y cambio. Puedes consultar el
+3. Pulsa **Verificar primera dirección**. En la pestaña **Direcciones** de Electrum, coteja la dirección de recepción del índice 0 de esa cuenta. Si coincide, marca la confirmación y pulsa **Emparejar cuenta e iniciar escaneo**. Nido escanea las ramas de recepción y cambio. Puedes consultar el
    progreso en el escritorio **1 → Wallets**. Para cuentas antiguas, espera a que termine el escaneo.
 4. En Electrum, abre **Herramientas → Red → Servidor**, selecciona **Conectar solo a un único
    servidor** e introduce la dirección que muestra Nido, por ejemplo `127.0.0.1:50001:t` en
@@ -145,7 +211,7 @@ ver el gasto que lo sustituye y crearle su propio aviso. **Reemplaza a** vuelve 
 
 ## Conectar tu nodo Bitcoin
 
-En el escritorio 2 de la app, abre **Peers**, selecciona **Solo mi nodo** e introduce
+En el escritorio 2 de la app, abre **Nodos de la red**, selecciona **Solo mi nodo** e introduce
 el nombre o la IP de tu nodo y su puerto P2P (8333 en mainnet). Pulsa **Probar conexión**
 para comprobar la red y los filtros compactos. Al guardar, Nido se reinicia. Usará ese nodo
 para cabeceras, filtros, bloques y transacciones. Si el nodo se desconecta, Nido esperará y

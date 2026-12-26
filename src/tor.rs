@@ -19,6 +19,12 @@ use bdk_wallet::bitcoin::Network;
 use bip157::AddrV2;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch as signal;
+
+#[cfg(target_os = "macos")]
+use crate::macos_vpn::TorRuntime;
+#[cfg(not(target_os = "macos"))]
+use tor_rtcompat::PreferredRuntime as TorRuntime;
 
 const VERSION: u8 = 5;
 const NO_AUTH: u8 = 0;
@@ -134,6 +140,17 @@ pub trait Exit: Send + Sync + 'static {
 
 /// Serve SOCKS5 on `listener` until the task is dropped, one task per connection.
 pub async fn serve<E: Exit>(listener: TcpListener, exit: Arc<E>, opened: Arc<Opened>) {
+    serve_gated(listener, exit, opened, None).await;
+}
+
+/// A watch change invalidates every stream created during the previous
+/// generation, even when the new tunnel already reports ready again.
+async fn serve_gated<E: Exit>(
+    listener: TcpListener,
+    exit: Arc<E>,
+    opened: Arc<Opened>,
+    ready: Option<signal::Receiver<bool>>,
+) {
     loop {
         let Ok((stream, _)) = listener.accept().await else {
             // Out of file descriptors, say: wait instead of spinning.
@@ -141,15 +158,32 @@ pub async fn serve<E: Exit>(listener: TcpListener, exit: Arc<E>, opened: Arc<Ope
             continue;
         };
         let (exit, opened) = (exit.clone(), opened.clone());
+        let mut grant = ready.clone();
+        if let Some(rx) = &mut grant
+            && (!*rx.borrow_and_update() || rx.has_changed().is_err())
+        {
+            continue;
+        }
         tokio::spawn(async move {
-            if let Err(e) = handle(stream, &*exit, &opened).await {
+            let connection = handle(stream, &*exit, &opened);
+            if let Some(mut grant) = grant {
+                tokio::select! {
+                    biased;
+                    _ = grant.changed() => (),
+                    _ = connection => (),
+                }
+            } else if let Err(e) = connection.await {
                 tracing::debug!("socks: {e}");
             }
         });
     }
 }
 
-async fn handle<E: Exit>(mut client: TcpStream, exit: &E, opened: &Opened) -> io::Result<()> {
+pub(crate) async fn handle<E: Exit>(
+    mut client: TcpStream,
+    exit: &E,
+    opened: &Opened,
+) -> io::Result<()> {
     // Greeting: kyoto offers no authentication; nothing else is accepted.
     let mut head = [0u8; 2];
     client.read_exact(&mut head).await?;
@@ -265,7 +299,7 @@ pub enum Status {
 
 /// Arti as the proxy's exit.
 pub struct Arti {
-    client: Arc<arti_client::TorClient<tor_rtcompat::PreferredRuntime>>,
+    client: Arc<arti_client::TorClient<TorRuntime>>,
 }
 
 impl Exit for Arti {
@@ -317,9 +351,10 @@ impl Exit for Arti {
 /// Tor running for Nido: its SOCKS5 proxy for kyoto and its status for the interface.
 pub struct Tor {
     pub proxy: SocketAddr,
-    client: Option<Arc<arti_client::TorClient<tor_rtcompat::PreferredRuntime>>>,
+    client: Option<Arc<arti_client::TorClient<TorRuntime>>>,
     status: Arc<Mutex<Status>>,
     pub opened: Arc<Opened>,
+    ready: Option<signal::Receiver<bool>>,
 }
 
 impl Tor {
@@ -327,21 +362,47 @@ impl Tor {
     /// the proxy on a free loopback port. Returns at once; Arti bootstraps in the background
     /// and every connection waits for it. If Arti cannot even start, the proxy still serves,
     /// refusing every connection, and the status says why: Nido never goes on without Tor.
-    pub async fn start(dir: &Path) -> io::Result<Tor> {
+    pub async fn start(dir: &Path, blocked: bool) -> io::Result<Tor> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await?;
         let proxy = listener.local_addr()?;
         let status = Arc::new(Mutex::new(Status::Starting(0.0)));
         let opened = Arc::new(Opened::default());
-        let client = match arti(dir) {
+        #[cfg(target_os = "macos")]
+        let mut ready: Option<signal::Receiver<bool>> = None;
+        #[cfg(not(target_os = "macos"))]
+        let ready: Option<signal::Receiver<bool>> = None;
+        let result = if blocked {
+            // A network switch may reveal an incompatible saved node. Do
+            // not delegate a private hostname to an exit or select a peer
+            // other than the one the operator marked exclusive.
+            Err(anyhow::anyhow!(
+                "Fortaleza requiere el modo automático o un nodo onion"
+            ))
+        } else {
+            arti(dir)
+        };
+        let client = match result {
             Ok(client) => {
-                tokio::spawn(watch(client.clone(), status.clone()));
-                tokio::spawn(serve(
-                    listener,
-                    Arc::new(Arti {
-                        client: client.clone(),
-                    }),
-                    opened.clone(),
-                ));
+                let exit = Arc::new(Arti {
+                    client: client.clone(),
+                });
+                #[cfg(target_os = "macos")]
+                if crate::macos_vpn::fortress() {
+                    let (tx, rx) = signal::channel(false);
+                    ready = Some(rx);
+                    tokio::spawn(reconnect(client.clone(), status.clone(), tx));
+                }
+                if let Some(rx) = &ready {
+                    tokio::spawn(serve_gated(
+                        listener,
+                        exit,
+                        opened.clone(),
+                        Some(rx.clone()),
+                    ));
+                } else {
+                    tokio::spawn(watch(client.clone(), status.clone()));
+                    tokio::spawn(serve(listener, exit, opened.clone()));
+                }
                 Some(client)
             }
             Err(e) => {
@@ -356,7 +417,15 @@ impl Tor {
             client,
             status,
             opened,
+            ready,
         })
+    }
+
+    pub(crate) async fn wait_ready(&self) -> bool {
+        if let Some(mut ready) = self.ready.clone() {
+            return ready.wait_for(|r| *r).await.is_ok();
+        }
+        self.client.is_some()
     }
 
     /// A Tor in a given state, for tests of what is shown of it.
@@ -367,6 +436,7 @@ impl Tor {
             client: None,
             status: Arc::new(Mutex::new(status)),
             opened: Arc::default(),
+            ready: None,
         }
     }
 
@@ -375,6 +445,14 @@ impl Tor {
         let Some(client) = &self.client else {
             return initial;
         };
+        if let Some(ready) = &self.ready
+            && (!*ready.borrow() || ready.has_changed().is_err())
+        {
+            return match initial {
+                Status::Failed(_) => initial,
+                _ => Status::Starting(client.bootstrap_status().as_frac().min(0.99)),
+            };
+        }
         let live = client.bootstrap_status();
         if live.ready_for_traffic() {
             Status::Ready
@@ -386,7 +464,7 @@ impl Tor {
     }
 }
 
-fn arti(dir: &Path) -> anyhow::Result<Arc<arti_client::TorClient<tor_rtcompat::PreferredRuntime>>> {
+fn arti(dir: &Path) -> anyhow::Result<Arc<arti_client::TorClient<TorRuntime>>> {
     use arti_client::config::TorClientConfigBuilder;
     // Arti's TLS (to the relays) leaves the choice of crypto to the application: ring, the one
     // already built in. Installed once; a second time is refused, and that is fine.
@@ -394,6 +472,8 @@ fn arti(dir: &Path) -> anyhow::Result<Arc<arti_client::TorClient<tor_rtcompat::P
     let config =
         TorClientConfigBuilder::from_directories(dir.join("state"), dir.join("cache")).build()?;
     let runtime = tor_rtcompat::PreferredRuntime::current()?;
+    #[cfg(target_os = "macos")]
+    let runtime = crate::macos_vpn::tor_runtime(runtime);
     Ok(arti_client::TorClient::with_runtime(runtime)
         .config(config)
         .create_unbootstrapped()?)
@@ -524,10 +604,52 @@ fn decode_onion(line: &str) -> Option<([u8; 32], u16)> {
     Some((bytes[..32].try_into().ok()?, port.parse().ok()?))
 }
 
-async fn watch(
-    client: Arc<arti_client::TorClient<tor_rtcompat::PreferredRuntime>>,
+/// Run before the wallet is unlocked. Every observed tunnel generation
+/// requires a successful bootstrap. Arti's directory bootstrap is idempotent;
+/// the kernel-bound relay connections are revoked separately by the VPN guard.
+#[cfg(target_os = "macos")]
+async fn reconnect(
+    client: Arc<arti_client::TorClient<TorRuntime>>,
     status: Arc<Mutex<Status>>,
+    ready: signal::Sender<bool>,
 ) {
+    let mut tunnel = crate::macos_vpn::tunnel_changes();
+    loop {
+        ready.send_replace(false);
+        *status.lock().expect("tor status") = Status::Starting(0.0);
+        if tunnel.wait_for(Option::is_some).await.is_err() || tunnel.has_changed().is_err() {
+            return;
+        }
+        let bootstrap = async {
+            let mut delay = Duration::from_secs(2);
+            loop {
+                match client.bootstrap().await {
+                    Ok(()) => {
+                        *status.lock().expect("tor status") = Status::Ready;
+                        ready.send_replace(true);
+                        std::future::pending::<()>().await;
+                    }
+                    Err(_) => {
+                        *status.lock().expect("tor status") =
+                            Status::Failed("Tor no está listo. Reintentando".to_owned());
+                        tokio::time::sleep(delay).await;
+                        delay = (delay * 2).min(Duration::from_secs(60));
+                        *status.lock().expect("tor status") = Status::Starting(0.0);
+                    }
+                }
+            }
+        };
+        tokio::select! {
+            biased;
+            _ = tunnel.changed() => (),
+            _ = bootstrap => (),
+        }
+    }
+}
+
+async fn watch(client: Arc<arti_client::TorClient<TorRuntime>>, status: Arc<Mutex<Status>>) {
+    #[cfg(target_os = "macos")]
+    crate::macos_vpn::wait_until_connected().await;
     let done = match client.bootstrap().await {
         Ok(()) => {
             tracing::info!(target: crate::logs::SAFE, "Tor listo: los bloques de las wallets y las transacciones salen por Tor");
@@ -624,6 +746,47 @@ mod tests {
         r.resize(4 + rest, 0);
         s.read_exact(&mut r[4..]).await.unwrap();
         (s, r)
+    }
+
+    #[tokio::test]
+    async fn fortress_gate_blocks_early_peers_and_revokes_old_tunnel_streams() {
+        tokio::time::timeout(Duration::from_secs(5), async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let exit = Arc::new(Fake {
+                echo: Some(echo().await),
+                ..Fake::default()
+            });
+            let (ready, permit) = signal::channel(false);
+            let worker = tokio::spawn(serve_gated(
+                listener,
+                exit.clone(),
+                Arc::default(),
+                Some(permit),
+            ));
+            let dial = || async {
+                let mut stream = TcpStream::connect(addr).await?;
+                let target = Target::Ip("192.0.2.1:8333".parse().unwrap());
+                crate::tor_p2p::socks_connect(&mut stream, &target).await?;
+                Ok::<_, io::Error>(stream)
+            };
+            assert!(dial().await.is_err());
+            assert!(exit.asked.lock().unwrap().is_empty());
+            ready.send_replace(true);
+            let mut first = dial().await.unwrap();
+            first.write_u8(91).await.unwrap();
+            assert_eq!(first.read_u8().await.unwrap(), 91);
+            ready.send_replace(false);
+            ready.send_replace(true);
+            assert!(first.read_u8().await.is_err());
+            let mut second = dial().await.unwrap();
+            drop(ready);
+            assert!(second.read_u8().await.is_err());
+            assert!(dial().await.is_err());
+            worker.abort();
+        })
+        .await
+        .unwrap();
     }
 
     #[tokio::test]

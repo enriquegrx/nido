@@ -1,6 +1,21 @@
-// Gives the Windows executables Nido's icon. Elsewhere there is nothing to do: the macOS
-// icon goes in Nido.app (packaging/macos).
+// Native resources for the desktop builds.
 fn main() {
+    #[cfg(target_os = "macos")]
+    {
+        println!("cargo:rerun-if-changed=src/touch_id.m");
+        println!("cargo:rerun-if-changed=src/address_qr.m");
+        cc::Build::new()
+            .file("src/address_qr.m")
+            .file("src/touch_id.m")
+            .flag("-fobjc-arc")
+            .flag("-fblocks")
+            .compile("nido_touch");
+        println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=LocalAuthentication");
+        println!("cargo:rustc-link-lib=framework=IOKit");
+        println!("cargo:rustc-link-lib=framework=CoreImage");
+        println!("cargo:rustc-link-lib=framework=CoreGraphics");
+    }
     #[cfg(windows)]
     {
         const ICON: &str = "packaging/windows/nido.ico";

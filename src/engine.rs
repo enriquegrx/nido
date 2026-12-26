@@ -31,6 +31,53 @@ const REORG_DEPTH: usize = 7;
 /// Half-second waits for the shared node before a broadcast fails: up to 20 s.
 const BROADCAST_WAIT_TRIES: u32 = 40;
 
+/// A descriptor may also be followed by a second client. Count each output once,
+/// preferring the spent observation if one account is still catching up.
+#[derive(Default)]
+pub(crate) struct CombinedOutputs {
+    by_outpoint: HashMap<bdk_wallet::bitcoin::OutPoint, Option<u64>>,
+    pub(crate) overlap: bool,
+    spenders: HashMap<bdk_wallet::bitcoin::OutPoint, Txid>,
+    confirmed: HashMap<Txid, (u32, BlockHash, u64)>,
+    pub(crate) uncertain: bool,
+}
+
+impl CombinedOutputs {
+    pub(crate) fn observe(&mut self, o: &bdk_wallet::LocalOutput) -> u64 {
+        let value = (!o.is_spent).then(|| o.txout.value.to_sat());
+        self.by_outpoint
+            .entry(o.outpoint)
+            .and_modify(|previous| {
+                self.overlap = true;
+                if value.is_none() {
+                    *previous = None;
+                }
+            })
+            .or_insert(value);
+        value.unwrap_or_default()
+    }
+
+    /// Distinct clients may temporarily disagree on the canonical spend after
+    /// a replacement or reorg. Do not present both sets of change as a balance.
+    pub(crate) fn note_tx(&mut self, tx: &bdk_wallet::WalletTx<'_>) {
+        let id = tx.tx_node.txid;
+        for input in &tx.tx_node.tx.input {
+            let prev = input.previous_output;
+            if !prev.is_null() && self.spenders.insert(prev, id).is_some_and(|old| old != id) {
+                self.uncertain = true;
+            }
+        }
+        if let ChainPosition::Confirmed { anchor, transitively: None } = tx.chain_position {
+            let block = (anchor.block_id.height, anchor.block_id.hash, anchor.confirmation_time);
+            self.uncertain |= self.confirmed.insert(id, block).is_some_and(|old| old != block);
+        }
+    }
+
+    pub(crate) fn total(&self) -> u64 {
+        self.by_outpoint.values().flatten().sum()
+    }
+}
+
 /// One `listtransactions`-style entry: a single (output, category) pair, matching
 /// Bitcoin Core. A send-with-change tx yields several entries (a `send` per output
 /// plus a `receive` for each wallet-owned output, including change) — Cormorant

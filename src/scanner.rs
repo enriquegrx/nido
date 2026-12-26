@@ -96,7 +96,31 @@ enum Command {
     Checkpoint(oneshot::Sender<()>),
 }
 
+// Keep pending work while a required tunnel is temporarily unavailable.
+// A configured numeric loopback node can serve its filters locally.
+#[cfg(target_os = "macos")]
+pub(crate) fn waiting_for_tunnel(book: &PeerBook) -> bool {
+    crate::macos_vpn::guard_waiting()
+        && !book.own_node.iter().chain(book.preferred.iter()).any(|node| {
+            matches!(node.target(), crate::tor::Target::Ip(a) if a.ip().is_loopback())
+        })
+}
+
+/// Only watchdog retries, not normal peer rotations, restarts or manual actions.
+#[derive(Default)]
+struct Recovery(std::sync::Mutex<(u64, Option<Instant>)>);
+
+impl Recovery {
+    fn record(&self) {
+        let mut status = self.0.lock().unwrap();
+        status.0 = status.0.saturating_add(1);
+        status.1 = Some(Instant::now());
+    }
+}
+
 pub struct Scanner {
+    #[cfg(target_os = "macos")]
+    recovery: Arc<Recovery>,
     tx: mpsc::UnboundedSender<Command>,
     link: Arc<ScanLink>,
     task: std::sync::Mutex<Option<Task>>,
@@ -127,6 +151,8 @@ impl Scanner {
             headers_wait: None,
         };
         Scanner {
+            #[cfg(target_os = "macos")]
+            recovery: task.config.recovery.clone(),
             tx,
             link,
             task: std::sync::Mutex::new(Some(task)),
@@ -145,6 +171,21 @@ impl Scanner {
     /// Outside Tor mode, Tor for the transactions sent only; blocks stay as they are.
     pub fn set_tx_tor(&self, tor: Arc<TorP2p>) {
         self.link.set_tx_tor(tor);
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn recovery_status(
+        &self,
+        idle: Option<u64>,
+        searching: bool,
+        waiting: bool,
+    ) -> serde_json::Value {
+        let (retries, last) = *self.recovery.0.lock().unwrap();
+        serde_json::json!({
+            "idle_secs": idle, "stalled": !waiting && stalled(false, idle, !searching),
+            "waiting_for_vpn": waiting, "retries": retries,
+            "last_retry_secs": last.map(|time| time.elapsed().as_secs()),
+        })
     }
 
     pub fn link(&self) -> Arc<ScanLink> {
@@ -213,6 +254,7 @@ pub struct NodeConfig {
     store: Option<SharedStore>,
     /// How Nido, shutting down, asks the gap fill under way to save its checkpoint.
     gap_save: Arc<GapSave>,
+    recovery: Arc<Recovery>,
 }
 
 /// A shutdown's request to the gap fills under way to save their checkpoints, and how many
@@ -247,6 +289,7 @@ impl NodeConfig {
             headers,
             store: None,
             gap_save: Arc::default(),
+            recovery: Arc::default(),
         }
     }
 
@@ -1007,11 +1050,19 @@ impl Task {
         if !stalled(node.at_tip.is_some(), idle, true) {
             return;
         }
-        let fed = match node.requester.peer_info().await {
-            Ok(info) => peer_book::has_filter_peer(&info),
-            Err(_) => true,
+        #[cfg(target_os = "macos")]
+        if waiting_for_tunnel(&self.config.peer_book) {
+            return;
+        }
+        // The watchdog must not itself block commands or checkpoints if the
+        // node stops answering. An unknown peer set gets the longer deadline.
+        let info = tokio::time::timeout(Duration::from_secs(3), node.requester.peer_info()).await;
+        let fed = match info {
+            Ok(Ok(info)) => peer_book::has_filter_peer(&info),
+            _ => false,
         };
         if stalled(node.at_tip.is_some(), idle, fed) {
+            self.config.recovery.record();
             tracing::warn!(target: crate::logs::SAFE, "el nodo Kyoto compartido lleva {} s sin avanzar; lo arranco de nuevo", idle.unwrap_or(0));
             self.restart().await;
         }
@@ -1506,8 +1557,14 @@ async fn fill_gap(
     let reached_end = loop {
         let event = match tokio::time::timeout_at(stall_at, events.recv()).await {
             Ok(event) => event,
+            #[cfg(target_os = "macos")]
+            Err(_) if waiting_for_tunnel(&config.peer_book) => {
+                stall_at = Instant::now() + STALL_CHECK;
+                continue;
+            }
             // Stuck like the shared node can be: fill the gap again with another node.
             Err(_) => {
+                config.recovery.record();
                 tracing::warn!(target: crate::logs::SAFE, "el relleno lleva {} s sin filtros nuevos; lo empiezo de nuevo", STALL_AFTER.as_secs());
                 break false;
             }
@@ -2226,6 +2283,25 @@ impl Receive<Event> for EventReceiver {
 mod tests {
     use super::*;
     use bdk_wallet::bitcoin::hashes::Hash;
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn recovery_health_separates_vpn_pauses_and_peer_search_from_stalls() {
+        let book = Arc::new(PeerBook::open(None, vec![]));
+        let scanner = Scanner::new(Network::Regtest, book, None);
+        let idle = Some(STALL_AFTER.as_secs());
+        let ordinary = scanner.recovery_status(idle, false, false);
+        assert_eq!(ordinary["stalled"], true);
+        assert_eq!(ordinary["retries"], 0);
+        assert!(ordinary["last_retry_secs"].is_null());
+        assert_eq!(scanner.recovery_status(idle, true, false)["stalled"], false);
+        assert_eq!(scanner.recovery_status(idle, false, true)["stalled"], false);
+        scanner.task.lock().unwrap().as_ref().unwrap().config.recovery.record();
+        let recovered = scanner.recovery_status(None, false, false);
+        assert_eq!(recovered["retries"], 1);
+        assert_eq!(recovered["stalled"], false);
+        assert!(recovered["last_retry_secs"].is_u64());
+    }
 
     #[test]
     fn a_node_is_stalled_only_while_scanning_toward_the_tip() {

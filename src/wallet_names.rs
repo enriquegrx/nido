@@ -2,7 +2,8 @@
 //! sends its own wallet names: every wallet reaches Nido as descriptors only.
 //!
 //! Kept in `<data-dir>/wallet-names.json` as `{ "<wallet id>": "<name>" }`; only in memory
-//! without a data dir.
+//! without a data dir. Portfolio preferences use a distinct `portfolio:<id>` key so
+//! existing unlock, password changes, atomic writes and forget operations cover both.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -16,6 +17,8 @@ pub const MAX_NAME_CHARS: usize = 64;
 pub struct WalletNames {
     path: Option<PathBuf>,
     names: Mutex<BTreeMap<String, String>>,
+    #[cfg(target_os = "macos")]
+    pub(crate) receipts: tokio::sync::Mutex<crate::portfolio::Receipts>,
 }
 
 impl WalletNames {
@@ -26,6 +29,8 @@ impl WalletNames {
         WalletNames {
             path,
             names: Mutex::new(names),
+            #[cfg(target_os = "macos")]
+            receipts: Default::default(),
         }
     }
 
@@ -45,8 +50,25 @@ impl WalletNames {
         if name.chars().count() > MAX_NAME_CHARS {
             bail!("el nombre tiene más de {MAX_NAME_CHARS} caracteres");
         }
+        self.store(wallet, name, false)
+    }
+
+    pub fn forget(&self, wallet: &str) -> Result<Option<String>> {
+        self.store(wallet, "", true)
+    }
+
+    #[cfg(target_os = "macos")]
+    pub(crate) fn set_portfolio(&self, wallet: &str, data: &str) -> Result<()> {
+        self.store(&format!("portfolio:{wallet}"), data, false)?;
+        Ok(())
+    }
+
+    fn store(&self, wallet: &str, name: &str, forget: bool) -> Result<Option<String>> {
         let mut names = self.names.lock().unwrap();
         let previous = names.clone();
+        if forget {
+            names.remove(&format!("portfolio:{wallet}"));
+        }
         if name.is_empty() {
             names.remove(wallet);
         } else {
