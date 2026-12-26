@@ -1,6 +1,6 @@
 [package]
 name = "neutrino"
-version = "1.5.0"
+version = "1.5.1"
 edition = "2024"
 license = "MIT"
 
@@ -30,7 +30,7 @@ getrandom = "0.4.3"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 safelog = "0.10.1"
 serde = { version = "1.0.229", features = ["derive"] }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "net", "signal", "io-util", "sync", "time"] }
 tor-hscrypto = "0.48.0"
 tor-geoip = "0.48.0"

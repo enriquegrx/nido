@@ -113,9 +113,9 @@ pub(crate) async fn new_receipt(state: &AppState) -> bool {
     for engine in engines {
         let id = engine.id();
         let profile = Profile::load(state, &id);
-        let Some(revision) = engine.electrum_revision().filter(|_| profile.notify) else {
+        if !profile.notify {
             continue;
-        };
+        }
         let mut watch = previous
             .0
             .remove(&id)
@@ -128,7 +128,11 @@ pub(crate) async fn new_receipt(state: &AppState) -> bool {
                 minimum: profile.minimum,
                 seen: HashSet::new(),
             });
-        changed |= watch.observe(&engine, revision).await;
+        if let Some(revision) = engine.electrum_revision() {
+            changed |= watch.observe(&engine, revision).await;
+        } else if watch.engine.upgrade().is_none() {
+            continue;
+        }
         next.insert(id, watch);
     }
     previous.0 = next;

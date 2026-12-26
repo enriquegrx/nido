@@ -70,6 +70,7 @@ pub struct AppState {
     /// Arrival of the last successful external Core request. No client identifiers or history.
     last_rpc: Mutex<Option<Instant>>,
     /// wallet name -> imported descriptor objects (for listdescriptors + lifecycle).
+    catalog_loaded: std::sync::OnceLock<()>,
     wallets: Mutex<HashMap<String, Vec<Value>>>,
     /// Live wallets, one per descriptor pair (Cormorant pools many Sparrow wallets into
     /// one Core wallet; each gets its own BDK wallet).
@@ -193,6 +194,7 @@ impl AppState {
             headers: None,
             start: Instant::now(),
             last_rpc: Mutex::default(),
+            catalog_loaded: Default::default(),
             wallets: Mutex::new(HashMap::new()),
             engines: Arc::new(RwLock::new(Vec::new())),
         }
@@ -252,10 +254,14 @@ impl AppState {
         self.wallets.lock().unwrap().contains_key(name)
     }
 
-    pub fn create_wallet(&self, name: &str) {
-        let mut wallets = self.wallets.lock().unwrap();
+    pub fn create_wallet(&self, name: &str) -> std::io::Result<()> {
+        self.ensure_catalog()?;
+        let mut current = self.wallets.lock().unwrap();
+        let mut wallets = current.clone();
         wallets.entry(name.to_string()).or_default();
-        self.save_wallets(&wallets);
+        self.write_wallets(&wallets)?;
+        *current = wallets;
+        Ok(())
     }
 
     pub fn descriptors(&self, name: &str) -> Vec<Value> {
@@ -268,9 +274,11 @@ impl AppState {
     }
 
     /// Remove the given descriptors (compared as `canonical_desc`) from every Core wallet.
-    pub fn forget_descriptors(&self, descs: &[&str]) {
+    pub fn forget_descriptors(&self, descs: &[&str]) -> std::io::Result<()> {
         let gone: Vec<String> = descs.iter().map(|d| canonical_desc(d)).collect();
-        let mut wallets = self.wallets.lock().unwrap();
+        self.ensure_catalog()?;
+        let mut current = self.wallets.lock().unwrap();
+        let mut wallets = current.clone();
         for list in wallets.values_mut() {
             list.retain(|e| {
                 !gone.contains(&canonical_desc(
@@ -278,14 +286,18 @@ impl AppState {
                 ))
             });
         }
-        self.save_wallets(&wallets);
+        self.write_wallets(&wallets)?;
+        *current = wallets;
+        Ok(())
     }
 
     /// Give the given descriptors (compared as `canonical_desc`) the birthday `timestamp`
     /// in every Core wallet, and return their entries as they are now.
-    pub fn set_birthday(&self, descs: &[&str], timestamp: i64) -> Vec<Value> {
+    pub fn set_birthday(&self, descs: &[&str], timestamp: i64) -> std::io::Result<Vec<Value>> {
         let wanted: Vec<String> = descs.iter().map(|d| canonical_desc(d)).collect();
-        let mut wallets = self.wallets.lock().unwrap();
+        self.ensure_catalog()?;
+        let mut current = self.wallets.lock().unwrap();
+        let mut wallets = current.clone();
         let mut changed = Vec::new();
         for entry in wallets.values_mut().flatten() {
             if wanted.contains(&canonical_desc(
@@ -295,8 +307,9 @@ impl AppState {
                 changed.push(entry.clone());
             }
         }
-        self.save_wallets(&wallets);
-        changed
+        self.write_wallets(&wallets)?;
+        *current = wallets;
+        Ok(changed)
     }
 
     /// Widen a loaded pair in every Core wallet that owns it. Validate all copies
@@ -310,6 +323,7 @@ impl AppState {
         use std::io::{Error, ErrorKind};
 
         let change = canonical_desc(&external.replace("/0/*", "/1/*"));
+        self.ensure_catalog()?;
         let mut wallets = self.wallets.lock().unwrap();
         let mut next = wallets.clone();
         let mut entries = Vec::new();
@@ -362,6 +376,7 @@ impl AppState {
     /// Re-importing a branch keeps its earliest birthday and the union of its ranges.
     pub fn import_descriptors(&self, name: &str, descs: Vec<Value>) -> std::io::Result<()> {
         use crate::wallet_scan::DescriptorRange;
+        self.ensure_catalog()?;
         let mut wallets = self.wallets.lock().unwrap();
         let mut next = wallets.clone();
         let list = next.entry(name.to_string()).or_default();
@@ -411,36 +426,42 @@ impl AppState {
     /// `import_descriptors` left them before the last stop. Like Core's wallets loaded on
     /// startup, Sparrow finds them loaded when it reconnects.
     pub fn restore_wallets(&self) -> Vec<(String, Vec<Value>)> {
-        let Some(path) = self.wallets_path() else {
+        if self.wallets_path().is_none() {
             return Vec::new();
-        };
-        let Ok(json) = crate::vault::read_to_string(&path) else {
-            return Vec::new();
-        };
-        let saved: HashMap<String, Vec<Value>> = match serde_json::from_str(&json) {
-            Ok(saved) => saved,
-            Err(e) => {
-                tracing::warn!("no se pudieron leer las wallets guardadas en {path:?}: {e}");
-                return Vec::new();
-            }
-        };
-        let mut wallets = self.wallets.lock().unwrap();
-        for (name, descs) in &saved {
-            wallets.insert(name.clone(), descs.clone());
         }
-        saved.into_iter().collect()
+        if self.ensure_catalog().is_err() {
+            tracing::warn!("wallet catalog unavailable; writes blocked");
+            return Vec::new();
+        }
+        self.wallets.lock().unwrap().clone().into_iter().collect()
     }
 
+    // Serialize the first read with mutations, including early RPC calls after unlock.
+    pub(crate) fn ensure_catalog(&self) -> std::io::Result<()> {
+        if self.catalog_loaded.get().is_some() {
+            return Ok(());
+        }
+        let mut wallets = self.wallets.lock().unwrap();
+        if self.catalog_loaded.get().is_some() {
+            return Ok(());
+        }
+        if let Some(path) = self.wallets_path() {
+            match std::fs::symlink_metadata(&path) {
+                Ok(_) => {
+                    let data = crate::vault::read_to_string(&path)?;
+                    *wallets = serde_json::from_str(&data).map_err(std::io::Error::other)?;
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e),
+            }
+        }
+        let _ = self.catalog_loaded.set(());
+        Ok(())
+    }
     fn wallets_path(&self) -> Option<PathBuf> {
         self.data_dir
             .as_ref()
             .map(|dir| dir.join("core-wallets.json"))
-    }
-
-    fn save_wallets(&self, wallets: &HashMap<String, Vec<Value>>) {
-        if let Err(e) = self.write_wallets(wallets) {
-            tracing::warn!("no se pudieron guardar las wallets: {e}");
-        }
     }
 
     fn write_wallets(&self, wallets: &HashMap<String, Vec<Value>>) -> std::io::Result<()> {

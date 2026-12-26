@@ -5,13 +5,15 @@
 <h1 align="center">Nido</h1>
 
 <p align="center">
-  <strong>Nido 1.5.0 para Sparrow Wallet y Electrum</strong><br>
+  <strong>Nido 1.5.1 para Sparrow Wallet y Electrum</strong><br>
   Un proyecto de <a href="https://semillabitcoin.com">Semilla Bitcoin</a> · <a href="README.en.md">English</a>
 </p>
 
 ---
 
-## Nido 1.5.0 · Propuesta para macOS
+## Nido 1.5.1 · Propuesta para macOS
+
+[Cambios de la 1.5.1](docs/nido-1.5.1.md) · Capturas de la serie 1.5.
 
 Esta rama reúne mejoras para usar Sparrow y Electrum en el mismo Mac. La versión corresponde a esta propuesta de desarrollo. Las publicaciones oficiales de Semilla Bitcoin mantienen su propio calendario.
 

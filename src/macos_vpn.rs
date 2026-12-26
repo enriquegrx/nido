@@ -239,6 +239,10 @@ fn observe() -> Result<Tunnel, &'static str> {
     })
 }
 
+fn known_tcp_layout(sockets: &str) -> bool {
+    sockets.lines().any(|line|line.split_whitespace().take(13).eq("Proto Recv-Q Send-Q Local Address Foreign Address (state) rxbytes txbytes rhiwat shiwat process:pid".split_whitespace()))
+}
+
 fn sample() -> Value {
     let tunnel = match observe() {
         Ok(tunnel) => tunnel,
@@ -250,18 +254,25 @@ fn sample() -> Value {
     let Some(sockets) = output("/usr/sbin/netstat", &["-anvW", "-p", "tcp"]) else {
         return json!({"state": state});
     };
+    if !known_tcp_layout(&sockets) {
+        return json!({"state":state});
+    }
     let mut routes = HashMap::new();
     let mut destinations = BTreeMap::new();
     let mut counts = [0; 3];
     for line in sockets.lines() {
         let fields: Vec<_> = line.split_whitespace().collect();
-        if fields.get(5) != Some(&"ESTABLISHED")
-            || fields
-                .get(10)
-                .and_then(|v| v.rsplit_once(':'))
-                .and_then(|(_, pid)| pid.parse::<u32>().ok())
-                != Some(std::process::id())
-        {
+        if !fields.contains(&"ESTABLISHED") {
+            continue;
+        }
+        let pid = fields
+            .get(10)
+            .and_then(|v| v.rsplit_once(':'))
+            .and_then(|(_, pid)| pid.parse::<u32>().ok());
+        if fields.get(5) != Some(&"ESTABLISHED") || pid.is_none() {
+            return json!({"state":state});
+        }
+        if pid != Some(std::process::id()) {
             continue;
         }
         let Some(remote) = endpoint(fields[4]) else {
@@ -310,6 +321,13 @@ fn sample() -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn unknown_tcp_layout_is_not_an_empty_sample() {
+        let header = "Proto Recv-Q Send-Q  Local Address Foreign Address (state) rxbytes txbytes rhiwat shiwat process:pid state options";
+        assert!(known_tcp_layout(header));
+        assert!(!known_tcp_layout(&header.replace("process:pid", "pid")));
+        assert!(!known_tcp_layout(""));
+    }
     use super::*;
 
     #[test]

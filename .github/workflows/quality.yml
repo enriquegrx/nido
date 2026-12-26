@@ -1,7 +1,7 @@
 name: Quality
 on:
   push:
-    branches: [main, mejoras, "aporte/**", "ensayo/a09-curvas-ssh"]
+    branches: [main, mejoras, "aporte/**", "nido/**", "ensayo/a09-curvas-ssh"]
     paths-ignore: ["docs/**", "**/*.md"]
   pull_request:
 permissions:

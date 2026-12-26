@@ -502,7 +502,7 @@ mod tests {
             let _ = handle_root(State(s.clone()), headers(&[]), Bytes::from(request)).await;
             assert_eq!(s.rpc_age_secs(), None);
         }
-        s.create_wallet("cormorant");
+        s.create_wallet("cormorant").unwrap();
         let batch = Bytes::from_static(
             br#"[{"id":1,"method":"getwalletinfo"},{"id":2,"method":"getappinfo"}]"#,
         );

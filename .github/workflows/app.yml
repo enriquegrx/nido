@@ -103,9 +103,13 @@ jobs:
           rpc 8335 listwallets | grep -q '"code":-28'
           rpc 8335 unlockwallets '["secreta"]' | grep -q '"result":true'
           rpc 8335 listwallets | grep -q cormorant
-          # Closing the window (Cmd+W) shuts Nido down; it needs accessibility for keystrokes.
+          # Closing the window (Cmd+W) leaves Nido running; it needs accessibility for keystrokes.
           if osascript -e 'tell application "Nido" to activate' -e 'delay 1' \
               -e 'tell application "System Events" to keystroke "w" using command down'; then
+            sleep 2
+            pgrep -x nido-app
+            rpc 8335 getappinfo | grep -q '"network":"mainnet"'
+            osascript -e 'quit app "Nido"'
             gone
             open "$app"
           else

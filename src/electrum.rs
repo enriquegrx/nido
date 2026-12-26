@@ -757,7 +757,7 @@ mod tests {
         }
         let (a, b) = (first_hash(&first).await, first_hash(&second).await);
         let wallet = crate::electrum_account::WALLET;
-        state.create_wallet(wallet);
+        state.create_wallet(wallet).unwrap();
         assert!(!state.electrum_paired());
         state
             .import_descriptors(

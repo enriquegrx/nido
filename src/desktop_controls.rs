@@ -90,6 +90,8 @@ impl Screen {
 
 pub struct Controls {
     screen: Mutex<Screen>,
+    prompts: tokio::sync::Mutex<()>,
+    settings_epoch: std::sync::atomic::AtomicU64,
     configuration: tokio::sync::Mutex<()>,
     prefs_file: PathBuf,
     touch_available: bool,
@@ -123,6 +125,8 @@ impl Controls {
                 locked: false,
                 lock_epoch: 0,
             }),
+            prompts: Default::default(),
+            settings_epoch: Default::default(),
             configuration: tokio::sync::Mutex::new(()),
             permission: Mutex::new(None),
             touch_available: !cfg!(test) && biometric(0),
@@ -482,12 +486,26 @@ pub async fn dispatch(
         }
         "unlockscreen" => Ok(json!(true)),
         "desktopsettings" => {
+            use std::sync::atomic::Ordering::SeqCst;
+            let key = params[0].as_str().unwrap_or("");
+            let value = &params[1];
+            let generation = controls.settings_epoch.load(SeqCst);
+            if (key == "notifications" || (key == "touch" && encrypted)) && flag(value)? {
+                let _prompt = controls.prompts.try_lock().map_err(|_| error("busy"))?;
+                if key == "touch" {
+                    touch(1).await?;
+                } else {
+                    controls.request_permission().await?;
+                }
+            }
+
             let _guard = controls
                 .configuration
                 .try_lock()
                 .map_err(|_| error("busy"))?;
-            let key = params[0].as_str().unwrap_or("");
-            let value = &params[1];
+            if stale() || controls.settings_epoch.load(SeqCst) != generation {
+                return Err(error("busy"));
+            }
             let mut prefs = controls.screen.lock().unwrap().prefs;
             match key {
                 "login" | "readlogin" => {
@@ -557,9 +575,6 @@ pub async fn dispatch(
                 "autosleep" if encrypted => prefs.autosleep = flag(value)?,
                 "notifications" => {
                     prefs.notifications = flag(value)?;
-                    if prefs.notifications {
-                        controls.request_permission().await?;
-                    }
                 }
                 "minutes" if encrypted => {
                     prefs.minutes = value
@@ -569,9 +584,6 @@ pub async fn dispatch(
                 }
                 "touch" if encrypted => {
                     prefs.touch = flag(value)?;
-                    if prefs.touch {
-                        touch(1).await?;
-                    }
                 }
                 "vpn" | "provider" => {
                     let enable = if key == "vpn" {
@@ -619,9 +631,20 @@ pub async fn dispatch(
                 _ => return Err(error("settings")),
             }
             controls.save(prefs)?;
+            controls.settings_epoch.fetch_add(1, SeqCst);
             Ok(controls.detail())
         }
         _ => {
+            let _changing = if matches!(method, "setwalletspassword" | "forgetwallets") {
+                Some(
+                    controls
+                        .configuration
+                        .try_lock()
+                        .map_err(|_| error("busy"))?,
+                )
+            } else {
+                None
+            };
             let result = methods::dispatch(state, wallet, method, params).await;
             // Keep the real outcome for mutations so a send or import is never
             // retried because of a lock. Discard old read results and errors.
@@ -641,6 +664,9 @@ pub async fn dispatch(
             }
             if result.is_ok() && matches!(method, "setwalletspassword" | "forgetwallets") {
                 let mut prefs = controls.screen.lock().unwrap().prefs;
+                controls
+                    .settings_epoch
+                    .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
                 // Never report a successful password change as failed just because a
                 // separate display preference could not be saved.
                 prefs.touch = false;

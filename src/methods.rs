@@ -1069,6 +1069,20 @@ pub async fn dispatch(
             "Nido is locked: open it and enter the password of its wallets",
         ));
     }
+    if matches!(
+        method,
+        "listwallets"
+            | "loadwallet"
+            | "createwallet"
+            | "getwalletinfo"
+            | "listdescriptors"
+            | "importdescriptors"
+            | "removewallet"
+    ) {
+        state
+            .ensure_catalog()
+            .map_err(|_| RpcError::new(-4, "Wallet catalog unavailable or not writable"))?;
+    }
     match method {
         // --- node / handshake ---
         "getnetworkinfo" => {
@@ -1369,6 +1383,16 @@ pub async fn dispatch(
                 ));
             };
             let external = engine.external().to_string();
+            let (_, birthday) = full_scan_from(&external, state.network_kind);
+            let entries = state
+                .set_birthday(&[&external, &external.replace("/0/*", "/1/*")], birthday)
+                .map_err(|_| RpcError::new(-4, "Wallet catalog unavailable or not writable"))?;
+            let Some(pair) = descriptor_pairs(&entries).into_iter().next() else {
+                return Err(RpcError::new(
+                    -4,
+                    "This wallet cannot be scanned again: import it again from Sparrow",
+                ));
+            };
             // Forced: what Nido saved of the wallet goes, so it is scanned again even from
             // the start it already had.
             if params.get(1).and_then(Value::as_bool) == Some(true) {
@@ -1394,15 +1418,6 @@ pub async fn dispatch(
                     tracing::info!(target: crate::logs::SAFE, "re-escaneo forzado de una wallet");
                 }
             }
-            let (_, birthday) = full_scan_from(&external, state.network_kind);
-            let entries =
-                state.set_birthday(&[&external, &external.replace("/0/*", "/1/*")], birthday);
-            let Some(pair) = descriptor_pairs(&entries).into_iter().next() else {
-                return Err(RpcError::new(
-                    -4,
-                    "This wallet cannot be scanned again: import it again from Sparrow",
-                ));
-            };
             maybe_start_engine(state, &pair).await?;
             let from = engines(state)
                 .await
@@ -1471,13 +1486,15 @@ pub async fn dispatch(
                     "Unknown wallet: use an id from getscanstatus",
                 ));
             };
+            // Its descriptors first: if a file cannot be deleted, it still does not come back.
+            let external = guard[pos].external().split('#').next().unwrap_or("");
+            state
+                .forget_descriptors(&[external, &external.replace("/0/*", "/1/*")])
+                .map_err(|_| RpcError::new(-4, "Wallet catalog unavailable or not writable"))?;
             let old = guard.remove(pos);
             state.activity.clear();
             old.shutdown().await;
             state.scanner.leave(old.clone());
-            // Its descriptors first: if a file cannot be deleted, it still does not come back.
-            let external = old.external().split('#').next().unwrap_or("");
-            state.forget_descriptors(&[external, &external.replace("/0/*", "/1/*")]);
             state
                 .names
                 .forget(id)
@@ -2191,7 +2208,9 @@ pub async fn dispatch(
         }
         "createwallet" => {
             let name = param_str(params, 0);
-            state.create_wallet(name);
+            state
+                .create_wallet(name)
+                .map_err(|_| RpcError::new(-4, "Wallet catalog unavailable or not writable"))?;
             Ok(json!({"name": name, "warnings": []}))
         }
         "listdescriptors" => {
@@ -2983,7 +3002,7 @@ mod tests {
             json!({"desc": "wpkh(X/1/*)#bbbb", "active": false, "internal": true, "timestamp": 5, "range": 1000}),
         ];
         let before = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
-        before.create_wallet("cormorant");
+        before.create_wallet("cormorant").unwrap();
         before
             .import_descriptors("cormorant", entries.clone())
             .unwrap();
@@ -3004,7 +3023,7 @@ mod tests {
 
         // Without a data dir nothing is saved or restored.
         let memory = AppState::new("regtest", "u", "p", vec![], None, None, None);
-        memory.create_wallet("cormorant");
+        memory.create_wallet("cormorant").unwrap();
         assert!(memory.restore_wallets().is_empty());
     }
 
@@ -3489,7 +3508,7 @@ mod tests {
     async fn import_reports_each_invalid_request_and_only_persists_valid_entries() {
         let dir = vault_dir("invalid-import");
         let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
-        s.create_wallet("cormorant");
+        s.create_wallet("cormorant").unwrap();
         let pair = account(7, 0, json!(0));
         let mut bad_range = pair[1].clone();
         bad_range["range"] = json!([18, 10]);
@@ -3527,7 +3546,7 @@ mod tests {
     #[tokio::test]
     async fn reimporting_only_change_with_a_checksum_restarts_the_same_wallet() {
         let s = state();
-        s.create_wallet("cormorant");
+        s.create_wallet("cormorant").unwrap();
         let mut pair = account(7, 0, json!(0));
         pair[0]["range"] = json!(4);
         pair[1]["range"] = json!(5);
@@ -3570,7 +3589,7 @@ mod tests {
     #[tokio::test]
     async fn reimport_widens_one_keychain_without_shrinking_it_later() {
         let s = state();
-        s.create_wallet("cormorant");
+        s.create_wallet("cormorant").unwrap();
         let mut pair = account(7, 0, json!(0));
         pair[0]["range"] = json!([2, 3]);
         pair[1]["range"] = json!(0);
@@ -3717,6 +3736,60 @@ mod tests {
         assert_eq!((n0, n1), (json!(0), json!(1)));
     }
 
+    #[tokio::test]
+    async fn contraste_catalogo_danado() {
+        let dir = vault_dir("contraste-danado");
+        let p = dir.join("core-wallets.json");
+        std::fs::write(&p, b"{").unwrap();
+        let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir), None);
+        assert!(s.restore_wallets().is_empty());
+        assert!(
+            dispatch(&s, None, "createwallet", &json!(["cormorant"]))
+                .await
+                .is_err()
+        );
+        assert_eq!(std::fs::read(&p).unwrap(), b"{");
+    }
+    #[tokio::test]
+    async fn contraste_alta_antes_de_restaurar() {
+        let dir = vault_dir("contraste-temprano");
+        let open = || AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        let x = open();
+        x.import_descriptors("cormorant", account(7, 0, json!(0)))
+            .unwrap();
+        assert!(!open().restore_wallets()[0].1.is_empty());
+        let y = open();
+        dispatch(&y, None, "createwallet", &json!(["cormorant"]))
+            .await
+            .unwrap();
+        assert!(!y.restore_wallets()[0].1.is_empty());
+    }
+    #[tokio::test]
+    async fn contraste_borrado_no_persistido() {
+        let dir = vault_dir("contraste-borrado");
+        let open = || AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        let s = open();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"]))
+            .await
+            .unwrap();
+        let acct = account(7, 0, json!(0));
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([acct]))
+            .await
+            .unwrap();
+        let id = engines(&s).await[0].id();
+        let data = std::fs::read(dir.join("core-wallets.json")).unwrap();
+        std::fs::create_dir(dir.join("core-wallets.json.tmp")).unwrap();
+        assert!(
+            dispatch(&s, None, "removewallet", &json!([id]))
+                .await
+                .is_err()
+        );
+        assert_eq!(engines(&s).await.len(), 1);
+        assert!(s.set_birthday(&[], 0).is_err());
+        assert!(!s.descriptors("cormorant").is_empty());
+        assert_eq!(data, std::fs::read(dir.join("core-wallets.json")).unwrap());
+        assert!(!open().restore_wallets()[0].1.is_empty());
+    }
     #[tokio::test]
     async fn a_removed_wallet_is_forgotten_and_the_others_stay() {
         let dir = vault_dir("borrar");
@@ -4032,7 +4105,7 @@ mod tests {
     #[test]
     fn an_account_added_later_takes_the_birthday_of_its_seed() {
         let s = state();
-        s.create_wallet("cormorant");
+        s.create_wallet("cormorant").unwrap();
         s.import_descriptors(
             "cormorant",
             [
@@ -4316,7 +4389,7 @@ mod tests {
             preferred: None,
             saved: vec![node.clone()],
         };
-        state.create_wallet("private-wallet-name");
+        state.create_wallet("private-wallet-name").unwrap();
         let mut descriptors = account(12, 0, json!(125));
         for d in &mut descriptors {
             d["range"] = json!(4);
@@ -4453,7 +4526,7 @@ mod tests {
         pair[0]["range"] = json!([4, 10]);
         pair[1]["range"] = json!([3, 8]);
         for owner in ["first", "second"] {
-            s.create_wallet(owner);
+            s.create_wallet(owner).unwrap();
             dispatch(&s, Some(owner), "importdescriptors", &json!([pair]))
                 .await
                 .unwrap();
@@ -4923,7 +4996,7 @@ mod tests {
         )
         .unwrap();
         let s = encryptable(&dir);
-        s.create_wallet("cormorant");
+        s.create_wallet("cormorant").unwrap();
         s.names.set("0123456789abcdef", "Ahorros").unwrap();
         let reply = dispatch(&s, None, "setwalletspassword", &json!(["secreta"]))
             .await
@@ -5000,7 +5073,7 @@ mod tests {
     async fn failed_wallet_encryption_is_reported_and_resumes_with_the_original_password() {
         let dir = vault_dir("cifrado-pendiente");
         let state = encryptable(&dir);
-        state.create_wallet("ahorros");
+        state.create_wallet("ahorros").unwrap();
         let wallets = dir.join("core-wallets.json");
         let before = std::fs::read(&wallets).unwrap();
         let obstruction = dir.join("core-wallets.json.nuevo");
@@ -5060,7 +5133,7 @@ mod tests {
     async fn wallet_encryption_retries_removing_private_logs_before_reporting_success() {
         let dir = vault_dir("registro-pendiente");
         let state = encryptable(&dir);
-        state.create_wallet("ahorros");
+        state.create_wallet("ahorros").unwrap();
         let log = dir.join("nido.log");
         std::fs::create_dir(&log).unwrap();
         assert!(
@@ -5092,7 +5165,7 @@ mod tests {
     async fn the_wallets_password_changes_and_goes_with_the_current_one() {
         let dir = vault_dir("cambio");
         let s = encryptable(&dir);
-        s.create_wallet("cormorant");
+        s.create_wallet("cormorant").unwrap();
         dispatch(&s, None, "setwalletspassword", &json!(["vieja"]))
             .await
             .unwrap();
@@ -5133,7 +5206,7 @@ mod tests {
     async fn a_forgotten_password_deletes_the_wallets_and_starts_again() {
         let dir = vault_dir("olvido");
         let s = encryptable(&dir);
-        s.create_wallet("cormorant");
+        s.create_wallet("cormorant").unwrap();
         s.names.set("0123456789abcdef", "Ahorros").unwrap();
         dispatch(&s, None, "setwalletspassword", &json!(["secreta"]))
             .await
@@ -5184,7 +5257,7 @@ mod tests {
             (json!(true), json!(false)),
             "first opened: nothing in plain text yet"
         );
-        s.create_wallet("cormorant");
+        s.create_wallet("cormorant").unwrap();
         let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
         assert_eq!(
             offer(&info),
@@ -6142,7 +6215,7 @@ mod tests {
     async fn replaced_send() -> (AppState, Arc<Engine>, Transaction, Transaction) {
         use crate::engine::rbf_support::*;
         let s = state();
-        s.create_wallet("cormorant");
+        s.create_wallet("cormorant").unwrap();
         let e = Arc::new(engine());
         let prev = fund(&e, 1).await;
         let a = spend(&e, prev, 1_000).await;

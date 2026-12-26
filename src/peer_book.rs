@@ -344,7 +344,7 @@ impl PeerBook {
                             filters: false,
                         },
                     );
-                    tracing::info!(target: crate::logs::SAFE, "peer nuevo en la libreta: {ip} ({} en total)", inner.entries.len());
+                    tracing::info!(target: crate::logs::SAFE, "peer nuevo en la libreta ({} en total)", inner.entries.len());
                 }
             }
         }

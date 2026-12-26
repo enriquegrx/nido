@@ -287,7 +287,7 @@ mod tests {
         let s = AppState::new("regtest", "u", "p", vec![], None, None, None);
         let key = keys(Network::Regtest).1;
         let args = json!([key.to_string(), "p2wpkh"]);
-        s.create_wallet("cormorant");
+        s.create_wallet("cormorant").unwrap();
         for _ in 0..2 {
             assert_eq!(import(&s, &args).await.unwrap()["type"], "p2wpkh");
         }
@@ -333,7 +333,7 @@ mod tests {
         assert_eq!(repeat["can_name"], false);
         assert_eq!(state.descriptors(WALLET).len(), 4);
         // A standalone Core wallet must not be offered as a paired account.
-        state.create_wallet("cormorant");
+        state.create_wallet("cormorant").unwrap();
         let (_, mut core) = descriptors(&key(19), Network::Regtest).unwrap();
         for entry in &mut core {
             entry.as_object_mut().unwrap().remove("nido_electrum");

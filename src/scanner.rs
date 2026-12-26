@@ -347,8 +347,8 @@ impl NodeConfig {
         builder = self
             .peer_book
             .configure(builder, self.socks5, self.network, &offer);
-        if let Some(proxy) = self.socks5 {
-            tracing::info!(target: crate::logs::SAFE, "sync vía SOCKS5 en {proxy}");
+        if self.socks5.is_some() {
+            tracing::info!(target: crate::logs::SAFE, "sync vía SOCKS5");
         }
         let headers = match (&self.headers, snapshot) {
             (Some(chain), true) => chain.snapshot_from(start.height).await,
@@ -2162,7 +2162,7 @@ fn record_info(peer_book: &PeerBook, link: &ScanLink, info: Info) {
             filters_per_second,
             backups,
         } => {
-            tracing::info!(target: crate::logs::SAFE, "peer de filtros elegido: {principal:?} a {filters_per_second} filtros/s");
+            tracing::info!(target: crate::logs::SAFE, "peer de filtros elegido a {filters_per_second} filtros/s");
             peer_book.record_speed(principal, filters_per_second);
             for (peer, filters_per_second) in backups {
                 peer_book.record_speed(peer, filters_per_second);
@@ -2172,14 +2172,14 @@ fn record_info(peer_book: &PeerBook, link: &ScanLink, info: Info) {
             principal,
             filters_per_second,
         } => {
-            tracing::info!(target: crate::logs::SAFE, "el peer de filtros {principal:?} bajó a {filters_per_second} filtros/s; pruebo otros");
+            tracing::info!(target: crate::logs::SAFE, "el peer de filtros bajó a {filters_per_second} filtros/s; pruebo otros");
             peer_book.record_speed(principal, filters_per_second);
         }
         Info::PrincipalChanged {
-            peer,
+            peer: _,
             filters_per_second,
         } => {
-            tracing::info!(target: crate::logs::SAFE, "nuevo peer de filtros: {peer:?} a {filters_per_second} filtros/s");
+            tracing::info!(target: crate::logs::SAFE, "nuevo peer de filtros a {filters_per_second} filtros/s");
         }
         _ => {}
     }

@@ -34,7 +34,7 @@ async function testInBrowser() {
   try {
     await update(route({ DE: 2 }));
     node('ws').querySelector('[data-ws="3"]').click();
-    assert(node('screen-name').textContent === 'Conexiones' && node('bar-version').textContent === 'v1.5.0',
+    assert(node('screen-name').textContent === 'Conexiones' && node('bar-version').textContent === 'v1.5.1',
       'sidebar title or application version missing');
     assert(node('status-rpc').textContent.includes('RPC reciente') && node('status-rpc').textContent.includes('7 s') &&
       node('status-bolt').textContent.includes('1 sesión') && node('status-tor').querySelector('.ok') &&
@@ -257,7 +257,7 @@ const server = createServer(async (req, res) => {
     if (fixture.offline || (fixture.peerFailure && method === 'getpeerstatus')) { res.writeHead(503).end(); return; }
     const transport = fixture.transport;
     const value = method === 'getappinfo' ? {
-      version: '1.5.0', electrum: {enabled: !fixture.disabled, port: 50001},
+      version: '1.5.1', electrum: {enabled: !fixture.disabled, port: 50001},
       clients: {rpc_age_secs: 7, electrum_sessions: 1, electrum_pending: 0, electrum_paired: true, ...fixture.clients},
       network: 'signet', language: fixture.language || 'es', locked: !!fixture.locked,
       tor: { chosen: true, level: transport?.source === 'external_proxy' ? 'proxy' : 'all',

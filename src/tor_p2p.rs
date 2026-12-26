@@ -101,18 +101,34 @@ impl TorP2p {
 
     /// Send `tx` to `SEND_TO` peers, each through its own circuit; done once one has it.
     pub async fn send(&self, tx: &Transaction) -> io::Result<()> {
-        let mut sent = 0;
+        // Two isolated circuits per round. After a successful relay give its
+        // companion a short grace period, never start more rounds or detach work.
+        let peers = self.peers(ATTEMPTS + SEND_TO);
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(120);
         let mut last = io::Error::other("no hay nodos a los que enviarla");
-        for peer in self.peers(ATTEMPTS + SEND_TO) {
-            match self.send_to(&peer, tx).await {
-                Ok(()) => sent += 1,
+        for pair in peers.chunks(SEND_TO) {
+            let Some(second) = pair.get(1) else {
+                return tokio::time::timeout_at(deadline, self.send_to(&pair[0], tx))
+                    .await
+                    .map_err(io::Error::other)?;
+            };
+            let a = self.send_to(&pair[0], tx);
+            let b = self.send_to(second, tx);
+            tokio::pin!(a, b);
+            let (first, remaining) = tokio::select! {_=tokio::time::sleep_until(deadline)=>return Err(io::Error::new(io::ErrorKind::TimedOut,"Tor relay status unknown")),r=&mut a=>(r,b),r=&mut b=>(r,a)};
+            if first.is_ok() {
+                let _ = tokio::time::timeout(Duration::from_secs(2), remaining).await;
+                return Ok(());
+            }
+            match tokio::time::timeout_at(deadline, remaining)
+                .await
+                .map_err(io::Error::other)?
+            {
+                Ok(()) => return Ok(()),
                 Err(e) => last = e,
             }
-            if sent == SEND_TO {
-                break;
-            }
         }
-        if sent > 0 { Ok(()) } else { Err(last) }
+        Err(last)
     }
 
     async fn send_to(&self, peer: &Target, tx: &Transaction) -> io::Result<()> {
