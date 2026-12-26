@@ -1,0 +1,29 @@
+--- a/electrum/interface.py
++++ b/electrum/interface.py
+@@ -181,2 +181,3 @@
+         self.interface = interface
++        self.nido_wait_v1 = False
+         self.taskgroup = interface.taskgroup
+@@ -246,3 +247,12 @@
+             #       each 'subscribe' call might make a request on the network.
+-            result = await self.send_request(method, params)
++            if self.nido_wait_v1 and method == 'blockchain.scripthash.subscribe':
++                # Renew only a pending subscription. Never cache or enqueue a
++                # provisional result. Keep the normal timeout for a silent server.
++                while True:
++                    result = await self.send_request(method, [*params, 'nido_wait_v1'])
++                    if result != {'nido_wait_v1': True}:
++                        break
++                    await asyncio.sleep(0.1)
++            else:
++                result = await self.send_request(method, params)
+             # don't override what was already set in handle_request, it might be newer than the send_request response
+@@ -1092,2 +1102,8 @@
+                 raise GracefulDisconnect(f'server on different chain: {server_genesis_hash=}. ours: {constants.net.GENESIS}')
++            session.nido_wait_v1 = (
++                self.server.host in ('127.0.0.1', '::1')
++                and self.network.oneserver and not self.network.auto_connect
++                and features.get('nido_wait_v1') is True
++                and session.sent_request_timeout >= 30
++            )
+             self.logger.info(f"connection established. version: {ver}, handshake duration: {(time.perf_counter() - start) * 1000:.2f} ms")

@@ -84,7 +84,7 @@ class Monitor(socketserver.ThreadingTCPServer):
 
     def __init__(self, port):
         self.target = ("127.0.0.1", port)
-        self.opens = self.closes = self.errors = self.answers = self.requests = 0
+        self.opens = self.closes = self.errors = self.answers = self.requests = self.renewals = 0
         super().__init__(("127.0.0.1", 0), Relay)
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
@@ -119,7 +119,10 @@ class Relay(socketserver.BaseRequestHandler):
                                 self.server.requests += 1
                             elif sock is upstream and msg.get("id") in subscriptions:
                                 subscriptions.remove(msg["id"])
-                                self.server.answers += 1
+                                if msg.get("result") == {"nido_wait_v1": True}:
+                                    self.server.renewals += 1
+                                else:
+                                    self.server.answers += 1
                                 if msg.get("error"):
                                     self.server.errors += 1
                         (self.request if sock is upstream else upstream).sendall(data)
@@ -167,17 +170,30 @@ def two_wallets(root, case, monitor, server, client, core, wallet, confirm, firs
 
     wait("second wallet subscriptions", stable, seconds=15)
     start = time.monotonic()
-    while time.monotonic() - start < 40:
-        assert stable()
+    seconds = int(os.environ.get("NIDO_ELECTRUM_TEST_SECONDS", "40"))
+    assert seconds >= 40
+    report = 0
+    expect_renewals = os.getenv("NIDO_EXPECT_RENEWALS") == "1"
+    while time.monotonic() - start < seconds:
+        # Outstanding requests can momentarily reach zero during renewal.
+        assert stable() or expect_renewals
+        elapsed = time.monotonic() - start
+        if elapsed >= report:
+            print(f"{case} {elapsed:.1f}s: same socket, renewals={monitor.renewals}", flush=True)
+            report += 60
         assert monitor.answers == answers, "unexpected response before pairing"
         assert server("getscanstatus")[0]["state"] == ("scanning" if scanning else "synced")
         time.sleep(.25)
-    print(f"PASS {case}: 40s, same socket, pending subscriptions, no empty replies or errors", flush=True)
+    if expect_renewals:
+        assert monitor.renewals > 0
+    else:
+        assert monitor.renewals == 0
+    print(f"PASS {case}: {seconds}s, same socket, renewals={monitor.renewals}, no empty replies or errors", flush=True)
     if scanning:
         return
     payment = core.pay(wallet("getunusedaddress"), 0.02)
     wait("first wallet still verifies new payments", lambda: confirm(payment))
-    assert stable()
+    wait("pending before pairing", stable, seconds=5)
     second_payment = core.pay(other("getunusedaddress"), 0.03)
     server("importelectrumaccount", [other("getmpk"), "p2wpkh"])
     wait("second wallet SPV", lambda: other("get_tx_status", txid=second_payment)["confirmations"] > 0)

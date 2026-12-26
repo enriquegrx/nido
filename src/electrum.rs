@@ -192,6 +192,8 @@ struct Session<'a> {
 struct PendingSubscription<'a> {
     hash: String,
     id: Value,
+    // Only opt-in clients can distinguish this interim result from a real status.
+    renewable: bool,
     // Cleared on unsubscribe, even before the next notification tick sends its reply.
     waiting: Option<Counted<'a>>,
 }
@@ -361,6 +363,7 @@ impl<'a> Session<'a> {
             "server.peers.subscribe" | "mempool.get_fee_histogram" => Ok(json!([])),
             "server.features" => Ok(json!({
                 "genesis_hash": genesis_block(state.network_kind).block_hash(),
+                "nido_wait_v1":true,
                 "hosts": {"127.0.0.1":{"tcp_port":state.electrum.port}},
                 "protocol_min":"1.4", "protocol_max":"1.4", "hash_function":"sha256",
                 "server_version":concat!("Nido ",env!("CARGO_PKG_VERSION")), "pruning":Value::Null
@@ -509,6 +512,7 @@ impl<'a> Session<'a> {
                     self.pending.push(PendingSubscription {
                         hash: hash.to_owned(),
                         id: id.clone(),
+                        renewable: req["params"][1] == "nido_wait_v1",
                         waiting: Some(Counted::new(&state.electrum.pending)),
                     });
                     return None;
@@ -538,6 +542,14 @@ impl<'a> Session<'a> {
         self.pending.retain(|sub| {
             if sub.waiting.is_none() {
                 messages.push(json!({"jsonrpc":"2.0","id":sub.id,"error":{"code":1,"message":"Subscription cancelled"}}));
+            }
+            // Renew at the next notification tick (3s). Holding many requests
+            // longer drives down aiorpcx concurrency and starves other wallets.
+            // Run even while locked or before the first account is enrolled.
+            // A legacy request must never receive this extension or a false null.
+            if sub.waiting.is_some() && sub.renewable {
+                messages.push(json!({"jsonrpc":"2.0","id":sub.id,"result":{"nido_wait_v1":true}}));
+                return false;
             }
             sub.waiting.is_some()
         });
@@ -909,6 +921,41 @@ mod tests {
                 .all(|m| m["id"] != 4)
         );
         assert_eq!(session.pending.len(), 1);
+        // No real wait: expire only the explicitly opted-in request, leaving
+        // the adjacent legacy request pending on this same connection.
+        let features = session
+            .call(&state, &proofs, "server.features", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(features["nido_wait_v1"], true);
+        let mut extended = subscribe(7, &"11".repeat(32));
+        extended["params"]
+            .as_array_mut()
+            .unwrap()
+            .push(json!("nido_wait_v1"));
+        assert!(
+            session
+                .request(&state, &proofs, &extended, true)
+                .await
+                .is_none()
+        );
+        assert_eq!(state.electrum.client_counts(), (1, 2));
+        assert!(!session.pending[0].renewable);
+        assert!(session.pending[1].renewable);
+        let replies = session.notifications(&state, &proofs).await.unwrap();
+        assert_eq!(
+            replies,
+            vec![json!({"jsonrpc":"2.0","id":7,"result":{"nido_wait_v1":true}})]
+        );
+        assert_eq!(state.electrum.client_counts(), (1, 1));
+        assert_eq!(session.pending[0].id, 4);
+        assert!(
+            session
+                .notifications(&state, &proofs)
+                .await
+                .unwrap()
+                .is_empty()
+        );
         assert!(
             session
                 .call(
