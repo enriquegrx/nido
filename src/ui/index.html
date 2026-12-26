@@ -641,7 +641,7 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
 
 /* Nido 1.2 · session overview */
 #ws5 { overflow-y:auto; overscroll-behavior:contain; grid-template-columns:minmax(0,1fr); align-content:start; }
-.dash-stack, .d-columns, #d-metrics, #d-rates { display:grid; gap:var(--gap); min-width:0; }
+.dash-stack, .d-columns, #d-metrics { display:grid; gap:var(--gap); min-width:0; }
 .dash-stack { grid-template-columns:minmax(0,1fr); }
 .d-columns { grid-template-columns:minmax(0,1.66fr) minmax(312px,1fr); }
 #d-metrics { grid-template-columns:repeat(4,minmax(0,1fr)); }
@@ -683,7 +683,7 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
 #d-report { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:9px 24px; }
 #d-report > div { display:grid; grid-template-columns:9px 1fr; gap:0 7px; align-content:start; }
 #d-report .d-small { grid-column:2; }
-#d-rates { grid-template-columns:repeat(2,minmax(0,1fr)); }
+
 #d-log { max-height:148px; overflow:auto; }
 #d-log > div,.d-store-row { padding:5px 0; display:flex; gap:8px; align-items:center; font-size:13px; }
 .d-store-row i { width:8px;height:8px;border-radius:3px; }
@@ -705,7 +705,7 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
 @media (max-width:1180px) { .d-card { padding:14px; } .d-columns { grid-template-columns:minmax(0,1.5fr) minmax(276px,1fr); } .d-metric { padding:12px; } }
 @media (max-width:900px) { #d-metrics { grid-template-columns:repeat(2,minmax(0,1fr)); } .d-columns { grid-template-columns:minmax(0,1fr); } #d-report {grid-template-columns:1fr;} }
 @media (max-width:760px) { #ws5 {overflow:visible;} .d-heading { flex-wrap:wrap; } .d-card {border-radius:13px;} .top .clock {display:none;} }
-@media (max-width:450px) { .ws button {padding:6px;} .bar {padding:0 7px;gap:6px;} .ws,.rail-tools {gap:4px;} .tray .opt {display:none;} .tray .health {font-size:11px;} #d-rates {grid-template-columns:minmax(0,1fr);} }
+@media (max-width:450px) { .ws button {padding:6px;} .bar {padding:0 7px;gap:6px;} .ws,.rail-tools {gap:4px;} .tray .opt {display:none;} .tray .health {font-size:11px;}  }
 @media (max-width:355px) { .bar .brand { display:none; } .d-metric {padding:10px;} }
 
 .ws button[hidden]{display:none!important}
@@ -799,6 +799,22 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
 @media (max-width:970px) {#p15 .p15-grid {grid-template-columns:minmax(0,1fr)}}
 @media (max-width:760px) {#ws7 {overflow:visible}}
 
+#detail .key.rescan {background:transparent;color:var(--fg-dim);border:1px solid var(--line);font-weight:500}
+#detail .key.rescan:hover {color:var(--accent);border-color:var(--accent)}
+#status16 {cursor:pointer;color:var(--fg);min-width:0;max-width:36vw}
+#status16:hover,.jump16:hover {border-color:var(--accent)}
+#tray-status {white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#pending16 {display:flex;align-items:center;text-align:left;gap:12px;border:1px solid var(--line);background:var(--bg);color:var(--fg);border-radius:12px;padding:12px 16px;cursor:pointer;min-width:0}
+#jump16[hidden],#pending16[hidden],#all16[hidden]{display:none}
+#pending16 b {color:var(--fg-bright);font-size:14px}
+#pending16 .track16 {flex:1;background:var(--muted);height:5px;border-radius:4px;overflow:hidden}
+.track16 i {display:block;background:var(--accent);height:100%}
+#pending16 strong {margin-left:auto;color:var(--accent);font-size:13px}
+#pending16:hover {border-color:var(--accent)}
+#jump16 {display:flex;flex-direction:row;flex-wrap:wrap;gap:8px;align-items:center}
+#jump16 h2 {margin-right:auto;font-size:14px}
+#all16 {margin:8px}
+@media(max-width:680px){#pending16{flex-wrap:wrap;gap:6px;padding:10px}#pending16 .track16{order:3;flex-basis:100%}#jump16 h2{width:100%}}
 </style>
 </head>
 <body>
@@ -806,7 +822,7 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
   <div class="brand"><img id="bar-logo" src="/logo-vacio.png" alt="Nido"><strong aria-hidden="true">Nido</strong></div>
   <div class="ws" id="ws">
     <button data-ws="5" aria-controls="ws5" title="Resumen"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/></svg><span class="n">5</span><span class="t">Resumen</span></button>
-    <button data-ws="1" aria-controls="ws1" title="Wallets"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 8H5a2 2 0 0 1 0-4h13v4M3 6v12a2 2 0 0 0 2 2h15V8m0 4h-5a2 2 0 0 0 0 4h5"/></svg><span class="n">1</span><span class="t">Wallets</span></button>
+    <button data-ws="1" aria-controls="ws1" title="Carteras"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 8H5a2 2 0 0 1 0-4h13v4M3 6v12a2 2 0 0 0 2 2h15V8m0 4h-5a2 2 0 0 0 0 4h5"/></svg><span class="n">1</span><span class="t">Carteras</span></button>
     <button data-ws="2" aria-controls="ws2" title="Nodo"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10"/></svg><span class="n">2</span><span class="t">Nodo</span></button>
     <button data-ws="3" aria-controls="ws3" title="Conexiones"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M9 15l6-6M11 6l1-1a5 5 0 1 1 7 7l-2 2m-4 4-1 1a5 5 0 0 1-7-7l2-2"/></svg><span class="n">3</span><span class="t">Conexiones</span></button>
     <button data-ws="4" aria-controls="ws4" title="Actividad"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12h5l3-9 4 18 3-9h5"/></svg><span class="n">4</span><span class="t">Actividad</span></button>
@@ -831,7 +847,7 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
     <span class="opt stats">Bloque <b id="tray-tip">—</b></span>
     <span class="opt stats"><b id="tray-peers">—</b> peers</span>
     <button class="opt trayb" id="tray-tor" hidden>tor</button>
-    <span class="health"><span class="dot warn" id="tray-dot">●</span><b id="tray-status">…</b></span>
+    <button class="health" id="status16" type="button"><span class="dot warn" id="tray-dot">●</span><b id="tray-status">…</b></button>
   </div>
 </header>
 <template id="chain-art">
@@ -858,6 +874,7 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
 <main class="desk" id="ws5">
   <div class="dash-stack">
     <div id="d-metrics"></div>
+    <button type="button" id="pending16" hidden><b id="reason16"></b><span class="track16" id="track16"><i id="fill16"></i></span><strong id="open16"></strong></button>
     <div class="d-columns">
       <section class="d-card atlas">
         <div class="d-heading"><h2>Mapa de conexiones</h2><div class="d-tabs" id="d-tabs">
@@ -887,8 +904,7 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
       <div class="d-heading"><h2>Diagnóstico local</h2><button class="d-action" id="d-hide">Cerrar</button></div>
       <div id="d-report" role="status"></div>
     </section>
-    <div class="d-columns">
-      <section class="d-card"><div class="d-heading"><h2>Tráfico de red</h2><span class="d-small">Últimos 2 min</span></div><div id="d-rates"></div></section>
+    <div>
       <section class="d-card"><div class="d-heading"><h2>Últimos eventos</h2><span class="d-small">Esta sesión</span></div><div id="d-log"></div></section>
     </div>
     <div class="d-columns">
@@ -917,12 +933,13 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
       <div id="s-flow"></div>
       <div id="s-hint" class="d-small" role="status"></div>
     </section>
+    <section id="jump16" class="d-card"><h2>Accesos a ajustes</h2><button class="key jump16" id="vpn16">VPN ↗</button><button class="key jump16" id="clients16">Clientes locales</button><button class="key jump16" id="disk16">Almacenamiento</button></section>
     <div id="s-body" class="dash-stack"></div>
   </div>
 </main>
 <main class="desk" id="ws1">
   <section class="win master" data-win="detail"><div class="title">Detalle de la wallet</div><div id="detail"></div></section>
-  <section class="win" data-win="list"><div class="title">Mis wallets <span id="wallet-count"></span></div><div id="list"></div></section>
+  <section class="win" data-win="list"><div class="title">Mis carteras <span id="wallet-count"></span></div><button class="key" id="all16" hidden>Ver todas</button><div id="list"></div></section>
   <section class="win" data-win="summary"><div class="title">Estado de Nido</div><div><div class="tor-routes" id="wallet-tor"></div><div id="summary"></div></div></section>
 </main>
 
@@ -1294,6 +1311,7 @@ const BACKGROUND_POLL_MS = 30000;
 const $ = (id) => document.getElementById(id);
 let lang = "es";
 let LOCALE = "es-ES";
+const decimal16=(n,d)=>n.toLocaleString(LOCALE,{minimumFractionDigits:d,maximumFractionDigits:d});
 const num = (n) => Number(n).toLocaleString(LOCALE);
 const el = (tag, cls, text) => {
   const e = document.createElement(tag);
@@ -1892,6 +1910,7 @@ Object.assign(EN, {
   "Ayuda e idioma": "Help and language",
   "Privacidad y Tor": "Privacy and Tor",
   "Red Bitcoin": "Bitcoin network",
+  "Accesos a ajustes":"Settings shortcuts", "Clientes locales":"Local clients", "Ver todas":"Show all", "Carteras":"Wallets",
   "Reescanear todo": "Rescan all",
   "Conexiones": "Connections",
   "Nodo": "Node",
@@ -1962,7 +1981,7 @@ Object.assign(EN, {
   "Nido eliminará el escaneo y el emparejamiento de {name} en esta red. Si también la usas en Sparrow, se borrará su escaneo compartido. Podrás emparejarla de nuevo desde Electrum.": "Nido will remove the scan and pairing for {name} on this network. If you also use it in Sparrow, its shared scan will be deleted. You can pair it again from Electrum.",
   "Estado de las conexiones": "Connection status",
   "Datos de la wallet": "Wallet details",
-  "Mis wallets": "My wallets",
+  "Mis carteras": "My wallets",
   "Estado de Nido": "Nido status",
   "Cadena de bloques": "Blockchain",
   "Instalar al apagar Nido": "Install when quitting Nido",
@@ -2047,8 +2066,11 @@ Object.assign(EN, {
 });
 
 // `es` in the page's language, with each {name} filled from `vars`.
+function terminology16(es) {
+  return es.replace(/\bwallet(s?)\b/gi, (word, plural) => (word[0]==="W"?"Cartera":"cartera")+plural);
+}
 function t(es, vars) {
-  const text = lang === "en" ? EN[es] ?? es : es;
+  const text = lang === "en" ? EN[es] ?? es : terminology16(es);
   return vars ? text.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m)) : text;
 }
 
@@ -2062,7 +2084,7 @@ function translateStatic(node) {
     const key = es.trim();
     if (!(key in EN)) return;
     spanish.set(node, es);
-    node.nodeValue = lang === "en" ? es.replace(key, EN[key]) : es;
+    node.nodeValue = lang === "en" ? es.replace(key, EN[key]) : terminology16(es);
     return;
   }
   if (node.nodeType !== Node.ELEMENT_NODE || node.matches(DRAWN) || node.matches("#fee-status, #fee-quotes, .tor-routes")) return;
@@ -2071,7 +2093,7 @@ function translateStatic(node) {
     const es = kept[attr] ?? node.getAttribute(attr);
     if (es && es in EN) {
       spanishAttrs.set(node, { ...kept, [attr]: es });
-      node.setAttribute(attr, lang === "en" ? EN[es] : es);
+      node.setAttribute(attr, lang === "en" ? EN[es] : terminology16(es));
     }
   }
   // A text with markup inside, such as a step with its bold words, is one text.
@@ -2286,6 +2308,7 @@ function togglePrivate() {
   view.private = !view.private;
   void signal15();
   if (view.private) {
+    pendingOnly16=false;
     clearPeerMonitor(); clearSession12();
     $("toasts")?.replaceChildren();
     view.editing = false;
@@ -2310,6 +2333,7 @@ function updateTitle() {
 }
 
 function setWorkspace(n) {
+  if(n!==1 && pendingOnly16){pendingOnly16=false;renderList();}
   const changed = view.ws !== n;
   if((n===7||n===8)&&view.app&&!view.app.client_policy)return;
   if(changed){
@@ -2714,7 +2738,17 @@ function groupOf(w) {
 // --- renderers ---
 function renderList() {
   const box = $("list");
-  const all = groups();
+  let all = groups();
+  if(pendingOnly16){
+    const waiting=all.filter(g=>g.some(w=>w.state!=="synced"));
+    if(waiting.length){
+      all=waiting;
+      if(!waiting.flat().some(w=>w.wallet===view.selected && w.state!=="synced"))
+        view.selected=waiting.flat().find(w=>w.state!=="synced").wallet;
+    }else pendingOnly16=false;
+  }
+  $("all16").hidden=!pendingOnly16;
+  $("all16").onclick=()=>{pendingOnly16=false;renderWallets();};
   $("wallet-count").textContent = all.length ? `(${all.length})` : "";
   if (!all.length) {
     box.replaceChildren(el("div", "empty", t("Aún no has conectado ninguna wallet.")));
@@ -2737,7 +2771,9 @@ function renderList() {
       el("td", "r", g[0]?.seed_uncertain ? "—" : secret(btc(g[0]?.seed_balance_sat ?? g.reduce((s, w) => s + (w.balance_sat || 0), 0)))),
       el("td", `r ${d.cls || ""}`, d.short),
     );
-    tr.onclick = () => { view.focus[1] = "list"; paintFocus(); select((on ? sel : g[0]).wallet); };
+    tr.tabIndex=0;
+    tr.onkeydown=e=>{if(e.key==="Enter"||e.key===" "){e.preventDefault();e.stopPropagation();tr.click();}};
+    tr.onclick = () => { view.focus[1] = "list"; paintFocus(); select((pendingOnly16 ? g.find(w=>w.state!=="synced") : on ? sel : g[0]).wallet); };
     table.append(tr);
   }
   box.replaceChildren(table);
@@ -2929,6 +2965,50 @@ function headerIssue(chain) {
   }
 }
 
+let pendingOnly16=false;
+function jump16(id){
+  if(view.private||view.locked||view.stopped||window.nidoScreenLocked?.())return;
+  if(id!=="access16")setWorkspace(2);
+  const target=$(id);
+  if(!target)return;
+  const panel=target.closest("details");
+  if(panel)panel.open=true;
+  const focus=target.querySelector("summary,button,input")||target;
+  if(focus.tabIndex<0)focus.tabIndex=-1;
+  focus.focus({preventScroll:true});
+  target.scrollIntoView({block:"center"});
+}
+function status16(o){
+  const button=$("status16"), row=$("pending16");
+  const hidden=view.private||view.locked||view.stopped||window.nidoScreenLocked?.();
+  const waiting=hidden?[]:groups().filter(g=>g.some(w=>w.state!=="synced"));
+  const count=waiting.length;
+  const first=waiting[0]?.find(w=>w.state!=="synced");
+  const scanning=o.label===t("sincronizando") && count;
+  const label=scanning?(count===1?(first.state==="queued"?tx12("Cartera en cola","Wallet queued"):tx12("Escaneando 1 cartera","Scanning 1 wallet")):
+    num(count)+tx12(" carteras pendientes"," wallets pending")):o.label;
+  $("tray-status").textContent=scanning&&matchMedia("(max-width:680px)").matches?
+    num(count)+(count===1?tx12(" pendiente"," pending"):tx12(" pendientes"," pending")):label;
+  button.disabled=!!hidden;
+  button.title=hidden?"":label+" → "+(count?tx12("Carteras","Wallets"):tx12("Nodo","Node"));
+  row.hidden=!count||view.ws!==5;
+  const action=()=>{
+    if(view.private||view.locked||view.stopped||window.nidoScreenLocked?.())return;
+    if(!count){setWorkspace(2);return;}
+    pendingOnly16=count>1;
+    setWorkspace(1);select(first.wallet);
+    const target=$(count>1?"all16":"detail");
+    target.tabIndex=0;target.focus({preventScroll:true});target.scrollIntoView({block:"nearest"});
+  };
+  button.onclick=row.onclick=action;
+  if(row.hidden){$("reason16").textContent="";$("fill16").style.width="0%";return;}
+  const progress=scanning&&count===1&&["scanning","filling"].includes(first.state)&&Number.isFinite(first.progress)&&first.progress>=0&&first.progress<1;
+  const pct=progress?Math.min(99.99,Math.round(first.progress*10000)/100):0;
+  $("reason16").textContent=label+(progress?" · "+num(pct)+tx12(" % de filtros","% of filters"):"");
+  $("track16").hidden=!progress;
+  $("fill16").style.width=pct+"%";
+  $("open16").textContent=(count>1?tx12("Ver pendientes","View pending"):tx12("Ver cartera","View wallet"))+" →";
+}
 function overall() {
   const { chain, wallets } = view;
   if (!chain) return { cls: "bad", label: t("sin conexión"), text: t("No se puede hablar con Nido.") };
@@ -2985,7 +3065,7 @@ function renderSummary() {
   const kv = el("div", "kv");
   kv.append(
     el("span", "", t("saldo total")), el("span", "", `${view.wallets[0]?.combined_uncertain ? "—" : secret(btc(total))} BTC`),
-    el("span", "", "wallets"), el("span", "", num(groups().length)),
+    el("span", "", tx12("Carteras","Wallets")), el("span", "", num(groups().length)),
     el("span", "", t("bloque")), el("span", "", view.chain ? num(view.chain.blocks) : "—"),
     el("span", "", "peers"), peerCount(),
     el("span", "", t("velocidad")), el("span", "", view.download?.rate ? `${bytes(view.download.rate)}/s` : "—"),
@@ -3484,7 +3564,7 @@ function renderNode() {
   const waiting = view.app?.node && waitingForOwnNode();
   const issue = c && headerIssue(c);
   const state = !c ? t("sin conexión") : waiting ? t("Esperando a mi nodo")
-    : issue || (c.initialblockdownload ? t("sincronizando") : t("Al día"));
+    : issue || (c.initialblockdownload ? t("sincronizando") : tx12("Cabeceras al día","Headers synced"));
   const tone = !c || c.header_status === "failed" ? "bad" : waiting || issue || c.initialblockdownload ? "warn" : "ok";
   const height = el("div", "chain-stat chain-main");
   const heading = el("span", "", t("Cadena de bloques"));
@@ -4957,7 +5037,7 @@ function renderBar() {
   $("tray-tip").textContent = c ? num(c.blocks) : "—";
   $("tray-peers").textContent = c && view.peers ? num(view.peers.connected) : "—";
   $("tray-dot").className = `dot ${o.cls === "ok" ? "" : o.cls}`;
-  $("tray-status").textContent = o.label;
+  status16(o);
   renderTorRoutes();
 }
 
@@ -5152,7 +5232,7 @@ $("change-pass").onclick = async () => {
 };
 
 function moveSelection(step) {
-  const all = groups();
+  const all = pendingOnly16?groups().map(g=>g.filter(w=>w.state!=="synced")).filter(g=>g.length):groups();
   if (!all.length) return;
   const i = Math.max(0, all.findIndex((g) => g.includes(selectedWallet())));
   select(all[(i + step + all.length) % all.length][0].wallet);
@@ -5160,7 +5240,7 @@ function moveSelection(step) {
 
 // The next or previous account of the selected wallet.
 function moveAccount(step) {
-  const group = groupOf(selectedWallet());
+  const group = groupOf(selectedWallet()).filter(w=>!pendingOnly16||w.state!=="synced");
   if (group.length < 2) return;
   const i = group.indexOf(selectedWallet());
   select(group[(i + step + group.length) % group.length].wallet);
@@ -5322,7 +5402,7 @@ function renderControls(cfg, encrypted) {
   desktopUI.encrypted = encrypted;
   if (reset) { desktopUI.last = Date.now(); scheduleGuard(); }
   $("guard-summary").textContent = encrypted && cfg.minutes ? cfg.minutes + " min" : "macOS";
-  $("update-version").textContent = "v" + (view.app?.version || "1.5.1");
+  $("update-version").textContent = "v" + (view.app?.version || "1.6.0");
   if (desktopUI.changing) return;
   $("pref-touch").disabled = !encrypted || (!cfg.touch_available && !cfg.touch);
   $("pref-autosleep").disabled = $("pref-minutes").disabled = $("lock-session").disabled = !encrypted;
@@ -5426,7 +5506,7 @@ const world12=[[[],[],[56,57,58,72,74,77,78,79,80,82,83,92,93,94,96,97],[52,55,6
 
 // The overview never contacts an IP or looks up a country remotely.
 const dash = { events:[], prior:null, sample:null, checked:0, serial:0, busy:false, layer:"all", selected:"", zoom:1, help:null, rates:new Map() };
-const tx12 = (es,en) => lang==="en"?en:es;
+const tx12 = (es,en) => lang==="en"?en:terminology16(es);
 const svg12 = (tag, attrs, parent) => {
   const node=document.createElementNS("http://www.w3.org/2000/svg",tag);
   for (const [k,v] of Object.entries(attrs)) node.setAttribute(k,v);
@@ -5437,11 +5517,12 @@ const area12=()=>!dim12() && !!currentPeers();
 const worldPoints=world12[1];
 $("d-land").setAttribute("d",world12[0].map((row,y)=>row.map((x,i)=>i%2?"H"+(4*x)+"v4H"+(4*row[i-1])+"Z":"M"+(4*x)+" "+(4*y)).join("")).join(""));
 function clearSession12(){
+  pendingOnly16=false;$("pending16").hidden=true;$("reason16").textContent="";$("fill16").style.width="0%";
   hide15();extra15.sent=null;
   dash.serial++; dash.checked=0; dash.sample=dash.prior=dash.help=null;
   dash.busy=false; dash.rates.clear(); dash.selected=""; dash.zoom=1;
   dash.events.length=0; dash.mapKey=null;
-  for (const id of ["d-metrics","d-marks","d-flags","d-report","d-rates","d-log","d-quality","d-storage","d-flow","d-route","d-sub","d-total"]) $(id).replaceChildren();
+  for (const id of ["d-metrics","d-marks","d-flags","d-report","d-log","d-quality","d-storage","d-flow","d-route","d-sub","d-total"]) $(id).replaceChildren();
   $("d-diagnosis").hidden=true; $("d-world").setAttribute("viewBox","0 0 880 376");
   clearBackup12();
 }
@@ -5637,19 +5718,17 @@ function healthReport12(p,h){
   add("label",tx12("Alcance","Scope"),tx12("Muestra local de sockets y rutas. No prueba la ausencia de fugas ni inspecciona el contenido de los paquetes.","Local socket and route sample. It cannot prove the absence of leaks and does not inspect packet contents."));
 }
 function bottom12(p,h){
-  const log=$("d-log"), graph=$("d-rates"),quality=$("d-quality"),storage=$("d-storage");
-  log.replaceChildren();graph.replaceChildren();quality.replaceChildren();storage.replaceChildren();
+  const log=$("d-log"), quality=$("d-quality"),storage=$("d-storage");
+  log.replaceChildren();quality.replaceChildren();storage.replaceChildren();
   $("d-total").textContent="";
   if(dim12()) {
-    for (const e of [log,graph,quality,storage])e.append(el("div","d-small",tx12("Contenido oculto","Hidden")));
+    for (const e of [log,quality,storage])e.append(el("div","d-small",tx12("Contenido oculto","Hidden")));
     return;
   }
   for(const item of dash.events) {
     const row=el("div"); row.append(el("span",item.cls,"●"),tx12(item.es,item.en),el("time","",item.time.toLocaleTimeString(LOCALE,{hour:"2-digit",minute:"2-digit"})));
     log.append(row);
   }
-  if(p&&peerMonitor.samples.length)graph.append(peerSeries(peerMonitor.samples,false),peerSeries(peerMonitor.samples,true));
-  else graph.append(el("span","d-small",t("Recogiendo muestras…")));
   for(const c of p?.connections||[]){
     const q=h?.peers?.[c.address], row=el("div","d-pair"), id=el("b");
     const flag=peerFlag(c);
@@ -5679,6 +5758,12 @@ function bottom12(p,h){
 }
 function renderOverview12(){
   document.documentElement.classList.toggle("discreet",view.private);
+  status16(overall());
+  $("vpn16").hidden=$("session-settings").hidden;
+  $("jump16").hidden=!!(view.private||view.locked||window.nidoScreenLocked?.());
+  $("vpn16").onclick=()=>jump16("pref-vpn");
+  $("disk16").onclick=()=>jump16("setting-disk");
+  $("clients16").onclick=()=>jump16("access16");
   $("private-toggle").setAttribute("aria-pressed",view.private);
   if(view.ws!==5||window.nidoScreenLocked?.())return;
   const p=currentPeers(), a=view.app, exit=p&&observedTor?.transport?.source==="arti"?observedTor.transport.active:null;
@@ -5686,7 +5771,7 @@ function renderOverview12(){
   const h=area12()&&Date.now()-dash.checked<35000?dash.sample:null;
   const metrics=$("d-metrics"), synced=view.wallets.filter(w=>w.state==="synced").length;
   const cards=[
-    [tx12("Altura de Bitcoin","Bitcoin height"),p?num(view.chain.blocks):"—",p&&view.chain.header_status==="synced"?t("Al día"):p?t("sincronizando"):t("Sin respuesta"),2],
+    [tx12("Altura de Bitcoin","Bitcoin height"),p?num(view.chain.blocks):"—",p&&view.chain.header_status==="synced"?tx12("Cabeceras al día","Headers synced"):p?t("sincronizando"):t("Sin respuesta"),2],
     [tx12("Peers activos","Active peers"),p?num(p.connected):"—",p&&!view.private?num(new Set(p.connections?.map(c=>c.country).filter(Boolean)).size)+tx12(" países"," countries"):t("Nodos de la red"),2],
     [tx12("Cuentas al día","Accounts synced"),p?secret(synced+" / "+view.wallets.length):"—",etaOverview12(p),1],
     [tx12("Recibido","Received"),p&&!view.private?bytes(view.download?.bytes||0):"—",tx12("Desde el arranque","Since startup"),2]
@@ -5705,7 +5790,7 @@ function etaOverview12(p) {
   if(dash.sample?.scan?.stalled)return tx12("Escaneo sin avance","Scan stalled");
   const values=[...dash.rates.values()].filter(r=>r.eta>0&&Date.now()-r.time<30000);
   if(values.length)return tx12("Filtros · quedan ~","Filters · ~")+duration(Math.max(...values.map(r=>r.eta)));
-  return view.wallets.some(w=>w.state!=="synced")?tx12("Esperando progreso","Waiting for progress"):tx12("Sparrow y Electrum","Sparrow and Electrum");
+  return view.wallets.some(w=>w.state!=="synced")?tx12("Escaneo en curso","Scan in progress"):tx12("Sparrow y Electrum","Sparrow and Electrum");
 }
 async function checkHealth12(force=false){
   if(dim12()||document.hidden||dash.busy||!view.app?.controls||!currentPeers()||(!force&&(![1,2,5,8].includes(view.ws)||Date.now()-dash.checked<15000)))return;
@@ -6146,7 +6231,7 @@ async function search15(text) {
     line15(d,tx12("Confirmaciones","Confirmations"),tx.confirmations==null?"—":num(tx.confirmations));
     if(tx.height!=null)line15(d,tx12("Bloque","Block"),link15(num(tx.height),String(tx.height)));
     if(tx.timestamp)line15(d,tx12("Fecha","Time"),new Date(tx.timestamp*1000).toLocaleString(LOCALE));
-    line15(d,tx12("Comisión","Fee"),tx.fee_sat==null?tx12("Faltan entradas previas","Missing previous inputs"):num(tx.fee_sat)+" sat"+(tx.fee_rate_sat_vb==null?"":" · "+tx.fee_rate_sat_vb.toFixed(2)+" sat/vB"));
+    line15(d,tx12("Comisión","Fee"),tx.fee_sat==null?tx12("Faltan entradas previas","Missing previous inputs"):num(tx.fee_sat)+" sat"+(tx.fee_rate_sat_vb==null?"":" · "+decimal16(tx.fee_rate_sat_vb,2)+" sat/vB"));
     line15(d,tx12("Tamaño virtual","Virtual size"),num(tx.vsize)+" vB");
     for(const id of tx.replaces||[])line15(d,tx12("Sustituye a","Replaces"),link15(id));
     for(const id of tx.replaced_by||[])line15(d,tx12("Sustituida por","Replaced by"),link15(id));
@@ -6250,7 +6335,7 @@ function report15(s){
   const enable=btn15(active?ts("Inicio protegido activo","Protected startup active"):ts("Activar inicio protegido","Enable protected startup"),()=>request15("autonomous",true,
     ts("Se registrará el inicio oculto de Nido y se activará Fortaleza. Nido puede reiniciarse. La VPN se conecta desde su propia aplicación.","Register a hidden login item and enable Fortress. Nido may restart. Connect your VPN using its own app.")),"key",active||!s?.login?.installed||(!cfg.fortress&&a.fortress_compatible===false));
   security.append(enable,mini15(cfg.notifications?ts("Aviso al estar listo activado.","Ready notification enabled."):ts("Para recibir el aviso de nodo listo, activa las notificaciones en Nodo.","Enable notifications in Node to be alerted when ready.")));
-  const access=card15(ts("Clientes locales","Local clients"));
+  const access=card15(ts("Clientes locales","Local clients"));access.id="access16";
   setting15(access,ts("Autorizar por sesión","Approve per session"),"client_lock",cl.enabled,cl.enabled?
     ts("Se restablecerá el acceso normal de los clientes configurados.","Restore normal access for configured clients."):
     ts("Se cerrará el acceso de ambos protocolos. Autoriza cada uno aquí después de cada arranque. Las sesiones de Electrum se desconectarán.","Both protocols will close. Grant each one here after every restart. Electrum sessions will disconnect."),cl.enabled==null);
@@ -6377,7 +6462,7 @@ function trails15(geo,p,frame,exit,hidden) {
     bar.style.flex=String(row.peer+row.tor);
     bar.style.opacity=String(dash.selected===code?1:0.52+(code.charCodeAt(1)%4)/10);
     if(!row.peer)bar.style.background="var(--magenta)";
-    bar.title=geoName12(code)+" · "+pct.toFixed(1)+" %";bar.setAttribute("aria-label",bar.title);share.append(bar);
+    bar.title=geoName12(code)+" · "+decimal16(pct,1)+" %";bar.setAttribute("aria-label",bar.title);share.append(bar);
   }
   if(all){
     svg12("circle",{cx:x,cy:y,r:14,fill:"var(--bg)",stroke:vpn?"var(--green)":"var(--muted)","stroke-width":4},links);
@@ -6389,7 +6474,7 @@ function trails15(geo,p,frame,exit,hidden) {
   }
   const picked=geo.get(dash.selected);
   if(picked){
-    const percent=(100*(picked.peer+picked.tor)/all).toFixed(1);
+    const percent=decimal16(100*(picked.peer+picked.tor)/all,1);
     list.append(mini15(percent+tx12(" % de las conexiones ubicadas en esta vista","% of mapped connections in this view")));
     if(frame){list.append(mini15(tx12("El historial no guarda IP.","History does not retain IPs.")));return;}
     if(picked.peer)for(const peer of (p?.connections||[]).filter(c=>c.country===dash.selected)){

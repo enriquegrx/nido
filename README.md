@@ -5,13 +5,15 @@
 <h1 align="center">Nido</h1>
 
 <p align="center">
-  <strong>Nido 1.5.1 para Sparrow Wallet y Electrum</strong><br>
+  <strong>Nido 1.6.0 para Sparrow Wallet y Electrum</strong><br>
   Un proyecto de <a href="https://semillabitcoin.com">Semilla Bitcoin</a> · <a href="README.en.md">English</a>
 </p>
 
 ---
 
-## Nido 1.5.1 · Propuesta para macOS
+## Nido 1.6.0 · Propuesta para macOS
+
+El estado abre las carteras pendientes. Resumen conserva el mapa y la ruta de red. Sistema enlaza a VPN, clientes y almacenamiento. El tráfico detallado queda en Nodo.
 
 [Cambios de la 1.5.1](docs/nido-1.5.1.md) · Capturas de la serie 1.5.
 

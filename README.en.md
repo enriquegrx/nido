@@ -5,13 +5,15 @@
 <h1 align="center">Nido</h1>
 
 <p align="center">
-  <strong>Nido 1.5.1 for Sparrow Wallet and Electrum.</strong><br>
+  <strong>Nido 1.6.0 for Sparrow Wallet and Electrum.</strong><br>
   A <a href="https://semillabitcoin.com">Semilla Bitcoin</a> project · <a href="README.md">Español</a>
 </p>
 
 ---
 
-## Nido 1.5.1 · macOS contribution
+## Nido 1.6.0 · macOS contribution
+
+Click the status to inspect pending wallets. Overview keeps the map and network path together. System links to VPN, clients and storage. Detailed traffic charts remain in Node.
 
 [1.5.1 changes](docs/nido-1.5.1.md) · Screenshots from the 1.5 series.
 

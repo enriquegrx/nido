@@ -68,9 +68,9 @@ if (!browser) throw Error('Set CHROME_BIN to a Chrome or Chromium executable');
 import { writeFileSync } from 'node:fs';
 
 import { setTimeout as delay } from 'node:timers/promises';
-const cases = [[1,1350,970,'wallets'],[2,1360,1080,'node'],[5,1340,945,""],[5,1280,920,'expanded'],[5,390,844,'mobile'],[5,320,670,'en'],[5,1200,820,'private'],[6,1250,900,'transaction'],[6,390,850,'block'],[7,1300,950,''],[7,390,844,'mobile'],[8,1340,1430,''],[8,320,670,'en'],[8,1000,800,'light']];
+const cases = [[1,1350,970,'wallets'],[2,1360,1080,'node'],[5,1280,820,'pending'],[5,1340,945,""],[5,1280,920,'expanded'],[5,390,844,'mobile'],[5,320,670,'en'],[5,1200,820,'private'],[6,1250,900,'transaction'],[6,390,850,'block'],[7,1300,950,''],[7,390,844,'mobile'],[8,1340,1430,''],[8,320,670,'en'],[8,1000,800,'light']];
 const fixtures = {
- version:'1.5.1',encrypted:true,controls:{minutes:5,touch:true,notifications:true,autosleep:true,touch_available:true,vpn:true,economy:true}, network:'signet', language:'es',locked:false, supervised:true, node_editable:true,encryptable:true,networks:['mainnet','signet','testnet4'],ports:{mainnet:8335,signet:38335,testnet4:48335}, switchable:true,
+ version:'1.6.0',encrypted:true,controls:{minutes:5,touch:true,notifications:true,autosleep:true,touch_available:true,vpn:true,economy:true}, network:'signet', language:'es',locked:false, supervised:true, node_editable:true,encryptable:true,networks:['mainnet','signet','testnet4'],ports:{mainnet:8335,signet:38335,testnet4:48335}, switchable:true,
  clients: {rpc_age_secs:8, electrum_sessions:1, electrum_pending:0, electrum_paired:true},
  electrum:{enabled:true,port:50001},tor:{ chosen:true, level:'all',enabled:true,state:'ready',transport:{source:'arti',state:'ready',active:{exit_countries:{DE:2,FR:1}}}}
 };
@@ -163,6 +163,25 @@ try {
       if(await evaluate('$("geo15").textContent.includes("192.0.2.")'))throw Error("IP address in map history");
     }
     if(tab===8&&await evaluate('!!Array.from($("s-body").querySelectorAll("button")).find(b=>/Abrir Electrum|Open Electrum/.test(b.textContent)&&!b.disabled)'))throw Error("unmounted wallet allowed");
+    if(mode==="pending")await evaluate(`(()=>{
+      const check=(v,m)=>{if(!v)throw Error(m)};
+      check(!$("pending16").hidden&&$("reason16").textContent.includes("99,86"),"scan progress");
+      $("pending16").click();
+      check(view.ws===1&&view.selected==="2","wallet link");
+      setWorkspace(5);
+      view.wallets[0].state="queued";renderOverview12();$("status16").click();
+      check(!$("all16").hidden&&$("list").querySelectorAll("tr").length===2,"filter");
+      $("all16").click();check($("list").querySelectorAll("tr").length===3,"clear filter");
+      setWorkspace(5);view.wallets.forEach(w=>w.state="synced");renderOverview12();
+      check($("pending16").hidden,"clear progress");
+    })()`);
+    if(tab===5&&mode==="private"&&!await evaluate('$("pending16").hidden && !$("reason16").textContent'))throw Error("private scan");
+    if(tab===8&&width===1340)await evaluate(`(()=>{
+      $("clients16").click();if(!$("access16").contains(document.activeElement))throw Error("clients shortcut");
+      $("vpn16").click();if(view.ws!==2||!$("session-settings").open)throw Error("VPN shortcut");
+      setWorkspace(8);$("disk16").click();if(!$("setting-disk").open)throw Error("storage shortcut");
+      setWorkspace(8);
+    })()`);
     console.log('PASS',label);
     if(tab>=6) {
       if(tab===6&&mode==="transaction"){
