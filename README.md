@@ -15,11 +15,11 @@
 
 El estado abre las carteras pendientes. Resumen conserva el mapa y la ruta de red. Sistema enlaza a VPN, clientes y almacenamiento. El tráfico detallado queda en Nodo.
 
-[Cambios de la 1.5.1](docs/nido-1.5.1.md) · Capturas de la serie 1.5.
+[Cambios de la 1.5.1](docs/nido-1.5.1.md) · Capturas de la 1.6.0.
 
 Esta rama reúne mejoras para usar Sparrow y Electrum en el mismo Mac. La versión corresponde a esta propuesta de desarrollo. Las publicaciones oficiales de Semilla Bitcoin mantienen su propio calendario.
 
-![Panel de Nido con el mapa de peers, las salidas Tor y el estado de los clientes](docs/imagenes/1.5/resumen.png)
+![Panel de Nido con el mapa de peers, las salidas Tor y el estado de los clientes](docs/imagenes/1.6/resumen.png)
 
 | Vista | Qué resuelve |
 |---|---|
@@ -28,15 +28,15 @@ Esta rama reúne mejoras para usar Sparrow y Electrum en el mismo Mac. La versi�
 | **Patrimonio · 7** | Agrupa cuentas por dispositivo y cuenta una sola vez cada salida compartida. Incluye calendario, avisos y exportación CSV o Excel XML. |
 | **Sistema · 8** | Reúne datos de la VPN, Tor, permisos por sesión, bóvedas y recursos. Fortaleza y el inicio protegido se activan expresamente. |
 
-![Mapa ampliado con países de los peers y salidas Tor](docs/imagenes/1.5/mapa.png)
+![Mapa ampliado con países de los peers y salidas Tor](docs/imagenes/1.6/mapa.png)
 
 *Capturas con datos simulados. Las líneas representan agrupaciones por país. El origen es simbólico.*
 
-| Nodo · cadena, tráfico y peers | Wallets · saldo y escaneo por cartera |
+| Nodo · cadena, tráfico y peers | Carteras · saldo y escaneo por cartera |
 | --- | --- |
-| [![Red y conexiones del nodo](docs/imagenes/1.5/nodo.png)](docs/imagenes/1.5/nodo.png) | [![Historial y progreso de cada cartera](docs/imagenes/1.5/wallets.png)](docs/imagenes/1.5/wallets.png) |
+| [![Red y conexiones del nodo](docs/imagenes/1.6/nodo.png)](docs/imagenes/1.6/nodo.png) | [![Historial y progreso de cada cartera](docs/imagenes/1.6/wallets.png)](docs/imagenes/1.6/wallets.png) |
 
-[Ver las siete capturas, el motivo de cada cambio y cómo probarlo](docs/nido-1.5.md)
+[Ver las siete capturas, el motivo de cada cambio y cómo probarlo](docs/nido-1.6.md)
 
 [Hallazgos y cambios de esta rama](docs/revision-mejoras.md)
 
@@ -111,12 +111,12 @@ modificado y eliges conservarlo cuando lo pregunte `dpkg`, puedes comparar tu co
 
 ## Resumen y diagnóstico
 
-**Resumen** se abre al entrar en la interfaz. Pulsa **5** para volver al panel. Las teclas **1** a **4** siguen abriendo Wallets, Nodo, Conexiones y Actividad. Con el botón del ojo o la tecla **O** puedes ocultar la información sensible de la ventana.
+**Resumen** se abre al entrar en la interfaz. Pulsa **5** para volver al panel. Las teclas **1** a **4** siguen abriendo Carteras, Nodo, Conexiones y Actividad. Con el botón del ojo o la tecla **O** puedes ocultar la información sensible de la ventana.
 
 - Selecciona una bandera para centrar el mapa en un país y usa **+** para ampliarlo. Puedes filtrar peers y salidas de Tor. Las ubicaciones son aproximadas y se calculan localmente con el atlas de países y la [cartografía de Natural Earth](https://www.naturalearthdata.com/about/terms-of-use/). Una ubicación desconocida no genera ninguna consulta de geolocalización por Internet.
 - **Centro de privacidad → Ejecutar diagnóstico** muestra el estado de la cadena, las conexiones TCP observadas, Tor, el DNS del túnel cuando se puede verificar, los procesos con sockets locales y los montajes FSKit de Sparrow Vault y Electrum Vault. Una muestra puede perder conexiones breves. El estado de la VPN no certifica el recorrido de cada paquete. La configuración de red solo cambia al confirmarlo en Ajustes.
 - Consulta la latencia TCP si macOS la comunica, el tiempo conectado, las reconexiones observadas y la velocidad de los peers que sirven filtros. El almacenamiento se calcula por categoría en la red elegida. Los eventos del panel se conservan en memoria durante la sesión de la ventana.
-- En **Wallets → ¿Por qué no veo mi saldo?** revisa la fecha de inicio, los rangos de direcciones y los bloques pendientes. El historial completo se limita a los rangos revisados. La previsión del tiempo de escaneo necesita varias muestras con avance. Nido puede reintentar un escaneo detenido conservando el progreso y espera si falta la VPN exigida.
+- En **Carteras → ¿Por qué no veo mi saldo?** revisa la fecha de inicio, los rangos de direcciones y los bloques pendientes. El historial completo se limita a los rangos revisados. La previsión del tiempo de escaneo necesita varias muestras con avance. Nido puede reintentar un escaneo detenido conservando el progreso y espera si falta la VPN exigida.
 - En **Nodo → Inicio y seguridad**, la opción de bloqueo al entrar en reposo o bloquear macOS está activada inicialmente para carteras cifradas. Los avisos nativos son opcionales. Informan de cambios de red, escaneos y actualizaciones sin incluir saldos ni identificadores.
 - En **Nodo → Copia cifrada de ajustes** elige una contraseña independiente de 12 caracteres o más y guarda el archivo `.nido` en Descargas. **Verificar y consultar** permite comprobar la copia y leer los ajustes para volver a aplicarlos manualmente. Cubre la red actual, nodos guardados, puertos, Tor, VPN y preferencias de la ventana. Excluye las carteras, claves, contraseñas y autorizaciones de macOS. Guarda la contraseña por separado.
 
@@ -141,10 +141,10 @@ En **Nodo → Actualizaciones firmadas** puedes consultar el canal, activar las 
 ## Conexiones y estado
 
 Abre **Conexiones** con la tecla **3**. Puedes usar Sparrow y Electrum a la vez.
-El panel separa la actividad de los clientes del progreso de cada escaneo en **Wallets** (tecla **1**).
+El panel separa la actividad de los clientes del progreso de cada escaneo en **Carteras** (tecla **1**).
 
 - **Sparrow · RPC** muestra la última consulta de un cliente compatible con Bitcoin Core. Se considera reciente durante 60 segundos. El protocolo no identifica de forma fiable a la aplicación. La interfaz de Nido queda fuera del recuento.
-- **Electrum** indica si el servidor local está activo, cuántas sesiones han negociado el protocolo y si hay alguna cuenta emparejada. Si hay consultas pendientes, revisa el escaneo en Wallets.
+- **Electrum** indica si el servidor local está activo, cuántas sesiones han negociado el protocolo y si hay alguna cuenta emparejada. Si hay consultas pendientes, revisa el escaneo en Carteras.
 - **Tor** distingue entre estar listo y tener conexiones activas. En **Nodo** (tecla **2**) puedes ver las salidas observadas.
 - **VPN** indica el estado en macOS y avisa si se observan conexiones TCP de Nido fuera del túnel. Es una muestra puntual. El bloqueo de las conexiones externas se configura por separado en **Inicio y seguridad**.
 
@@ -152,7 +152,7 @@ En macOS, cerrar la ventana con la X deja Nido en la barra superior. El icono ve
 
 Para iniciar Nido en segundo plano al entrar en macOS, el agente de inicio del usuario puede ejecutar `/usr/bin/open -gj /Applications/Nido.app --args --start-hidden`. El icono permanece disponible. Si las carteras están cifradas, se mantienen bloqueadas hasta introducir la contraseña en la ventana de Nido. El inicio normal desde Finder sigue abriendo la ventana.
 
-**Nodo** muestra la altura y el estado de la cadena en la franja superior. La lista de conexiones incluye el país aproximado de cada IP cuando figura en la base local. Estos países también aparecen junto al número de peers en **Wallets → Estado de Nido**. Cambian al actualizarse las conexiones y se ocultan en la vista privada. Las banderas de Tor indican las salidas y se muestran por separado.
+**Nodo** muestra la altura y el estado de la cadena en la franja superior. La lista de conexiones incluye el país aproximado de cada IP cuando figura en la base local. Estos países también aparecen junto al número de peers en **Carteras → Estado de Nido**. Cambian al actualizarse las conexiones y se ocultan en la vista privada. Las banderas de Tor indican las salidas y se muestran por separado.
 
 En el detalle de una cartera, **Reescanear todo** lleva la tecla **R** en un recuadro. La tecla **4** abre **Actividad** y la tecla **T** cambia el tema. El tema Nido se utiliza en instalaciones nuevas. Las preferencias de tema anteriores se conservan.
 
@@ -186,7 +186,7 @@ claves privadas y firma las transacciones.
    y pégala en Nido. Usa el tipo de dirección que muestra Electrum. Nido reconoce las cuentas
    SegWit por el prefijo de su clave y asume Legacy para `xpub` o `tpub` si dejas la selección automática.
 3. Pulsa **Verificar primera dirección**. En la pestaña **Direcciones** de Electrum, coteja la dirección de recepción del índice 0 de esa cuenta. Si coincide, marca la confirmación y pulsa **Emparejar cuenta e iniciar escaneo**. Nido escanea las ramas de recepción y cambio. Puedes consultar el
-   progreso en el escritorio **1 → Wallets**. Para cuentas antiguas, espera a que termine el escaneo.
+   progreso en el escritorio **1 → Carteras**. Para cuentas antiguas, espera a que termine el escaneo.
 4. En Electrum, abre **Herramientas → Red → Servidor**, selecciona **Conectar solo a un único
    servidor** e introduce la dirección que muestra Nido, por ejemplo `127.0.0.1:50001:t` en
    mainnet. La `t` indica TCP local. El puerto es independiente del RPC de Sparrow.
@@ -196,7 +196,7 @@ claves públicas admitidas son `xpub`, `ypub`, `zpub` y, en redes de prueba, `tp
 `vpub`. Repite el emparejamiento para cada cuenta. Las carteras multifirma, 2FA, Lightning,
 las claves del Electrum antiguo y las listas de direcciones sueltas quedan fuera de esta
 implementación. Si una cuenta tiene direcciones más allá del intervalo escaneado, amplía el
-rango de esa cuenta en **Wallets**. El servidor solo acepta conexiones de bucle local de este
+rango de esa cuenta en **Carteras**. El servidor solo acepta conexiones de bucle local de este
 equipo. Las aplicaciones locales pueden consultar las cuentas emparejadas mientras el servidor
 esté activo y Nido esté desbloqueado. En el modo **Solo mi nodo**, si tu nodo podado ya descartó
 el bloque de un pago antiguo, Nido no podrá entregar a Electrum la prueba de inclusión de ese pago.

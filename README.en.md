@@ -15,11 +15,11 @@
 
 Click the status to inspect pending wallets. Overview keeps the map and network path together. System links to VPN, clients and storage. Detailed traffic charts remain in Node.
 
-[1.5.1 changes](docs/nido-1.5.1.md) · Screenshots from the 1.5 series.
+[1.5.1 changes](docs/nido-1.5.1.md) · Screenshots from 1.6.0.
 
 This development branch brings Sparrow and Electrum together on one Mac. The version identifies this contribution. Semilla Bitcoin publishes its own releases separately.
 
-![Nido overview with peer countries, Tor exits and client status](docs/imagenes/1.5/resumen.png)
+![Nido overview with peer countries, Tor exits and client status](docs/imagenes/1.6/resumen.png)
 
 | View | Why it matters |
 |---|---|
@@ -28,15 +28,15 @@ This development branch brings Sparrow and Electrum together on one Mac. The ver
 | **Portfolio · 7** | Group accounts by device, count shared outputs once, browse the calendar and export CSV or Excel XML. |
 | **System · 8** | Check VPN and Tor, manage per-session protocol grants, check vaults and monitor resources. Fortress and protected startup are opt-in. |
 
-![Expanded peer and Tor exit map](docs/imagenes/1.5/mapa.png)
+![Expanded peer and Tor exit map](docs/imagenes/1.6/mapa.png)
 
 *These images use simulated data. Routes are grouped by country and the origin is symbolic.*
 
 | Node · chain, traffic and peers | Wallets · balance and scan progress |
 | --- | --- |
-| [![Node and peer connections](docs/imagenes/1.5/nodo.png)](docs/imagenes/1.5/nodo.png) | [![Wallet history and scan status](docs/imagenes/1.5/wallets.png)](docs/imagenes/1.5/wallets.png) |
+| [![Node and peer connections](docs/imagenes/1.6/nodo.png)](docs/imagenes/1.6/nodo.png) | [![Wallet history and scan status](docs/imagenes/1.6/wallets.png)](docs/imagenes/1.6/wallets.png) |
 
-[Seven screenshots, design rationale and testing instructions in Spanish](docs/nido-1.5.md)
+[Seven screenshots, design rationale and testing instructions in Spanish](docs/nido-1.6.md)
 
 [Audit findings and changes on this branch (Spanish)](docs/revision-mejoras.md)
 
