@@ -225,6 +225,17 @@ impl Accounts {
         }
     }
 
+    // Electrum shares one connection across wallets. A subscription error
+    // disconnects all of them. A null result would instead assert empty history.
+    // Only defer valid individual subscriptions, under the existing session cap.
+    fn subscription(&self, hash: &str) -> Result<&Snapshot> {
+        if self.failed.is_some() {
+            return self.script(hash);
+        }
+        self.script(hash)
+            .map_err(|_| Waiting("Check Electrum pairing and address ranges").into())
+    }
+
     fn script(&self, hash: &str) -> Result<&Snapshot> {
         self.ready
             .iter()
@@ -411,10 +422,12 @@ impl<'a> Session<'a> {
                     bail!("Subscription limit reached");
                 }
                 let accounts = accounts(state, proofs).await?;
-                let answer = accounts
-                    .script(hash)?
-                    .query(hash, method)
-                    .map_err(|e| anyhow!(e))?;
+                let snapshot = if subscribe {
+                    accounts.subscription(hash)?
+                } else {
+                    accounts.script(hash)?
+                };
+                let answer = snapshot.query(hash, method).map_err(|e| anyhow!(e))?;
                 if subscribe {
                     self.scripts.insert(hash.to_owned(), answer.clone());
                 }
@@ -549,7 +562,7 @@ impl<'a> Session<'a> {
                 }
             }
             for sub in std::mem::take(&mut self.pending) {
-                let result = accounts.script(&sub.hash).and_then(|s| {
+                let result = accounts.subscription(&sub.hash).and_then(|s| {
                     s.query(&sub.hash, "blockchain.scripthash.subscribe")
                         .map_err(|e| anyhow!(e))
                 });
@@ -884,9 +897,44 @@ mod tests {
         assert!(session.scripts.contains_key(&a) && session.scripts.contains_key(&b));
         let unknown = session
             .request(&state, &proofs, &subscribe(4, &"00".repeat(32)), true)
-            .await
-            .unwrap();
-        assert!(unknown["error"].is_object());
+            .await;
+        assert!(unknown.is_none());
+        assert_eq!(state.electrum.client_counts(), (1, 1));
+        assert!(
+            session
+                .notifications(&state, &proofs)
+                .await
+                .unwrap()
+                .iter()
+                .all(|m| m["id"] != 4)
+        );
+        assert_eq!(session.pending.len(), 1);
+        assert!(
+            session
+                .call(
+                    &state,
+                    &proofs,
+                    "blockchain.scripthash.get_history",
+                    &json!(["00".repeat(32)])
+                )
+                .await
+                .is_err()
+        );
+        assert!(
+            session
+                .request(&state, &proofs, &subscribe(5, "invalid"), true)
+                .await
+                .unwrap()["error"]
+                .is_object()
+        );
+        assert!(
+            session
+                .request(&state, &proofs, &subscribe(6, &"00".repeat(32)), false)
+                .await
+                .unwrap()["error"]
+                .is_object()
+        );
+        assert!(session.scripts.contains_key(&a) && session.scripts.contains_key(&b));
         assert!(!session.close);
     }
 

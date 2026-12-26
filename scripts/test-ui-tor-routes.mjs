@@ -73,6 +73,10 @@ async function testInBrowser() {
     await update(route({ DE: 2 }), { clients: { rpc_age_secs: 60, electrum_pending: 1 } });
     assert(node('electrum-pair').open && node('status-bolt').textContent.includes('Consultas en espera') &&
       node('status-rpc').textContent.includes('RPC inactivo'), 'paused session or stale activity shown as current');
+    await update(route({ DE: 2 }), { multiple: true, complete: true, clients: { electrum_pending: 30 } });
+    assert(node('status-bolt').textContent.includes('cuentas emparejadas y sus rangos'), 'missing coverage warning');
+    await update(route({ DE: 2 }), { multiple: true, clients: { electrum_pending: 30 } });
+    assert(!node('status-bolt').textContent.includes('sus rangos'), 'normal scan misreported as unpaired');
     await update(route({ DE: 2 }), { clients: { rpc_age_secs: null, electrum_paired: false } });
     assert(node('status-rpc').textContent.includes('Sin actividad') && node('status-bolt').textContent.includes('Sin emparejar') &&
       node('electrum-pair').open, 'missing pairing was not clearly reported');
@@ -232,7 +236,7 @@ const server = createServer(async (req, res) => {
         const result = [
           { ...row, wallet: 'personal', name: 'Personal', account: 0 },
           { ...row, wallet: 'core', name: 'Sparrow', electrum: false },
-          { ...row, wallet: 'savings', name: 'Ahorro', account: 1, state: 'scanning', progress: 0.32, height: 40 },
+          { ...row, wallet: 'savings', name: 'Ahorro', account: 1, state: fixture.complete ? 'synced' : 'scanning', progress: 0.32, height: 40 },
         ];
         if (fixture.added) result.push({ ...row, wallet: 'third', name: fixture.added });
         res.end(JSON.stringify({ id, result }));

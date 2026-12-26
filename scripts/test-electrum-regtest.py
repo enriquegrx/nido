@@ -8,7 +8,10 @@ import os
 from pathlib import Path
 import secrets
 import shutil
+import select
 import socket
+import socketserver
+import threading
 import subprocess
 import sys
 import tempfile
@@ -76,9 +79,117 @@ def launch(args, path, env):
                     proc.wait()
 
 
-def run(root, electrum_bin):
+class Monitor(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+
+    def __init__(self, port):
+        self.target = ("127.0.0.1", port)
+        self.opens = self.closes = self.errors = self.answers = self.requests = 0
+        super().__init__(("127.0.0.1", 0), Relay)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def __exit__(self, *args):
+        self.shutdown()
+        self.server_close()
+
+
+class Relay(socketserver.BaseRequestHandler):
+    def handle(self):
+        try:
+            upstream = socket.create_connection(self.server.target, timeout=1)
+        except OSError:
+            return
+        with upstream:
+            upstream.settimeout(None)
+            self.server.opens += 1
+            buffers = {upstream: b"", self.request: b""}
+            subscriptions = set()
+            try:
+                while True:
+                    for sock in select.select(list(buffers), [], [], 120)[0]:
+                        data = sock.recv(65536)
+                        if not data:
+                            return
+                        buffers[sock] += data
+                        while b"\n" in buffers[sock]:
+                            line, buffers[sock] = buffers[sock].split(b"\n", 1)
+                            msg = json.loads(line)
+                            if sock is self.request and msg.get("method") == "blockchain.scripthash.subscribe":
+                                subscriptions.add(msg["id"])
+                                self.server.requests += 1
+                            elif sock is upstream and msg.get("id") in subscriptions:
+                                subscriptions.remove(msg["id"])
+                                self.server.answers += 1
+                                if msg.get("error"):
+                                    self.server.errors += 1
+                        (self.request if sock is upstream else upstream).sendall(data)
+            except OSError:
+                pass
+            finally:
+                self.server.closes += 1
+
+
+def two_wallets(root, case, monitor, server, client, core, wallet, confirm, first, nido):
+    """Two wallets in the same Electrum daemon must share a usable connection."""
+    def clients():
+        return server("getappinfo")["clients"]
+
+    scanning = case == "scanning"
+    if scanning:
+        # Debug-only hook freezes real filter processing while RPC stays responsive.
+        wait("scan held", lambda: any("el escaneo compartido se detiene" in p.read_text()
+                                      for p in (root / "nido").rglob("*.log")), process=nido)
+        wait("initial subscriptions queued", lambda: clients()["electrum_pending"] > 0)
+    else:
+        wait("initial SPV payment", lambda: confirm(first))
+        wait("initial subscriptions answered", lambda: not clients()["electrum_pending"])
+    other_path = str(root / "second")
+
+    def other(method, **params):
+        return client(method, {"wallet_path": other_path, **params})
+
+    other("create", seed_type="segwit", encrypt_file=False)
+    assert clients()["electrum_sessions"] == 1
+    assert len(server("getscanstatus")) == 1
+    opened, closed = monitor.opens, monitor.closes
+    answers, errors = monitor.answers, monitor.errors
+    pending = clients()["electrum_pending"]
+    requests = monitor.requests
+    other("load_wallet")
+    assert len(client("list_wallets")) == 2
+
+    def stable():
+        assert (monitor.opens, monitor.closes) == (opened, closed), "shared socket reconnected"
+        assert monitor.errors == errors, "subscription rejected"
+        current = clients()
+        assert current["electrum_sessions"] == 1 and current["electrum_paired"]
+        return current["electrum_pending"] > pending and monitor.requests > requests
+
+    wait("second wallet subscriptions", stable, seconds=15)
+    start = time.monotonic()
+    while time.monotonic() - start < 40:
+        assert stable()
+        assert monitor.answers == answers, "unexpected response before pairing"
+        assert server("getscanstatus")[0]["state"] == ("scanning" if scanning else "synced")
+        time.sleep(.25)
+    print(f"PASS {case}: 40s, same socket, pending subscriptions, no empty replies or errors", flush=True)
+    if scanning:
+        return
+    payment = core.pay(wallet("getunusedaddress"), 0.02)
+    wait("first wallet still verifies new payments", lambda: confirm(payment))
+    assert stable()
+    second_payment = core.pay(other("getunusedaddress"), 0.03)
+    server("importelectrumaccount", [other("getmpk"), "p2wpkh"])
+    wait("second wallet SPV", lambda: other("get_tx_status", txid=second_payment)["confirmations"] > 0)
+    wait("no outstanding subscriptions", lambda: not clients()["electrum_pending"])
+    assert Decimal(other("getbalance")["confirmed"]) == Decimal("0.03")
+    assert (monitor.opens, monitor.closes, monitor.errors) == (opened, closed, errors)
+    print("PASS first wallet received during wait, second caught up on pairing without reconnect", flush=True)
+
+
+def run(root, electrum_bin, case, stack):
     core_rpc, core_p2p, bridge_port, nido_port, electrum_rpc = allocate_ports(5)
-    password = secrets.token_urlsafe(24)
+    password = "t" + secrets.token_urlsafe(24)
     env = {**os.environ, "HOME": str(root), "XDG_CONFIG_HOME": str(root / "config"),
            "XDG_DATA_HOME": str(root / "data"), "XDG_CACHE_HOME": str(root / "cache"),
            "LOCALAPPDATA": str(root / "app-data"), "NIDO_RPC_PASSWORD": password,
@@ -108,6 +219,12 @@ def run(root, electrum_bin):
     client_cmd = [electrum_bin, "daemon", "--regtest", "--oneserver", "--server", f"127.0.0.1:{bridge_port}:t",
                   "--noonion", "--proxy", "none", "--rpcsock", "tcp", "--rpcport", str(electrum_rpc),
                   "--rpcuser", "test", "--rpcpassword", password, "-D", config]
+
+    if case != "standard":
+        monitor = stack.enter_context(Monitor(bridge_port))
+        client_cmd[client_cmd.index("--server") + 1] = f"127.0.0.1:{monitor.server_address[1]}:t"
+        if case == "scanning":
+            env["NIDO_TEST_HOLD_AT"] = "50"
 
     def wallet(method, **options):
         return client(method, {"wallet_path": wallet_file, **options})
@@ -141,6 +258,9 @@ def run(root, electrum_bin):
                 assert server("listwallets") == [] and server("getscanstatus") == []
                 print("PASS first receiving address matches Electrum before any wallet is paired", flush=True)
                 server("importelectrumaccount", [master, "p2wpkh"])
+                if case != "standard":
+                    two_wallets(root, case, monitor, server, client, core, wallet, confirm, first, nido)
+                    return
                 wait("Nido watch-only recovery", lambda: any(w["state"] == "synced" for w in server("getscanstatus")), process=nido)
                 wait("historical transaction confirmed by Electrum SPV", lambda: confirm(first), process=electrum)
                 assert balance() == 12_500_000
@@ -253,5 +373,8 @@ if __name__ == "__main__":
     executable = os.environ.get("ELECTRUM_BIN") or shutil.which("electrum")
     if not executable:
         sys.exit("Set ELECTRUM_BIN to the Electrum desktop executable for the regtest scenario.")
-    with tempfile.TemporaryDirectory(prefix="nido-electrum-regtest-") as temp:
-        run(Path(temp), executable)
+    for scenario in ("standard", "ready", "scanning"):
+        if os.getenv("NIDO_CASE", scenario) != scenario:
+            continue
+        with tempfile.TemporaryDirectory(prefix="nido-electrum-regtest-") as temp, contextlib.ExitStack() as stack:
+            run(Path(temp), executable, scenario, stack)

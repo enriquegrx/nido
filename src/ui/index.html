@@ -3156,7 +3156,14 @@ function bridgeStatus(bridge, clients) {
   const n = clients.electrum_sessions;
   const sessions = n === 1 ? t("1 sesión") : t("{n} sesiones", { n: num(n) });
   if (!clients.electrum_paired) return ["warn", t("Sin emparejar"), sessions + " · " + t("Añade tu cuenta abajo")];
-  if (clients.electrum_pending > 0) return ["warn", sessions, t("Consultas en espera")];
+  if (clients.electrum_pending > 0) {
+    const paired = view.wallets.filter(w=>w.electrum);
+    if (!view.private && paired.length && paired.every(w=>w.state==="synced")) {
+      return ["warn", sessions, tx12("Consultas en espera. Revisa las cuentas emparejadas y sus rangos.",
+        "Requests pending. Check paired accounts and their address ranges.")];
+    }
+    return ["warn", sessions, t("Consultas en espera")];
+  }
   const paired = view.wallets.filter(w => w.electrum).length;
   return [n ? "ok" : "label", n ? sessions : t("Sin sesiones"),
     paired && !view.private ? pairedLabel(paired) : t("Al menos una cuenta emparejada")];
