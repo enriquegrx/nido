@@ -22,9 +22,10 @@ use bdk_wallet::{ChangeSet, KeychainKind, Wallet};
 use tokio::sync::Mutex;
 
 use crate::tor_p2p::TorP2p;
+use crate::wallet_scan::{DescriptorRange, ScanRanges, WalletScan};
+
 #[cfg(test)]
-use crate::wallet_scan::DescriptorRange;
-use crate::wallet_scan::{ScanRanges, WalletScan};
+pub(crate) const TEST_RANGES: ScanRanges = [DescriptorRange { start: 0, end: 9 }; 2];
 
 /// Blocks a scan resumes below a saved tip, in case that tip was reorganized away.
 const REORG_DEPTH: usize = 7;
@@ -67,9 +68,20 @@ impl CombinedOutputs {
                 self.uncertain = true;
             }
         }
-        if let ChainPosition::Confirmed { anchor, transitively: None } = tx.chain_position {
-            let block = (anchor.block_id.height, anchor.block_id.hash, anchor.confirmation_time);
-            self.uncertain |= self.confirmed.insert(id, block).is_some_and(|old| old != block);
+        if let ChainPosition::Confirmed {
+            anchor,
+            transitively: None,
+        } = tx.chain_position
+        {
+            let block = (
+                anchor.block_id.height,
+                anchor.block_id.hash,
+                anchor.confirmation_time,
+            );
+            self.uncertain |= self
+                .confirmed
+                .insert(id, block)
+                .is_some_and(|old| old != block);
         }
     }
 
@@ -320,15 +332,34 @@ struct Persist {
 }
 
 impl Engine {
-    /// Build the wallet from the external/change descriptors, loading its saved state if
-    /// there is one that covers `start_cp`, else recovering from `start_cp` (a birthday
-    /// checkpoint, or genesis) with the imported range of each keychain.
+    #[cfg(test)]
     pub fn open(
         external: &str,
         change: &str,
         network: Network,
         start_cp: HashCheckpoint,
         ranges: ScanRanges,
+        data_dir: Option<&Path>,
+        link: Arc<ScanLink>,
+    ) -> Result<Engine> {
+        Self::open_with_start(
+            external, change, network, start_cp, ranges, None, data_dir, link,
+        )
+    }
+
+    /// Build the wallet from the external/change descriptors, loading its saved state if
+    /// there is one that covers `start_cp`, else recovering from `start_cp` (a birthday
+    /// checkpoint, or genesis), checking the addresses in `ranges`. A saved state that
+    /// checked fewer addresses than `ranges` is scanned again from its own start:
+    /// `saved_start`, the checkpoint at that height, when `start_cp` is later.
+    #[allow(clippy::too_many_arguments)]
+    pub fn open_with_start(
+        external: &str,
+        change: &str,
+        network: Network,
+        start_cp: HashCheckpoint,
+        ranges: ScanRanges,
+        saved_start: Option<HashCheckpoint>,
         data_dir: Option<&Path>,
         link: Arc<ScanLink>,
     ) -> Result<Engine> {
@@ -343,51 +374,26 @@ impl Engine {
         // and recover from the new start instead.
         let persisted_start = persist_path.as_deref().and_then(read_start_height);
         let mut resume = persist_path.as_ref().is_some_and(|p| p.exists());
-        // A pre-range checkpoint or an expanded interval has unexamined history. Keep the
-        // BDK graph, including known transactions, but replay the filters from the birthday.
-        let old_ranges = persist_path
-            .as_deref()
-            .and_then(read_meta)
-            .and_then(|meta| {
-                serde_json::from_value::<ScanRanges>(meta.get("ranges")?.clone()).ok()
-            });
-        let replay = resume
-            && !old_ranges.is_some_and(|old| old.into_iter().zip(ranges).all(|(a, b)| a.covers(b)));
-        let start_cp = if replay && persisted_start.is_none_or(|h| h < start_cp.height) {
-            // A repeated "now" can resolve later than the original birthday. Old files only
-            // store its height, so use a known earlier checkpoint when its hash is unknown.
-            crate::headers::floor_checkpoint(external, network)
-        } else {
-            start_cp
-        };
         let requested = start_cp.height;
-        if !replay && persisted_start.is_some_and(|h| needs_rescan(h, requested)) {
+        if persisted_start.is_some_and(|h| needs_rescan(h, requested)) {
             resume = false;
         }
         // A pass stopped halfway: the saved wallet holds what it applied, the checkpoint
         // where it was. Dropped with the state it belongs to.
-        let checkpoint = if resume && !replay {
+        let checkpoint = if resume {
             persist_path.as_deref().and_then(read_checkpoint)
         } else {
             None
         };
         // One that cannot be read says the wallet was in a pass without saying where: recover it.
-        if resume
-            && !replay
-            && checkpoint.is_none()
-            && persist_path.as_deref().is_some_and(has_checkpoint)
-        {
+        if resume && checkpoint.is_none() && persist_path.as_deref().is_some_and(has_checkpoint) {
             tracing::info!("punto de control ilegible en el estado guardado; recupero de cero");
             resume = false;
         }
         // A wallet saved while filling its stretch below the shared scan lacks part of
         // that stretch, and spends in later blocks of outputs from it: recover it again, or go
         // on from the fill's checkpoint, checking every filter from there up to the tip.
-        if resume
-            && !replay
-            && checkpoint.is_none()
-            && persist_path.as_deref().is_some_and(read_gap_pending)
-        {
+        if resume && checkpoint.is_none() && persist_path.as_deref().is_some_and(read_gap_pending) {
             tracing::info!("relleno sin terminar en el estado guardado; recupero de cero");
             resume = false;
         }
@@ -419,15 +425,38 @@ impl Engine {
         }
         // A loaded state keeps its original start; a state from before start heights were
         // recorded is assumed to cover the requested start.
-        let start_height = if loaded && !replay {
+        let mut start_height = if loaded {
             persisted_start.unwrap_or(requested)
         } else {
             requested
         };
+        // A 0.1.3 sidecar lacks range information. A malformed sidecar or range
+        // does not prove coverage, so retain the graph and replay its filters.
+        let covered = persist_path.as_deref().filter(|_| loaded).and_then(|path| {
+            let meta = read_meta(path)?;
+            match meta.get("ranges") {
+                Some(ranges) => parse_ranges(ranges),
+                None => Some(ranges_before_0_1_4(&wallet)),
+            }
+        });
+        let replay = loaded && !covered.is_some_and(|c| crate::wallet_scan::covers(c, ranges));
+        let ranges = covered.map_or(ranges, |c| crate::wallet_scan::union(c, ranges));
+        let mut start_cp = start_cp;
+        if replay {
+            start_cp = if persisted_start.is_none() {
+                crate::headers::floor_checkpoint(external, network)
+            } else {
+                replay_from(&wallet, start_cp, start_height, saved_start)
+            };
+            start_height = start_cp.height;
+            tracing::info!(
+                "más direcciones que las comprobadas; compruebo de nuevo desde la altura {start_height}"
+            );
+        }
         // A wallet that starts a recovery is marked as in a pass from the start, with nothing
         // checked yet: stopped before its first checkpoint, it recovers again, rather than
         // being loaded as a wallet synced before.
-        let saved = match saved.filter(|_| loaded) {
+        let saved = match saved.filter(|_| loaded && !replay) {
             None if (!loaded || replay) && persist_path.is_some() => Some(SavedScan {
                 next: start_cp.height,
                 blocks: Vec::new(),
@@ -484,7 +513,7 @@ impl Engine {
             }
             None => start_cp,
         };
-        let recovering = !loaded || saved.as_ref().is_some_and(|s| s.recovering);
+        let recovering = !loaded || replay || saved.as_ref().is_some_and(|s| s.recovering);
 
         Ok(Engine {
             wallet: Arc::new(Mutex::new(wallet)),
@@ -576,6 +605,10 @@ impl Engine {
             .list_output()
             .map(|o| o.outpoint)
             .collect()
+    }
+
+    pub fn change(&self) -> &str {
+        self.descriptors.1
     }
 
     pub fn ranges(&self) -> ScanRanges {
@@ -1629,7 +1662,77 @@ fn read_start_height(path: &Path) -> Option<u32> {
     read_meta(path)?
         .get("start_height")?
         .as_u64()
-        .map(|h| h as u32)
+        .and_then(|h| u32::try_from(h).ok())
+}
+
+/// The start height saved for the wallet of `external` in `data_dir`, if it has a state.
+pub fn saved_start_height(data_dir: &Path, external: &str) -> Option<u32> {
+    read_start_height(&data_dir.join(format!("{}.json", wallet_key(external))))
+}
+
+/// The addresses of each keychain the saved state checked, if its meta says.
+#[cfg(test)]
+fn read_ranges(path: &Path) -> Option<ScanRanges> {
+    parse_ranges(read_meta(path)?.get("ranges")?)
+}
+
+fn parse_ranges(ranges: &serde_json::Value) -> Option<ScanRanges> {
+    // Earlier Nido desktop builds used [{start,end},{start,end}]. Read
+    // both formats and normalize on the next atomic metadata write.
+    if ranges.is_array() {
+        let pair: ScanRanges = serde_json::from_value(ranges.clone()).ok()?;
+        return pair
+            .iter()
+            .all(|r| r.start <= r.end && r.end <= DescriptorRange::MAX_INDEX)
+            .then_some(pair);
+    }
+    let range = |key: &str| DescriptorRange::from_value(ranges.get(key)?).ok();
+    Some([range("external")?, range("internal")?])
+}
+
+/// Addresses Nido 0.1.3 checked of each keychain, as a wallet it saved is taken to cover:
+/// its recovery 1000 past the last revealed one (none, for a wallet it imported: 0 to 999),
+/// and then the revealed ones and their lookahead. Taken as `[0, 1000]` at least, Core's
+/// range for the 1000 Sparrow asks for, so the import of every Sparrow wallet does not
+/// check them all again for one address.
+fn ranges_before_0_1_4(wallet: &Wallet) -> ScanRanges {
+    let index = wallet.spk_index();
+    [KeychainKind::External, KeychainKind::Internal].map(|keychain| {
+        let revealed = index
+            .last_revealed_index(keychain)
+            .map_or(0, |last| last.saturating_add(index.lookahead()));
+        DescriptorRange {
+            start: 0,
+            end: revealed.clamp(DescriptorRange::DEFAULT.end, DescriptorRange::MAX_INDEX),
+        }
+    })
+}
+
+/// Where a loaded state is checked again from: its own start. `start_cp` if at it, else the
+/// checkpoint at that height from the header chain; without it, the latest block at or
+/// below it the wallet knows. Never later, which would leave history unchecked.
+fn replay_from(
+    wallet: &Wallet,
+    start_cp: HashCheckpoint,
+    start_height: u32,
+    saved_start: Option<HashCheckpoint>,
+) -> HashCheckpoint {
+    if start_cp.height <= start_height {
+        return start_cp;
+    }
+    if let Some(cp) = saved_start.filter(|cp| cp.height == start_height) {
+        return cp;
+    }
+    let known = wallet
+        .latest_checkpoint()
+        .range(..=start_height)
+        .next()
+        .expect("a chain holds its genesis");
+    tracing::warn!(
+        "sin la cabecera de la altura {start_height}; compruebo desde la {}",
+        known.height()
+    );
+    HashCheckpoint::new(known.height(), known.hash())
 }
 
 /// Whether the wallet was saved while the stretch below the shared scan was unfilled.
@@ -1690,7 +1793,11 @@ fn write_meta(
     checkpoint: Option<&SavedScan>,
     first_sync: FirstSync,
 ) -> Result<()> {
-    let mut meta = serde_json::json!({ "start_height": start_height, "ranges": ranges, "gap_pending": gap_pending });
+    let mut meta = serde_json::json!({
+        "start_height": start_height,
+        "ranges": { "external": ranges[0].to_json(), "internal": ranges[1].to_json() },
+        "gap_pending": gap_pending,
+    });
     match first_sync {
         FirstSync::Pending { secs } => meta["sync_secs"] = serde_json::json!(secs),
         FirstSync::Done { secs, tor } => {
@@ -2271,6 +2378,198 @@ mod tests {
         .unwrap()
     }
 
+    /// The wallet of `saved_engine`, opened from `start` to check `ranges`.
+    fn saved_engine_with(
+        dir: &Path,
+        start: HashCheckpoint,
+        ranges: ScanRanges,
+        saved_start: Option<HashCheckpoint>,
+    ) -> Engine {
+        use bdk_wallet::bitcoin::bip32::{Xpriv, Xpub};
+        let secp = bdk_wallet::bitcoin::secp256k1::Secp256k1::new();
+        let xpub = Xpub::from_priv(
+            &secp,
+            &Xpriv::new_master(Network::Regtest, &[9; 32]).unwrap(),
+        );
+        let (ext, chg) = (format!("wpkh({xpub}/0/*)"), format!("wpkh({xpub}/1/*)"));
+        Engine::open_with_start(
+            &ext,
+            &chg,
+            Network::Regtest,
+            start,
+            ranges,
+            saved_start,
+            Some(dir),
+            Arc::new(ScanLink::default()),
+        )
+        .unwrap()
+    }
+
+    fn ranges_to(end: u32) -> ScanRanges {
+        [DescriptorRange { start: 0, end }; 2]
+    }
+
+    #[tokio::test]
+    async fn a_saved_wallet_asked_for_more_addresses_checks_them_again_from_its_own_start() {
+        let dir = temp_dir("wider-range");
+        let start = HashCheckpoint::new(40, BlockHash::hash(b"40"));
+        let engine = saved_engine_with(&dir, start, TEST_RANGES, None);
+        engine
+            .apply_update(payment_at(&engine, 0, 50).await)
+            .await
+            .unwrap();
+        drop(engine);
+
+        // Imported again with "now", which resolves higher, and more addresses.
+        let now = HashCheckpoint::new(200, BlockHash::hash(b"200"));
+        let wider = saved_engine_with(&dir, now, ranges_to(20), Some(start));
+        assert!(wider.is_recovering());
+        assert_eq!(
+            (wider.start_height(), wider.scan_from()),
+            (40, start),
+            "from its own start"
+        );
+        assert_eq!(wider.balance_sat().await, 50_000, "what it found stays");
+        assert!(wider.take_resume().is_none());
+        assert_eq!(wider.ranges(), ranges_to(20));
+        let path = wider.persist.as_ref().unwrap().path.clone();
+        assert_eq!(read_ranges(&path), Some(ranges_to(20)));
+        drop(wider);
+        // Stopped before the pass ends, it goes on recovering from there.
+        let again = saved_engine_with(&dir, now, ranges_to(20), None);
+        assert!(again.is_recovering());
+        assert_eq!(again.scan_from(), start);
+        again
+            .apply_update(bdk_wallet::Update::default())
+            .await
+            .unwrap();
+        drop(again);
+        // Once it reached the tip, it is a wallet synced before, for those addresses.
+        let done = saved_engine_with(&dir, now, ranges_to(20), None);
+        assert!(!done.is_recovering());
+        assert_eq!(done.scan_from(), done.near_tip().await);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn without_the_header_of_its_start_a_wallet_checks_again_from_a_block_below_it() {
+        let dir = temp_dir("wider-range-no-header");
+        let start = HashCheckpoint::new(40, BlockHash::hash(b"40"));
+        let engine = saved_engine_with(&dir, start, TEST_RANGES, None);
+        engine
+            .apply_update(payment_at(&engine, 0, 50).await)
+            .await
+            .unwrap();
+        drop(engine);
+        let now = HashCheckpoint::new(200, BlockHash::hash(b"200"));
+        let wider = saved_engine_with(&dir, now, ranges_to(20), None);
+        assert!(wider.is_recovering());
+        assert!(
+            wider.scan_from().height <= 40,
+            "never later than its start: {:?}",
+            wider.scan_from()
+        );
+        assert_eq!(
+            wider.scan_from(),
+            HashCheckpoint::from_genesis(Network::Regtest),
+            "the only block it knows below"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_mempool_is_watched_for_the_revealed_addresses_and_their_lookahead() {
+        let engine = test_engine();
+        let at = |e: &Engine, keychain, i: u32| {
+            let e = e.wallet.try_lock().unwrap();
+            e.peek_address(keychain, i).script_pubkey()
+        };
+        // A new wallet: its first 100 of each keychain, as before.
+        let watched: std::collections::HashSet<_> =
+            engine.scan().await.gossip_scripts().cloned().collect();
+        for keychain in [KeychainKind::External, KeychainKind::Internal] {
+            assert!(watched.contains(&at(&engine, keychain, 99)));
+            assert!(!watched.contains(&at(&engine, keychain, 100)));
+        }
+        // Addresses revealed past them: watched with their lookahead.
+        let used = bdk_wallet::Update {
+            last_active_indices: [(KeychainKind::External, 150)].into(),
+            ..Default::default()
+        };
+        engine.apply_update(used).await.unwrap();
+        let watched: std::collections::HashSet<_> =
+            engine.scan().await.gossip_scripts().cloned().collect();
+        assert!(
+            watched.contains(&at(&engine, KeychainKind::External, 175)),
+            "150 and its lookahead of 25"
+        );
+        assert!(!watched.contains(&at(&engine, KeychainKind::External, 176)));
+        assert!(watched.contains(&at(&engine, KeychainKind::Internal, 99)));
+    }
+
+    #[tokio::test]
+    async fn a_wallet_saved_before_ranges_were_kept_covers_its_revealed_addresses_and_their_lookahead()
+     {
+        let dir = temp_dir("legacy-revealed");
+        let engine = saved_engine(&dir);
+        let used = bdk_wallet::Update {
+            last_active_indices: [(KeychainKind::External, 1200)].into(),
+            ..Default::default()
+        };
+        engine.apply_update(used).await.unwrap();
+        let path = engine.persist.as_ref().unwrap().path.clone();
+        drop(engine);
+        // The meta as 0.1.3 wrote it.
+        let mut meta = read_meta(&path).unwrap();
+        meta.as_object_mut().unwrap().remove("ranges");
+        std::fs::write(meta_path(&path), meta.to_string()).unwrap();
+
+        let engine = saved_engine_with(
+            &dir,
+            HashCheckpoint::from_genesis(Network::Regtest),
+            [DescriptorRange::DEFAULT; 2],
+            None,
+        );
+        assert!(!engine.is_recovering(), "covered: not scanned again");
+        assert_eq!(
+            engine.ranges(),
+            [
+                DescriptorRange {
+                    start: 0,
+                    end: 1225
+                },
+                DescriptorRange::DEFAULT
+            ]
+        );
+        assert_eq!(read_ranges(&path), Some(engine.ranges()), "written down");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_saved_wallet_asked_for_fewer_addresses_keeps_checking_all_it_did() {
+        let dir = temp_dir("narrower-range");
+        let engine = saved_engine_with(
+            &dir,
+            HashCheckpoint::from_genesis(Network::Regtest),
+            ranges_to(20),
+            None,
+        );
+        engine
+            .apply_update(payment_at(&engine, 0, 50).await)
+            .await
+            .unwrap();
+        drop(engine);
+        let engine = saved_engine_with(
+            &dir,
+            HashCheckpoint::from_genesis(Network::Regtest),
+            ranges_to(5),
+            None,
+        );
+        assert!(!engine.is_recovering());
+        assert_eq!(engine.ranges(), ranges_to(20));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     fn temp_dir(name: &str) -> PathBuf {
         let dir = std::env::temp_dir().join(format!("nido-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
@@ -2358,6 +2657,29 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn desktop_range_metadata_is_normalized_without_restarting_a_saved_scan() {
+        let dir = temp_dir("desktop-ranges");
+        let engine = saved_engine(&dir);
+        engine
+            .apply_update(payment_at(&engine, 0, 50).await)
+            .await
+            .unwrap();
+        let path = engine.persist.as_ref().unwrap().path.clone();
+        drop(engine);
+        let mut meta = read_meta(&path).unwrap();
+        meta["ranges"] = serde_json::json!(TEST_RANGES);
+        std::fs::write(meta_path(&path), meta.to_string()).unwrap();
+        let restored = saved_engine(&dir);
+        assert!(!restored.is_recovering());
+        assert_eq!(restored.balance_sat().await, 50_000);
+        assert_eq!(
+            read_meta(&path).unwrap()["ranges"]["external"],
+            serde_json::json!([0, 9])
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
     async fn legacy_range_replays_from_birth_and_keeps_the_existing_balance() {
         let dir = temp_dir("replay-old-range");
         let engine = saved_engine(&dir);
@@ -2370,7 +2692,13 @@ mod tests {
         let mut meta = read_meta(&path).unwrap();
         meta.as_object_mut().unwrap().remove("ranges");
         std::fs::write(meta_path(&path), meta.to_string()).unwrap();
-        let restored = saved_engine(&dir);
+        // The default 0.1.3 range is covered. Request one address past it.
+        let restored = saved_engine_with(
+            &dir,
+            HashCheckpoint::from_genesis(Network::Regtest),
+            ranges_to(1001),
+            None,
+        );
         assert_eq!(restored.balance_sat().await, 50_000);
         assert!(restored.is_recovering());
         assert_eq!(
@@ -2964,6 +3292,22 @@ mod rbf_tests {
         );
         assert!(e.mempool_entry(a.compute_txid()).await.is_none());
         assert!(e.mempool_entry(child.compute_txid()).await.is_none());
+    }
+
+    #[tokio::test]
+    async fn a_send_sent_after_the_one_it_replaces_wins_even_in_the_same_second() {
+        let e = engine();
+        let prev = fund(&e, 1).await;
+        let a = spend(&e, prev, 1_000).await;
+        let b = spend(&e, prev, 2_000).await;
+        // The first one seen a little ahead of our clock (or in the same second).
+        seen_at(&e, &a, now_unix() + 100).await;
+        e.track_unconfirmed(b.clone()).await;
+        assert!(
+            e.mempool_entry(b.compute_txid()).await.is_some(),
+            "the later broadcast is the one in the mempool"
+        );
+        assert!(e.mempool_entry(a.compute_txid()).await.is_none());
     }
 
     #[tokio::test]

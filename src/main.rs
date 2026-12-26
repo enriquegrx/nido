@@ -13,21 +13,11 @@ mod activity_detail;
 mod cbf_probe;
 #[cfg(target_os = "macos")]
 mod client_gate;
-#[cfg(target_os = "macos")]
-mod security_flag;
 mod core_fees;
 mod data_lock;
 mod desktop;
 #[cfg(target_os = "macos")]
 mod desktop_controls;
-#[cfg(target_os = "macos")]
-mod health;
-#[cfg(target_os = "macos")]
-mod mac_metrics;
-#[cfg(target_os = "macos")]
-mod portfolio;
-#[cfg(target_os = "macos")]
-mod signed_updates;
 mod electrum;
 mod electrum_account;
 mod electrum_chain;
@@ -36,16 +26,26 @@ mod engine;
 mod filter_store;
 mod header_store;
 mod headers;
+#[cfg(target_os = "macos")]
+mod health;
 mod logs;
+#[cfg(target_os = "macos")]
+mod mac_metrics;
 #[cfg(target_os = "macos")]
 mod macos_vpn;
 mod mem;
 mod methods;
 mod own_node;
 mod peer_book;
+#[cfg(target_os = "macos")]
+mod portfolio;
 mod prefetch;
 mod rpc;
 mod scanner;
+#[cfg(target_os = "macos")]
+mod security_flag;
+#[cfg(target_os = "macos")]
+mod signed_updates;
 mod state;
 mod test_hooks;
 mod tor;
@@ -251,6 +251,38 @@ fn opens_browser(args: &Args, terminal: bool) -> bool {
     !args.no_browser && (args.app || terminal)
 }
 
+/// Set for the Nido that one switching network starts: it waits for that one to let go.
+const RESTARTED: &str = "NIDO_RESTARTED";
+
+/// Lock the desktop base before the password check, then its network directory
+/// afterwards. A standalone process can point directly at that nested directory.
+fn hold_data(dir: &std::path::Path, wait: std::time::Duration) -> Result<std::fs::File, String> {
+    let until = std::time::Instant::now() + wait;
+    loop {
+        match data_lock::acquire(dir) {
+            Err(e)
+                if e.kind() == std::io::ErrorKind::WouldBlock
+                    && std::time::Instant::now() < until =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
+                return Err(format!(
+                    "Ya hay otro Nido en marcha con los datos de {}: ciérralo antes de abrir este.",
+                    dir.display()
+                ));
+            }
+            Err(e) => {
+                return Err(format!(
+                    "Nido no puede usar los datos de {}: {e}",
+                    dir.display()
+                ));
+            }
+            Ok(file) => return Ok(file),
+        }
+    }
+}
+
 fn new_secret() -> String {
     let mut bytes = [0u8; 24];
     getrandom::fill(&mut bytes).expect("no randomness for a secret");
@@ -272,7 +304,10 @@ async fn main() {
     // Binding by name can itself invoke the system DNS resolver.
     #[cfg(target_os = "macos")]
     if args.base.as_deref().is_some_and(macos_vpn::saved_required)
-        && !args.listen_host.parse::<IpAddr>().is_ok_and(|ip| ip.is_loopback())
+        && !args
+            .listen_host
+            .parse::<IpAddr>()
+            .is_ok_and(|ip| ip.is_loopback())
     {
         eprintln!("Con la VPN obligatoria el RPC requiere una IP de loopback.");
         std::process::exit(1);
@@ -313,6 +348,7 @@ async fn main() {
                 .expect("bind local desktop RPC")
         }
         // Opened again while running: show the running one instead of failing.
+        // Its data is not touched: not even its log.
         Err(e) if args.app && e.kind() == std::io::ErrorKind::AddrInUse => {
             let url = desktop::url(&args.listen_host, preferred_port);
             eprintln!("Nido ya está en marcha en {url}");
@@ -328,23 +364,12 @@ async fn main() {
 
     // The desktop vault and password are shared across its networks. Determine whether
     // this is a fresh install before creating its first network directory.
+    let restarting =
+        std::env::var_os("NIDO_RESTART_PARENT").is_some() || std::env::var_os(RESTARTED).is_some();
+    let wait = std::time::Duration::from_secs(if restarting { 10 } else { 0 });
     let hold = |dir: &std::path::Path| {
-        let until = std::time::Instant::now() + std::time::Duration::from_secs(3);
-        let restarting = std::env::var_os("NIDO_RESTART_PARENT").is_some();
-        let result = loop {
-            match data_lock::acquire(dir) {
-                Err(e)
-                    if restarting
-                        && e.kind() == std::io::ErrorKind::WouldBlock
-                        && std::time::Instant::now() < until =>
-                {
-                    std::thread::sleep(std::time::Duration::from_millis(50));
-                }
-                result => break result,
-            }
-        };
-        result.unwrap_or_else(|e| {
-            eprintln!("Nido no puede reservar {}: {e}", dir.display());
+        hold_data(dir, wait).unwrap_or_else(|e| {
+            eprintln!("{e}");
             std::process::exit(1);
         })
     };
@@ -433,11 +458,12 @@ async fn main() {
         .exclusive
         .as_ref()
         .is_some_and(own_node::OwnNode::is_onion);
-    let run_tor = fortress || if strict {
-        (force_tor || needs_onion) && args.socks5.is_none()
-    } else {
-        args.tor || args.tx_tor()
-    };
+    let run_tor = fortress
+        || if strict {
+            (force_tor || needs_onion) && args.socks5.is_none()
+        } else {
+            args.tor || args.tx_tor()
+        };
     let own_tor = match run_tor {
         true => {
             let home = args.base.clone().or_else(|| args.data_dir.clone());
@@ -597,7 +623,9 @@ async fn main() {
         let (book, network, proxy) = (state.peer_book.clone(), state.network_kind, state.socks5);
         let strict_tor = state.strict_tor.clone();
         tokio::spawn(async move {
-            if let Some(tor) = strict_tor && !tor.wait_ready().await {
+            if let Some(tor) = strict_tor
+                && !tor.wait_ready().await
+            {
                 return;
             }
             cbf_probe::discover(book, network, proxy).await;
@@ -732,6 +760,7 @@ async fn main() {
     if let Err(e) = std::process::Command::new(exe)
         .args(restart_args(&argv))
         .env("NIDO_UI_TOKEN", &secret)
+        .env(RESTARTED, "1")
         .env("NIDO_RESTART_PARENT", std::process::id().to_string())
         .spawn()
     {
@@ -748,6 +777,43 @@ mod tests {
         let mut args = with_app_defaults(args, env);
         init_app_password(&mut args);
         args
+    }
+
+    #[test]
+    fn a_second_nido_with_the_same_data_is_told_and_another_dir_is_free() {
+        let root = std::env::temp_dir().join(format!("nido-datos-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let a = root.join("a");
+        let first = hold_data(&a, std::time::Duration::ZERO).unwrap();
+        let err = hold_data(&a, std::time::Duration::from_millis(100)).unwrap_err();
+        assert_eq!(
+            err,
+            format!(
+                "Ya hay otro Nido en marcha con los datos de {}: ciérralo antes de abrir este.",
+                a.display()
+            )
+        );
+        let other = hold_data(&root.join("b"), std::time::Duration::ZERO)
+            .expect("another data dir is free");
+        drop(first);
+        hold_data(&a, std::time::Duration::ZERO).expect("free once the first is gone");
+
+        let app = root.join("app");
+        let held = hold_data(&app, std::time::Duration::ZERO).unwrap();
+        assert!(app.join(data_lock::NAME).exists());
+        let data = app.join("mainnet");
+        assert!(!data.exists(), "preserve first-launch detection");
+        let network = hold_data(&data, std::time::Duration::ZERO).unwrap();
+        assert!(
+            hold_data(&app, std::time::Duration::ZERO).is_err(),
+            "same base on another network"
+        );
+        assert!(
+            hold_data(&data, std::time::Duration::ZERO).is_err(),
+            "explicit --data-dir"
+        );
+        drop((network, held, other));
+        std::fs::remove_dir_all(&root).unwrap();
     }
 
     #[test]

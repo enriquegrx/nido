@@ -6,18 +6,6 @@ name: binaries
 on:
   workflow_dispatch:
   workflow_call:
-  push:
-    # Audit branches run targeted tests. Packages can still be built explicitly.
-    branches-ignore: ["aporte/**", "ensayo/a[0-9]*"]
-    paths:
-      - ".github/workflows/binaries.yml"
-      - "packaging/macos/**"
-      - "packaging/windows/**"
-      - "build.rs"
-      - "src/**"
-      - "vendor/**"
-      - "Cargo.toml"
-      - "Cargo.lock"
 
 permissions:
   contents: read

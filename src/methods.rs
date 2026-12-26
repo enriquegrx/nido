@@ -89,37 +89,81 @@ async fn reported_tip(state: &AppState, engs: &[Arc<Engine>]) -> (u32, BlockHash
     best.unwrap_or_else(|| (0, genesis_block(state.network_kind).block_hash()))
 }
 
-fn rpc_block_hash(value: &Value) -> Result<BlockHash, RpcError> {
-    let text = value
-        .as_str()
-        .ok_or_else(|| RpcError::new(-3, "Expected a block hash string"))?;
-    BlockHash::from_str(text)
-        .map_err(|_| RpcError::new(-8, "Block hash must be 64 hexadecimal characters"))
+/// Core's error for a parameter of the wrong JSON type.
+fn type_error(value: Option<&Value>, expected: &str) -> RpcError {
+    let got = match value {
+        None | Some(Value::Null) => "null",
+        Some(Value::Bool(_)) => "bool",
+        Some(Value::Number(_)) => "number",
+        Some(Value::String(_)) => "string",
+        Some(Value::Array(_)) => "array",
+        Some(Value::Object(_)) => "object",
+    };
+    RpcError::new(
+        -3,
+        format!("JSON value of type {got} is not of expected type {expected}"),
+    )
 }
 
-async fn hash_at(state: &AppState, value: &Value) -> Result<BlockHash, RpcError> {
-    if !value.is_number() {
-        return Err(RpcError::new(-3, "Expected a numeric block height"));
+/// The block height in `params[0]`; Core's "out of range" when it cannot be one.
+fn param_height(params: &Value) -> Result<u32, RpcError> {
+    let value = params.get(0);
+    if !value.is_some_and(Value::is_number) {
+        return Err(type_error(value, "number"));
     }
-    let missing = || RpcError::new(-8, "Block height out of range");
-    let height = value
-        .as_u64()
+    value
+        .and_then(Value::as_u64)
         .and_then(|h| u32::try_from(h).ok())
-        .ok_or_else(missing)?;
+        .ok_or_else(|| RpcError::new(-8, "Block height out of range"))
+}
+
+/// The block hash in `params[0]`, with Core's errors for one that is not a hash.
+fn param_block_hash(params: &Value) -> Result<BlockHash, RpcError> {
+    let value = params.get(0);
+    let text = value
+        .and_then(Value::as_str)
+        .ok_or_else(|| type_error(value, "string"))?;
+    if text.len() > 64 {
+        // Do not reflect arbitrary long input, e.g. a pasted descriptor or extended key.
+        return Err(RpcError::new(
+            -8,
+            format!("blockhash must be of length 64 (not {})", text.len()),
+        ));
+    }
+    if text.len() != 64 {
+        return Err(RpcError::new(
+            -8,
+            format!(
+                "blockhash must be of length 64 (not {}, for '{text}')",
+                text.len()
+            ),
+        ));
+    }
+    BlockHash::from_str(text).map_err(|_| {
+        RpcError::new(
+            -8,
+            format!("blockhash must be hexadecimal string (not '{text}')"),
+        )
+    })
+}
+
+/// Hash of the block at `height` in the header chain or a wallet's chain. Genesis is
+/// always known: it is the selected network's.
+async fn block_hash_at(state: &AppState, height: u32) -> Option<BlockHash> {
     if height == 0 {
-        return Ok(genesis_block(state.network_kind).block_hash());
+        return Some(genesis_block(state.network_kind).block_hash());
     }
     if let Some(headers) = &state.headers
         && let Some(hash) = headers.block_hash(height).await
     {
-        return Ok(hash);
+        return Some(hash);
     }
     for wallet in engines(state).await {
         if let Some(hash) = wallet.block_hash(height).await {
-            return Ok(hash);
+            return Some(hash);
         }
     }
-    Err(missing())
+    None
 }
 
 async fn lookup_header(state: &AppState, hash: BlockHash) -> Result<(u32, Header, u32), RpcError> {
@@ -494,20 +538,28 @@ fn validate_import(entry: &Value, network: Network) -> Result<(), RpcError> {
     let desc = entry
         .get("desc")
         .and_then(Value::as_str)
-        .ok_or_else(|| RpcError::new(-5, "Missing descriptor"))?;
-    if entry["timestamp"] != "now"
-        && entry["timestamp"]
-            .as_u64()
-            .is_none_or(|t| t > i64::MAX as u64)
-    {
-        return Err(RpcError::new(
-            -8,
-            "timestamp must be a non-negative UNIX time or now",
-        ));
+        .ok_or_else(|| RpcError::new(-8, "Descriptor not found."))?;
+    match entry.get("timestamp") {
+        Some(t) if t == "now" || t.as_i64().is_some_and(|ts| ts >= 0) => {}
+        Some(t) if !t.is_number() => {
+            return Err(RpcError::new(
+                -3,
+                "Expected number or \"now\" timestamp value for key",
+            ));
+        }
+        _ => {
+            return Err(RpcError::new(
+                -8,
+                "timestamp must be a non-negative UNIX time or now",
+            ));
+        }
     }
-    for flag in ["internal", "active"] {
+    for flag in ["active", "internal"] {
         if entry.get(flag).is_some_and(|v| !v.is_boolean()) {
-            return Err(RpcError::new(-8, format!("{flag} must be a boolean")));
+            return Err(RpcError::new(
+                -3,
+                format!("JSON value of {flag} is not a boolean as expected"),
+            ));
         }
     }
     if desc.starts_with("addr(") {
@@ -517,16 +569,27 @@ fn validate_import(entry: &Value, network: Network) -> Result<(), RpcError> {
         let address = body
             .strip_prefix("addr(")
             .and_then(|s| s.strip_suffix(')'))
-            .and_then(|s| s.parse::<bdk_wallet::bitcoin::Address<_>>().ok());
-        if !address.is_some_and(|a| a.is_valid_for_network(network))
-            || checksum.is_some_and(|c| calc_checksum(body).ok().as_deref() != Some(c))
-            || entry.get("range").is_some()
-            || entry["active"] == true
-        {
+            .and_then(|a| a.parse::<bdk_wallet::bitcoin::Address<_>>().ok());
+        if !address.is_some_and(|a| a.is_valid_for_network(network)) {
             return Err(RpcError::new(
                 -5,
-                "Invalid inactive address descriptor for this network",
+                "Invalid address for this network in addr() descriptor",
             ));
+        }
+        if checksum.is_some_and(|c| calc_checksum(body).ok().as_deref() != Some(c)) {
+            return Err(RpcError::new(
+                -5,
+                "Provided checksum does not match computed checksum",
+            ));
+        }
+        if entry.get("range").is_some() {
+            return Err(RpcError::new(
+                -8,
+                "Range should not be specified for an un-ranged descriptor",
+            ));
+        }
+        if entry["active"] == true {
+            return Err(RpcError::new(-8, "Active descriptors must be ranged"));
         }
         return Ok(());
     }
@@ -546,7 +609,13 @@ fn validate_import(entry: &Value, network: Network) -> Result<(), RpcError> {
     } else {
         "/0/*"
     };
-    if !keys.is_empty() || !parsed.has_wildcard() || !desc.contains(suffix) {
+    if !keys.is_empty() {
+        return Err(RpcError::new(
+            -4,
+            "Cannot import private keys to a wallet with private keys disabled",
+        ));
+    }
+    if !parsed.has_wildcard() || !desc.contains(suffix) {
         return Err(invalid());
     }
     // Use the same descriptor checks as the actual wallet, including the miniscript
@@ -607,6 +676,19 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) -> Result<(), R
     // Waits for the header chain to reach the tip; Cormorant sets no read timeout
     // on importdescriptors, as Core's import also blocks while it rescans.
     let mut cp = compute_checkpoint(state, entries, &external).await;
+    // A re-import with "now" can resolve higher than the original birthday.
+    // Prefer a verified hash at that birthday over the wallet's sparse history.
+    let saved_height = state
+        .data_dir
+        .as_deref()
+        .and_then(|dir| crate::engine::saved_start_height(dir, &external));
+    let saved_start = match (saved_height, &state.headers) {
+        (Some(h), Some(headers)) if h < cp.height => headers
+            .block_hash(h)
+            .await
+            .map(|hash| HashCheckpoint::new(h, hash)),
+        _ => None,
+    };
 
     // One write lock for check + replace + add, so concurrent imports of the same
     // descriptor cannot add two wallets.
@@ -622,21 +704,24 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) -> Result<(), R
     if let Some(pos) = guard.iter().position(|e| e.external() == external) {
         let current = guard[pos].start_height();
         let old_ranges = guard[pos].ranges();
-        for (range, old) in ranges.iter_mut().zip(old_ranges) {
-            *range = range.union(old);
-        }
-        if !crate::engine::needs_rescan(current, cp.height) && ranges == old_ranges {
+        let wider = !crate::wallet_scan::covers(old_ranges, ranges);
+        if !crate::engine::needs_rescan(current, cp.height) && !wider {
             return Ok(());
         }
-        if cp.height > current {
-            cp = match &state.headers {
-                Some(headers) => headers
-                    .block_hash(current)
-                    .await
-                    .map(|hash| HashCheckpoint::new(current, hash)),
+        ranges = crate::wallet_scan::union(old_ranges, ranges);
+        // An in-memory wallet has no saved checkpoint for open_with_start to load.
+        if cp.height > current && saved_height.is_none() {
+            let verified = match &state.headers {
+                Some(headers) => headers.block_hash(current).await,
                 None => None,
-            }
-            .unwrap_or_else(|| crate::headers::floor_checkpoint(&external, state.network_kind));
+            };
+            let hash = verified.or_else(|| {
+                let start = guard[pos].scan_from();
+                (start.height == current).then_some(start.hash)
+            });
+            cp = hash
+                .map(|hash| HashCheckpoint::new(current, hash))
+                .unwrap_or_else(|| crate::headers::floor_checkpoint(&external, state.network_kind));
         }
         tracing::info!(
             "re-escaneo pedido: altura de inicio {current} -> {}",
@@ -647,12 +732,13 @@ async fn maybe_start_engine(state: &AppState, entries: &[Value]) -> Result<(), R
         state.scanner.leave(old);
     }
 
-    match Engine::open(
+    match Engine::open_with_start(
         &external,
         &change,
         state.network_kind,
         cp,
         ranges,
+        saved_start,
         state.data_dir.as_deref(),
         state.scanner.link(),
     ) {
@@ -865,7 +951,8 @@ fn tor_settings(state: &AppState) -> Value {
         if let Some(tor) = &state.strict_tor {
             add_status(&mut info, tor);
             if !state.locked() {
-                let n = |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed);
+                let n =
+                    |c: &std::sync::atomic::AtomicU64| c.load(std::sync::atomic::Ordering::Relaxed);
                 info["opened"] = json!({"onion": n(&tor.opened.onion), "ip": n(&tor.opened.ip), "name": n(&tor.opened.name)});
             }
         }
@@ -1120,9 +1207,13 @@ pub async fn dispatch(
                 // serialize every transaction or build per-output RPC entries.
                 let account = account_of(e.external());
                 let (balance, txs) = if single {
-                    (e.balance_sat().await, e.read_wallet().await.transactions().count())
+                    (
+                        e.balance_sat().await,
+                        e.read_wallet().await.transactions().count(),
+                    )
                 } else {
-                    let mut group = account.map(|(seed, _)| seeds.entry(seed.to_string()).or_default());
+                    let mut group =
+                        account.map(|(seed, _)| seeds.entry(seed.to_string()).or_default());
                     let wallet = e.read_wallet().await;
                     let mut balance = 0;
                     for o in wallet.list_output() {
@@ -1195,16 +1286,23 @@ pub async fn dispatch(
             } else {
                 json!(combined.total())
             };
-            let seed_totals = seeds.into_iter()
+            let seed_totals = seeds
+                .into_iter()
                 .map(|(key, group)| (key, (group.total(), group.uncertain)))
                 .collect::<HashMap<_, _>>();
             for wallet in &mut out {
-                if let Some(&(sat, uncertain)) = wallet["seed"].as_str().and_then(|id| seed_totals.get(id)) {
+                if let Some(&(sat, uncertain)) =
+                    wallet["seed"].as_str().and_then(|id| seed_totals.get(id))
+                {
                     wallet["seed_balance_sat"] = if uncertain { Value::Null } else { json!(sat) };
                     wallet["seed_uncertain"] = json!(uncertain);
                 }
                 wallet["combined_uncertain"] = json!(combined.uncertain);
-                wallet["combined_balance_sat"] = if combined.uncertain { Value::Null } else { total.clone() };
+                wallet["combined_balance_sat"] = if combined.uncertain {
+                    Value::Null
+                } else {
+                    total.clone()
+                };
                 wallet["combined_overlap"] = json!(combined.overlap);
             }
             Ok(json!(out))
@@ -1422,7 +1520,10 @@ pub async fn dispatch(
                     (destinations, peers["connections"].as_array_mut())
                 {
                     for connection in connections {
-                        if let Some(route) = connection["address"].as_str().and_then(|ip| destinations.get(ip)) {
+                        if let Some(route) = connection["address"]
+                            .as_str()
+                            .and_then(|ip| destinations.get(ip))
+                        {
                             connection["vpn_route"] = route.clone();
                         }
                     }
@@ -1430,7 +1531,7 @@ pub async fn dispatch(
                 peers["vpn"] = vpn;
             }
             Ok(peers)
-        },
+        }
         // Nido's own: what it downloaded from the network since it started, and how fast
         // over the last seconds, in bytes and bytes per second.
         "getdownloadinfo" => {
@@ -1971,14 +2072,17 @@ pub async fn dispatch(
             state.shutdown.notify_one();
             Ok(json!("Nido stopping"))
         }
-        "getblockhash" => Ok(json!(hash_at(state, &params[0]).await?)),
+        "getblockhash" => {
+            let hash = block_hash_at(state, param_height(params)?)
+                .await
+                .ok_or_else(|| RpcError::new(-8, "Block height out of range"))?;
+            Ok(json!(hash))
+        }
         "getblockheader" => {
-            let hash = rpc_block_hash(&params[0])?;
+            let hash = param_block_hash(params)?;
             let verbose = match params.get(1) {
                 None | Some(Value::Null) => true,
-                Some(v) => v
-                    .as_bool()
-                    .ok_or_else(|| RpcError::new(-3, "Expected a boolean for verbose"))?,
+                Some(v) => v.as_bool().ok_or_else(|| type_error(Some(v), "bool"))?,
             };
             let (height, h, tip) = lookup_header(state, hash).await?;
             if !verbose {
@@ -1997,24 +2101,50 @@ pub async fn dispatch(
             } else {
                 result["previousblockhash"] = json!(h.prev_blockhash);
             }
-            if let Some(headers) = &state.headers {
-                if let Some((_, median)) = headers.times(height).await {
-                    result["mediantime"] = json!(median);
-                }
-                if let Some(next) = headers.block_hash(height.saturating_add(1)).await {
-                    result["nextblockhash"] = json!(next);
-                }
+            if let Some(headers) = &state.headers
+                && let Some((_, median)) = headers.times(height).await
+            {
+                result["mediantime"] = json!(median);
+            }
+            if height < tip
+                && let Some(next) = block_hash_at(state, height + 1).await
+            {
+                result["nextblockhash"] = json!(next);
             }
             Ok(result)
         }
         "getblockstats" => {
-            let hash = if params[0].is_string() {
-                rpc_block_hash(&params[0])?
-            } else {
-                hash_at(state, &params[0]).await?
+            let hash = match params.get(0) {
+                Some(Value::String(_)) => param_block_hash(params)?,
+                value => {
+                    let height = value
+                        .and_then(Value::as_i64)
+                        .ok_or_else(|| type_error(value, "number"))?;
+                    if height < 0 {
+                        return Err(RpcError::new(
+                            -8,
+                            format!("Target block height {height} is negative"),
+                        ));
+                    }
+                    let found = match u32::try_from(height) {
+                        Ok(h) => block_hash_at(state, h).await,
+                        Err(_) => None,
+                    };
+                    let Some(hash) = found else {
+                        let tip = reported_tip(state, &engines(state).await).await.0;
+                        if height <= i64::from(tip) {
+                            return Err(RpcError::new(-5, "Block not found"));
+                        }
+                        return Err(RpcError::new(
+                            -8,
+                            format!("Target block height {height} after current tip {tip}"),
+                        ));
+                    };
+                    hash
+                }
             };
             let (height, h, _) = lookup_header(state, hash).await?;
-            let unavailable = || RpcError::new(-1, "Full block and undo data unavailable in Nido");
+            let unavailable = || RpcError::new(-1, "Block not available (pruned data)");
             let fields = match params.get(1) {
                 None | Some(Value::Null) => return Err(unavailable()),
                 Some(fields) => fields
@@ -2068,6 +2198,7 @@ pub async fn dispatch(
             let w = require_wallet(state, wallet)?;
             // Core returns `range` as [start, end] (array) and `timestamp` as a number;
             // Cormorant fails to deserialize if `range` is a bare integer.
+            let engs = engines(state).await;
             let descs: Vec<Value> = state
                 .descriptors(w)
                 .iter()
@@ -2078,10 +2209,20 @@ pub async fn dispatch(
                         "active": e.get("active").and_then(Value::as_bool).unwrap_or(false),
                         "internal": e.get("internal").and_then(Value::as_bool).unwrap_or(false),
                     });
-                    if e["desc"].as_str().is_some_and(|d| d.contains("/*"))
-                        && let Ok(range) = DescriptorRange::from_entry(e)
+                    if let Some(desc) = e["desc"].as_str().filter(|d| d.contains("/*"))
+                        && let Ok(imported) = DescriptorRange::from_entry(e)
                     {
-                        info["range"] = json!([range.start, range.end]);
+                        let watched = engs.iter().find_map(|eng| {
+                            if eng.external() == desc {
+                                Some(eng.ranges()[0])
+                            } else if eng.change() == desc {
+                                Some(eng.ranges()[1])
+                            } else {
+                                None
+                            }
+                        });
+                        let range = watched.map_or(imported, |r| r.union(imported));
+                        info["range"] = range.to_json();
                         info["next"] = json!(range.start);
                     }
                     info
@@ -2123,13 +2264,14 @@ pub async fn dispatch(
             }
             // Include descriptors saved by earlier calls. Sparrow can import receive
             // and change separately, or widen only one side of an existing pair.
+            let mut scanned_pair = false;
             for pair in descriptor_pairs(&state.descriptors(w)) {
                 let affected: Vec<_> = entries
                     .iter()
                     .enumerate()
                     .filter(|(i, e)| {
                         results[*i]["success"] == true
-                            && pair.iter().any(|p| p["desc"] == e["desc"])
+                            && pair.iter().any(|p| crate::state::same_import_branch(p, e))
                     })
                     .map(|(i, _)| i)
                     .collect();
@@ -2137,13 +2279,29 @@ pub async fn dispatch(
                     continue;
                 }
                 let status = match maybe_start_engine(state, &pair).await {
-                    Ok(()) => json!({"success": true}),
+                    Ok(()) => {
+                        scanned_pair = true;
+                        json!({"success": true})
+                    }
                     Err(e) => {
                         json!({"success": false, "error": {"code": e.code, "message": e.message}})
                     }
                 };
                 for i in affected {
                     results[i] = status.clone();
+                }
+            }
+            // Sparrow sends inactive addr() metadata with the ranged account.
+            // Keep the standalone warning unless an account opened in this batch.
+            if scanned_pair {
+                for (entry, result) in entries.iter().zip(&mut results) {
+                    if result["success"] == true
+                        && entry["desc"]
+                            .as_str()
+                            .is_some_and(|d| d.starts_with("addr("))
+                    {
+                        *result = json!({"success": true});
+                    }
                 }
             }
             Ok(Value::Array(results))
@@ -2482,6 +2640,255 @@ mod tests {
         AppState::new("regtest", "u", "p", vec![], None, None, None)
     }
 
+    /// A regtest Nido whose header chain holds `n` headers above genesis, in `sync`.
+    fn with_headers(
+        n: u32,
+        sync: SyncState,
+    ) -> (
+        AppState,
+        Vec<bip157::chain::IndexedHeader>,
+        tokio::sync::watch::Sender<SyncState>,
+    ) {
+        let genesis = genesis_block(Network::Regtest).block_hash();
+        let chain = crate::header_store::test_chain(genesis, 1, n, 1);
+        let (headers, tx) = crate::headers::HeaderChain::for_test(Network::Regtest, &chain, sync);
+        let mut s = state();
+        s.headers = Some(headers);
+        (s, chain, tx)
+    }
+
+    async fn rpc_err(s: &AppState, method: &str, params: Value) -> (i64, String) {
+        let e = dispatch(s, None, method, &params).await.unwrap_err();
+        (e.code, e.message)
+    }
+
+    #[tokio::test]
+    async fn without_peers_getblockchaininfo_does_not_claim_a_finished_sync() {
+        let genesis = genesis_block(Network::Regtest).block_hash().to_string();
+        let (offline, _, _tx) = with_headers(0, SyncState::Offline);
+        for s in [&offline, &state()] {
+            let info = dispatch(s, None, "getblockchaininfo", &json!([]))
+                .await
+                .unwrap();
+            assert_eq!(info["blocks"], json!(0));
+            assert_eq!(info["bestblockhash"], json!(genesis));
+            assert_eq!(info["initialblockdownload"], json!(true));
+            assert_eq!(info["verificationprogress"], json!(0.0));
+            assert_eq!(info["header_status"], json!("offline"));
+        }
+    }
+
+    #[tokio::test]
+    async fn a_header_chain_left_behind_says_so() {
+        // Mainnet at genesis, marked synced: a tip years old is not a finished sync.
+        let (headers, _tx) =
+            crate::headers::HeaderChain::for_test(Network::Bitcoin, &[], SyncState::Synced);
+        let mut s = AppState::new("mainnet", "u", "p", vec![], None, None, None);
+        s.headers = Some(headers);
+        let info = dispatch(&s, None, "getblockchaininfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(info["header_status"], json!("stale"));
+        assert_eq!(
+            info["initialblockdownload"],
+            json!(true),
+            "older than a day, as Core"
+        );
+        assert!(info["verificationprogress"].as_f64().unwrap() < 0.01);
+    }
+
+    #[tokio::test]
+    async fn a_synced_header_chain_still_reports_a_finished_sync() {
+        let (s, chain, _tx) = with_headers(5, SyncState::Synced);
+        let info = dispatch(&s, None, "getblockchaininfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(info["blocks"], json!(5));
+        assert_eq!(info["headers"], json!(5));
+        assert_eq!(
+            info["bestblockhash"],
+            json!(chain[4].header.block_hash().to_string())
+        );
+        assert_eq!(info["initialblockdownload"], json!(false));
+        assert_eq!(info["verificationprogress"], json!(1.0));
+        assert_eq!(info["header_status"], json!("synced"));
+        assert_eq!(info["warnings"], json!([]));
+    }
+
+    #[tokio::test]
+    async fn block_queries_answer_core_errors_for_blocks_nido_does_not_know() {
+        let s = state();
+        let out = |m: &str| (-8, m.to_string());
+        assert_eq!(
+            rpc_err(&s, "getblockhash", json!([1])).await,
+            out("Block height out of range")
+        );
+        assert_eq!(
+            rpc_err(&s, "getblockhash", json!([-1])).await,
+            out("Block height out of range")
+        );
+        assert_eq!(rpc_err(&s, "getblockhash", json!(["1"])).await.0, -3);
+        let unknown = "01".repeat(32);
+        assert_eq!(
+            rpc_err(&s, "getblockheader", json!([unknown])).await,
+            (-5, "Block not found".to_string())
+        );
+        assert_eq!(
+            rpc_err(&s, "getblockheader", json!([unknown, false])).await,
+            (-5, "Block not found".to_string())
+        );
+        assert_eq!(
+            rpc_err(&s, "getblockheader", json!(["bad"])).await,
+            out("blockhash must be of length 64 (not 3, for 'bad')")
+        );
+        let not_hex = "zz".repeat(32);
+        assert_eq!(
+            rpc_err(&s, "getblockheader", json!([not_hex])).await,
+            out(&format!(
+                "blockhash must be hexadecimal string (not '{not_hex}')"
+            ))
+        );
+        assert_eq!(
+            rpc_err(&s, "getblockstats", json!([1])).await,
+            out("Target block height 1 after current tip 0")
+        );
+        assert_eq!(
+            rpc_err(&s, "getblockstats", json!([-1])).await,
+            out("Target block height -1 is negative")
+        );
+        assert_eq!(
+            rpc_err(&s, "getblockstats", json!([unknown])).await,
+            (-5, "Block not found".to_string())
+        );
+        // What Sparrow asks for (every statistic) needs the block's transactions, which a
+        // light client does not have: a pruned Core says the same, and Sparrow skips it.
+        let pruned = (-1, "Block not available (pruned data)".to_string());
+        assert_eq!(rpc_err(&s, "getblockstats", json!([0])).await, pruned);
+        assert_eq!(
+            rpc_err(&s, "getblockstats", json!([0, ["height", "avgfeerate"]])).await,
+            pruned
+        );
+    }
+
+    #[tokio::test]
+    async fn the_genesis_block_is_the_selected_network_s() {
+        for name in ["mainnet", "signet", "testnet4", "regtest"] {
+            let s = AppState::new(name, "u", "p", vec![], None, None, None);
+            let genesis = genesis_block(s.network_kind);
+            let hash = genesis.block_hash().to_string();
+            assert_eq!(
+                dispatch(&s, None, "getblockhash", &json!([0]))
+                    .await
+                    .unwrap(),
+                json!(hash),
+                "{name}"
+            );
+            let h = dispatch(&s, None, "getblockheader", &json!([hash]))
+                .await
+                .unwrap();
+            assert_eq!(
+                (
+                    h["height"].clone(),
+                    h["time"].clone(),
+                    h["confirmations"].clone()
+                ),
+                (json!(0), json!(genesis.header.time), json!(1)),
+                "{name}"
+            );
+            assert_eq!(h["hash"], json!(hash));
+            assert!(
+                h.get("previousblockhash").is_none(),
+                "Core leaves it out at genesis"
+            );
+            assert_eq!(
+                dispatch(&s, None, "getblockheader", &json!([hash, false]))
+                    .await
+                    .unwrap(),
+                json!(consensus::encode::serialize_hex(&genesis.header))
+            );
+            let stats = dispatch(
+                &s,
+                None,
+                "getblockstats",
+                &json!([0, ["height", "blockhash", "time", "mediantime"]]),
+            )
+            .await
+            .unwrap();
+            assert_eq!(
+                stats,
+                json!({"height": 0, "blockhash": hash, "time": genesis.header.time, "mediantime": genesis.header.time})
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn block_queries_sparrow_sends_still_answer_from_the_header_chain() {
+        let (s, chain, _tx) = with_headers(5, SyncState::Synced);
+        let hash = |h: u32| chain[h as usize - 1].header.block_hash().to_string();
+        // As in captures/cormorant.jsonl: getblockhash [h], getblockheader [hash] and [hash, false].
+        assert_eq!(
+            dispatch(&s, None, "getblockhash", &json!([3]))
+                .await
+                .unwrap(),
+            json!(hash(3))
+        );
+        assert_eq!(
+            dispatch(&s, None, "getblockhash", &json!([5]))
+                .await
+                .unwrap(),
+            json!(hash(5))
+        );
+        assert_eq!(
+            rpc_err(&s, "getblockhash", json!([6])).await,
+            (-8, "Block height out of range".to_string())
+        );
+        let h = dispatch(&s, None, "getblockheader", &json!([hash(3)]))
+            .await
+            .unwrap();
+        let header = chain[2].header;
+        assert_eq!(h["hash"], json!(hash(3)));
+        assert_eq!(h["height"], json!(3));
+        assert_eq!(h["confirmations"], json!(3));
+        assert_eq!(h["previousblockhash"], json!(hash(2)));
+        assert_eq!(h["nextblockhash"], json!(hash(4)));
+        assert_eq!(h["time"], json!(header.time));
+        assert_eq!(
+            h["mediantime"],
+            json!(chain[1].header.time),
+            "median of genesis and blocks 1-3"
+        );
+        assert_eq!(h["merkleroot"], json!(header.merkle_root.to_string()));
+        assert_eq!(h["bits"], json!("207fffff"));
+        assert!(h.get("nextblockhash").is_some());
+        let tip = dispatch(&s, None, "getblockheader", &json!([hash(5)]))
+            .await
+            .unwrap();
+        assert!(tip.get("nextblockhash").is_none());
+        assert_eq!(tip["confirmations"], json!(1));
+        assert_eq!(
+            dispatch(&s, None, "getblockheader", &json!([hash(3), false]))
+                .await
+                .unwrap(),
+            json!(consensus::encode::serialize_hex(&header))
+        );
+        let stats = dispatch(
+            &s,
+            None,
+            "getblockstats",
+            &json!([hash(4), ["blockhash", "height", "time"]]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            stats,
+            json!({"height": 4, "blockhash": hash(4), "time": chain[3].header.time})
+        );
+        assert_eq!(
+            rpc_err(&s, "getblockstats", json!([6])).await,
+            (-8, "Target block height 6 after current tip 5".to_string())
+        );
+    }
+
     // External-only descriptors: maybe_start_engine won't start a real sync (needs
     // external+change), so these tests touch no network.
     fn ext_only() -> Value {
@@ -2614,6 +3021,470 @@ mod tests {
         ]
     }
 
+    /// The script at `index` of a ranged descriptor.
+    fn script_at(desc: &Value, index: u32) -> bdk_wallet::bitcoin::ScriptBuf {
+        let desc = desc.as_str().unwrap().to_string();
+        let w = bdk_wallet::Wallet::create_single(desc)
+            .network(Network::Regtest)
+            .create_wallet_no_persist()
+            .unwrap();
+        w.peek_address(bdk_wallet::KeychainKind::External, index)
+            .script_pubkey()
+    }
+
+    #[tokio::test]
+    async fn the_range_sparrow_asks_for_is_scanned_with_its_end_included() {
+        let s = state();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"]))
+            .await
+            .unwrap();
+        let mut pair = account(7, 0, json!(0));
+        pair[0]["range"] = json!(1500);
+        pair[1]["range"] = json!([0, 1000]);
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair]))
+            .await
+            .unwrap();
+        let engine = engines(&s).await[0].clone();
+        let scripts = engine.scan().await.scripts().clone();
+        for i in [0, 1000, 1500] {
+            assert!(
+                scripts.contains(&script_at(&pair[0]["desc"], i)),
+                "receive {i}"
+            );
+        }
+        assert!(
+            !scripts.contains(&script_at(&pair[0]["desc"], 1501)),
+            "nothing past its end"
+        );
+        assert!(
+            scripts.contains(&script_at(&pair[1]["desc"], 1000)),
+            "change 1000, as Core's [0,1000]"
+        );
+        assert!(!scripts.contains(&script_at(&pair[1]["desc"], 1001)));
+        // Once synced, later blocks are checked against the same addresses.
+        engine.resume_from_tip().await;
+        let scripts = engine.scan().await.scripts().clone();
+        assert!(
+            scripts.contains(&script_at(&pair[0]["desc"], 1500)),
+            "still watched once synced"
+        );
+        assert!(scripts.contains(&script_at(&pair[1]["desc"], 1000)));
+        // And listdescriptors says so, as Core: [start, end], end included.
+        let list = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false]))
+            .await
+            .unwrap();
+        assert_eq!(list["descriptors"][0]["range"], json!([0, 1500]));
+        assert_eq!(list["descriptors"][1]["range"], json!([0, 1000]));
+    }
+
+    #[tokio::test]
+    async fn every_import_sparrow_sent_is_accepted_whole() {
+        // Taken from captures/cormorant*.jsonl: single key with an addr() entry, taproot,
+        // and a sortedmulti multisig whose change keys come in another order.
+        let imports: Vec<Value> =
+            serde_json::from_str(include_str!("fixtures/sparrow-imports.json")).unwrap();
+        assert_eq!(imports.len(), 5);
+        for import in imports {
+            let s = state();
+            dispatch(&s, None, "createwallet", &json!(["cormorant"]))
+                .await
+                .unwrap();
+            let r = dispatch(&s, Some("cormorant"), "importdescriptors", &json!([import]))
+                .await
+                .unwrap();
+            let n = import.as_array().unwrap().len();
+            assert_eq!(
+                r,
+                Value::Array(vec![json!({"success": true}); n]),
+                "{import}"
+            );
+            assert_eq!(s.descriptors("cormorant").len(), n, "all of them kept");
+            assert_eq!(engines(&s).await.len(), 1, "its wallet scans: {import}");
+        }
+    }
+
+    #[tokio::test]
+    async fn an_import_answers_for_each_entry_and_keeps_only_those_nido_can_open() {
+        use bdk_wallet::bitcoin::bip32::Xpriv;
+        let s = state();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"]))
+            .await
+            .unwrap();
+        let pair = account(7, 0, json!(0));
+        let entry = |desc: String| json!({"desc": desc, "active": true, "internal": false, "timestamp": 0, "range": 1000});
+        let mut wrong_range = account(8, 0, json!(0))[0].clone();
+        wrong_range["range"] = json!([18, 10]);
+        let private = Xpriv::new_master(Network::Testnet, &[9; 32]).unwrap();
+        let mainnet = "xpub661MyMwAqRbcFtXgS5sYJABqqG9YLmC4Q1Rdap9gSE8NqtwybGhePY2gZ29ESFjqJoCu1Rupje8YtGqsefD265TMg7usUDFdp6W1EGMcet8";
+        let batch = json!([[
+            pair[0],
+            entry("wpkh(tpubnot-a-key/0/*)".to_string()),
+            wrong_range,
+            entry(format!("wpkh({private}/0/*)")),
+            entry(format!("wpkh({mainnet}/0/*)")),
+            json!({"desc": "addr(bc1qar0srrr7xfkvy5l643lydnw9re59gtzzwf5mdq)", "timestamp": 0, "internal": true}),
+            json!({"desc": "wpkh(tpubnot-a-key/0/*)", "timestamp": "yesterday"}),
+            pair[1],
+        ]]);
+        let r = dispatch(&s, Some("cormorant"), "importdescriptors", &batch)
+            .await
+            .unwrap();
+        let codes: Vec<Value> = r
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["error"]["code"].clone())
+            .collect();
+        let ok: Vec<Value> = r
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|e| e["success"].clone())
+            .collect();
+        assert_eq!(
+            ok,
+            vec![
+                json!(true),
+                json!(false),
+                json!(false),
+                json!(false),
+                json!(false),
+                json!(false),
+                json!(false),
+                json!(true)
+            ],
+            "{r}"
+        );
+        assert_eq!(
+            codes,
+            vec![
+                Value::Null,
+                json!(-5),
+                json!(-8),
+                json!(-4),
+                json!(-5),
+                json!(-5),
+                json!(-3),
+                Value::Null
+            ],
+            "{r}"
+        );
+        assert!(
+            r[2]["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("begin after end"),
+            "{r}"
+        );
+        // Only the good ones are kept, and their wallet scans.
+        assert_eq!(s.descriptors("cormorant"), pair);
+        assert_eq!(engines(&s).await.len(), 1);
+        // A secret key is not repeated back.
+        assert!(!r.to_string().contains(&private.to_string()));
+    }
+
+    #[tokio::test]
+    async fn a_range_given_as_start_and_end_is_reported_as_given() {
+        let s = state();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"]))
+            .await
+            .unwrap();
+        let mut pair = account(7, 0, json!(0));
+        pair[0]["range"] = json!([0, 4000]);
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair]))
+            .await
+            .unwrap();
+        let list = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false]))
+            .await
+            .unwrap();
+        assert_eq!(
+            list["descriptors"][0]["range"],
+            json!([0, 4000]),
+            "Whirlpool postmix"
+        );
+        assert_eq!(list["descriptors"][1]["range"], json!([0, 1000]));
+        let scripts = engines(&s).await[0].scan().await.scripts().clone();
+        assert!(scripts.contains(&script_at(&pair[0]["desc"], 4000)));
+    }
+
+    #[tokio::test]
+    async fn a_wider_range_scans_the_wallet_again_from_its_start_and_a_narrower_one_keeps_it() {
+        let dir = vault_dir("rango-mayor");
+        let mut s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        let start = HashCheckpoint::new(
+            393,
+            <BlockHash as bdk_wallet::bitcoin::hashes::Hash>::hash(b"start"),
+        );
+        s.birthday = Some((393, start.hash.to_string()));
+        dispatch(&s, None, "createwallet", &json!(["cormorant"]))
+            .await
+            .unwrap();
+        let mut pair = account(7, 0, json!("now"));
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair]))
+            .await
+            .unwrap();
+        let first = engines(&s).await[0].clone();
+        first.resume_from_tip().await;
+        first
+            .apply_update(bdk_wallet::Update::default())
+            .await
+            .unwrap();
+        assert!(!first.is_recovering());
+
+        pair[0]["range"] = json!(1500);
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair]))
+            .await
+            .unwrap();
+        let wider = engines(&s).await[0].clone();
+        assert!(
+            !Arc::ptr_eq(&first, &wider),
+            "scanned again for the wider range"
+        );
+        assert!(wider.is_recovering());
+        assert_eq!(
+            (wider.start_height(), wider.scan_from()),
+            (393, start),
+            "from its own start"
+        );
+        assert!(
+            wider
+                .scan()
+                .await
+                .scripts()
+                .contains(&script_at(&pair[0]["desc"], 1500))
+        );
+
+        // A narrower one later keeps the wallet, and what is watched.
+        pair[0]["range"] = json!(1200);
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair]))
+            .await
+            .unwrap();
+        assert!(
+            Arc::ptr_eq(&wider, &engines(&s).await[0]),
+            "not scanned again"
+        );
+        let list = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false]))
+            .await
+            .unwrap();
+        assert_eq!(list["descriptors"][0]["range"], json!([0, 1500]));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A data dir with what Nido 0.1.3 saved of a wallet imported with "now" at height 393
+    /// of a regtest chain, synced up to 406 with a payment of 0.5 BTC: its meta has no ranges.
+    /// The state opened on it takes "now" as the tip of then, 406, as with a header chain.
+    fn nido_on_0_1_3_files(dir: &std::path::Path) -> AppState {
+        let mut s = AppState::new(
+            "regtest",
+            "u",
+            "p",
+            vec![],
+            None,
+            Some(dir.to_path_buf()),
+            None,
+        );
+        s.birthday = Some((
+            406,
+            "6788da7ac5196fcd870ec721a53e57e6121b712a94d78cdcad96ccf5c2e6c42c".to_string(),
+        ));
+        s
+    }
+
+    fn data_dir_of_0_1_3(name: &str) -> std::path::PathBuf {
+        let dir = vault_dir(name);
+        for (file, text) in [
+            (
+                "core-wallets.json",
+                include_str!("fixtures/wallet-0.1.3/core-wallets.json"),
+            ),
+            (
+                "ebcdc434e5bab150.json",
+                include_str!("fixtures/wallet-0.1.3/ebcdc434e5bab150.json"),
+            ),
+            (
+                "ebcdc434e5bab150.meta.json",
+                include_str!("fixtures/wallet-0.1.3/ebcdc434e5bab150.meta.json"),
+            ),
+        ] {
+            std::fs::write(dir.join(file), text).unwrap();
+        }
+        dir
+    }
+
+    #[tokio::test]
+    async fn a_wallet_saved_by_0_1_3_comes_back_synced_without_scanning_again() {
+        let dir = data_dir_of_0_1_3("de-0.1.3");
+        let s = nido_on_0_1_3_files(&dir);
+        restore_wallets(&s).await;
+        let engine = engines(&s).await[0].clone();
+        assert_eq!(engine.id(), "ebcdc434e5bab150");
+        assert!(!engine.is_recovering(), "not scanned again");
+        assert!(engine.take_resume().is_none());
+        assert_eq!(engine.start_height(), 393);
+        assert_eq!(
+            engine.scan_from(),
+            engine.near_tip().await,
+            "it goes on from its tip"
+        );
+        assert_eq!(engine.balance_sat().await, 50_000_000);
+        // 0.1.3 checked 1000 addresses of each keychain: that is what it is known to cover.
+        assert_eq!(
+            engine.ranges(),
+            [DescriptorRange {
+                start: 0,
+                end: 1000
+            }; 2]
+        );
+        let meta: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join("ebcdc434e5bab150.meta.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            meta["ranges"],
+            json!({"external": [0, 1000], "internal": [0, 1000]}),
+            "{meta}"
+        );
+        assert_eq!(meta["start_height"], json!(393));
+
+        // Sparrow imports it again as it always does, with 1000: the same wallet goes on.
+        let pair = s.descriptors("cormorant");
+        let mut again = pair.clone();
+        for e in &mut again {
+            e["range"] = json!(1000);
+        }
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([again]))
+            .await
+            .unwrap();
+        assert!(
+            Arc::ptr_eq(&engine, &engines(&s).await[0]),
+            "not scanned again"
+        );
+        let list = dispatch(&s, Some("cormorant"), "listdescriptors", &json!([false]))
+            .await
+            .unwrap();
+        assert_eq!(list["descriptors"][0]["range"], json!([0, 1000]));
+        drop((engine, s));
+
+        // Restarted, it is a wallet saved with its ranges, as any other.
+        let s = nido_on_0_1_3_files(&dir);
+        restore_wallets(&s).await;
+        assert!(!engines(&s).await[0].is_recovering());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_wallet_saved_by_0_1_3_asked_for_more_addresses_is_scanned_from_its_start() {
+        let dir = data_dir_of_0_1_3("de-0.1.3-mas");
+        let s = nido_on_0_1_3_files(&dir);
+        restore_wallets(&s).await;
+        let mut pair = s.descriptors("cormorant");
+        pair[0]["range"] = json!(1500);
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair]))
+            .await
+            .unwrap();
+        let wider = engines(&s).await[0].clone();
+        assert!(wider.is_recovering());
+        let hash_393 =
+            BlockHash::from_str("2ffc079aa72053cac548b8ac19a955ed1e5036871612784320e1bf40f6fed1c6")
+                .unwrap();
+        // From where it started, never from where its address type starts (genesis here).
+        assert_eq!(wider.scan_from(), HashCheckpoint::new(393, hash_393));
+        assert_eq!(wider.start_height(), 393);
+        assert_eq!(wider.balance_sat().await, 50_000_000, "what it found stays");
+        assert_eq!(
+            wider.ranges(),
+            [
+                DescriptorRange {
+                    start: 0,
+                    end: 1500
+                },
+                DescriptorRange {
+                    start: 0,
+                    end: 1000
+                }
+            ]
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_wider_range_for_one_keychain_alone_scans_its_wallet_again() {
+        let s = state();
+        dispatch(&s, None, "createwallet", &json!(["cormorant"]))
+            .await
+            .unwrap();
+        let mut pair = account(7, 0, json!(0));
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair]))
+            .await
+            .unwrap();
+        let first = engines(&s).await[0].clone();
+        pair[0]["range"] = json!([0, 1500]);
+        let r = dispatch(
+            &s,
+            Some("cormorant"),
+            "importdescriptors",
+            &json!([[pair[0]]]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(r, json!([{"success": true}]));
+        let wider = engines(&s).await[0].clone();
+        assert!(!Arc::ptr_eq(&first, &wider), "its wallet is scanned again");
+        assert_eq!(
+            wider.ranges(),
+            [
+                DescriptorRange {
+                    start: 0,
+                    end: 1500
+                },
+                DescriptorRange::DEFAULT
+            ]
+        );
+        assert_eq!(engines(&s).await.len(), 1);
+    }
+
+    #[tokio::test]
+    async fn the_range_comes_back_after_a_restart_without_scanning_again() {
+        let dir = vault_dir("rango-reinicio");
+        let s = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        dispatch(&s, None, "createwallet", &json!(["cormorant"]))
+            .await
+            .unwrap();
+        let mut pair = account(7, 0, json!(0));
+        pair[0]["range"] = json!(1500);
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair]))
+            .await
+            .unwrap();
+        let engine = engines(&s).await[0].clone();
+        engine.resume_from_tip().await;
+        engine
+            .apply_update(bdk_wallet::Update::default())
+            .await
+            .unwrap();
+        let meta: Value = serde_json::from_str(
+            &std::fs::read_to_string(dir.join(format!("{}.meta.json", engine.id()))).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(
+            meta["ranges"],
+            json!({"external": [0, 1500], "internal": [0, 1000]}),
+            "{meta}"
+        );
+        drop((engine, s));
+
+        let again = AppState::new("regtest", "u", "p", vec![], None, Some(dir.clone()), None);
+        restore_wallets(&again).await;
+        let back = engines(&again).await[0].clone();
+        assert!(!back.is_recovering(), "synced before: not scanned again");
+        assert!(
+            back.scan()
+                .await
+                .scripts()
+                .contains(&script_at(&pair[0]["desc"], 1500))
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
     #[tokio::test]
     async fn import_reports_each_invalid_request_and_only_persists_valid_entries() {
         let dir = vault_dir("invalid-import");
@@ -2651,6 +3522,49 @@ mod tests {
             "change can arrive in a separate call"
         );
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn reimporting_only_change_with_a_checksum_restarts_the_same_wallet() {
+        let s = state();
+        s.create_wallet("cormorant");
+        let mut pair = account(7, 0, json!(0));
+        pair[0]["range"] = json!(4);
+        pair[1]["range"] = json!(5);
+        dispatch(&s, Some("cormorant"), "importdescriptors", &json!([pair]))
+            .await
+            .unwrap();
+        let initial = engines(&s).await[0].clone();
+        let mut change = pair[1].clone();
+        let desc = initial.change();
+        let checksum = bdk_wallet::descriptor::calc_checksum(desc).unwrap();
+        change["desc"] = json!(format!("{desc}#{checksum}"));
+        change["range"] = json!([2, 35]);
+        let result = dispatch(
+            &s,
+            Some("cormorant"),
+            "importdescriptors",
+            &json!([[change]]),
+        )
+        .await
+        .unwrap();
+        assert_eq!(result, json!([{"success": true}]));
+        assert_eq!(s.descriptors("cormorant").len(), 2);
+        let active = engines(&s).await;
+        assert_eq!(active.len(), 1);
+        let wider = &active[0];
+        assert!(!Arc::ptr_eq(&initial, wider));
+        assert_eq!(wider.id(), initial.id());
+        assert_eq!(wider.change(), desc);
+        assert_eq!(wider.ranges()[0], initial.ranges()[0]);
+        assert_eq!(wider.ranges()[1].to_json(), json!([0, 35]));
+        assert!(
+            wider
+                .scan()
+                .await
+                .scripts()
+                .contains(&script_at(&pair[1]["desc"], 35))
+        );
     }
 
     #[tokio::test]
@@ -4015,6 +4929,9 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(reply, json!({"encrypted": true}));
+        let info = dispatch(&s, None, "getappinfo", &json!([])).await.unwrap();
+        assert_eq!(info["encrypted"], true);
+        assert_eq!(info["encryptionpending"], false);
         assert!(
             !dir.join("nido.log").exists(),
             "the log told the heights scanned"

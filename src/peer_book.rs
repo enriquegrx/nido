@@ -134,8 +134,11 @@ pub fn onion_peer((key, port): Onion) -> TrustedPeer {
 fn peer_label(address: &AddrV2) -> Option<String> {
     use safelog::DisplayRedacted;
     match address {
-        AddrV2::TorV3(key) => Some(tor_hscrypto::pk::HsId::from(*key)
-            .display_unredacted().to_string()),
+        AddrV2::TorV3(key) => Some(
+            tor_hscrypto::pk::HsId::from(*key)
+                .display_unredacted()
+                .to_string(),
+        ),
         _ => ip_of(address.clone()).map(|ip| ip.to_string()),
     }
 }
@@ -486,7 +489,9 @@ impl PeerBook {
 
     #[cfg(target_os = "macos")]
     fn observe_times(inner: &mut Inner) {
-        inner.observations.record(inner.connected.values().flatten());
+        inner
+            .observations
+            .record(inner.connected.values().flatten());
     }
 
     #[cfg(target_os = "macos")]
@@ -514,7 +519,9 @@ impl PeerBook {
         for (node, peers) in &inner.connected {
             for address in peers {
                 let ip = ip_of(address.clone());
-                let Some(name) = peer_label(address) else { continue };
+                let Some(name) = peer_label(address) else {
+                    continue;
+                };
                 let entry = ip.and_then(|ip| inner.entries.get(&ip));
                 let roles = rows
                     .entry(name)
@@ -536,7 +543,9 @@ impl PeerBook {
                     .and_then(|ip| geoip.lookup_country_code(ip))
                     .map(ToString::to_string)
                     .filter(|code| {
-                        code.len() == 2 && code != "ZZ" && code.bytes().all(|c| c.is_ascii_uppercase())
+                        code.len() == 2
+                            && code != "ZZ"
+                            && code.bytes().all(|c| c.is_ascii_uppercase())
                     });
                 serde_json::json!({
                     "address": address, "headers": headers, "filters": filters,
@@ -844,13 +853,17 @@ mod tests {
         let network = Network::Regtest;
         let guard = TcpListener::bind("127.0.0.1:0").await.unwrap();
         let book = PeerBook::open(None, ips(&["127.0.0.1"]));
-        let (node, client) = book.configure_route(
-            bip157::Builder::new(network).headers_only_sync().required_peers(1),
-            None,
-            network,
-            &book.offer(1),
-            Some(guard.local_addr().unwrap()),
-        ).build();
+        let (node, client) = book
+            .configure_route(
+                bip157::Builder::new(network)
+                    .headers_only_sync()
+                    .required_peers(1),
+                None,
+                network,
+                &book.offer(1),
+                Some(guard.local_addr().unwrap()),
+            )
+            .build();
         let running = tokio::spawn(node.run());
         tokio::time::timeout(Duration::from_secs(5), async {
             let (mut client, _) = guard.accept().await.unwrap();
@@ -862,7 +875,9 @@ mod tests {
             client.read_exact(&mut request).await.unwrap();
             assert_eq!(request, [5, 1, 0, 1, 127, 0, 0, 1]);
             assert_eq!(client.read_u16().await.unwrap(), 18444);
-        }).await.unwrap();
+        })
+        .await
+        .unwrap();
         let _ = client.requester.shutdown();
         running.abort();
     }

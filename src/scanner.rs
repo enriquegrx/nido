@@ -101,9 +101,11 @@ enum Command {
 #[cfg(target_os = "macos")]
 pub(crate) fn waiting_for_tunnel(book: &PeerBook) -> bool {
     crate::macos_vpn::guard_waiting()
-        && !book.own_node.iter().chain(book.preferred.iter()).any(|node| {
-            matches!(node.target(), crate::tor::Target::Ip(a) if a.ip().is_loopback())
-        })
+        && !book
+            .own_node
+            .iter()
+            .chain(book.preferred.iter())
+            .any(|node| matches!(node.target(), crate::tor::Target::Ip(a) if a.ip().is_loopback()))
 }
 
 /// Only watchdog retries, not normal peer rotations, restarts or manual actions.
@@ -440,7 +442,8 @@ struct Node {
     /// The wallets each of those blocks matched, in the same order.
     matched: VecDeque<Vec<u64>>,
     chain_events: Vec<BlockHeaderChanges>,
-    /// Every wallet's scripts, checked first so most filters need one check.
+    /// A superset of every wallet's scripts. The per-wallet filter check
+    /// excludes mempool-only scripts before a block is fetched.
     union: HashSet<ScriptBuf>,
     gossip: mpsc::UnboundedSender<GossipChange>,
     gossip_outpoints: HashSet<OutPoint>,
@@ -1418,7 +1421,7 @@ impl Task {
         let scripts: HashSet<_> = self
             .slots
             .iter()
-            .flat_map(|s| s.scan.scripts().iter().cloned())
+            .flat_map(|s| s.scan.gossip_scripts().cloned())
             .collect();
         let mut outpoints = HashSet::new();
         for slot in &self.slots {
@@ -1427,11 +1430,7 @@ impl Task {
         // Kyoto extends a subscription; explicitly replace it when a wallet leaves.
         let reset =
             !scripts.is_superset(&node.union) || !outpoints.is_superset(&node.gossip_outpoints);
-        let added = if reset {
-            scripts.iter().cloned().collect()
-        } else {
-            scripts.difference(&node.union).cloned().collect()
-        };
+        let added = unwatched(&node.union, &scripts, reset);
         let spent = if reset {
             outpoints.iter().copied().collect()
         } else {
@@ -1450,6 +1449,19 @@ impl Task {
         }
         node.union = scripts;
         node.gossip_outpoints = outpoints;
+    }
+}
+
+/// Kyoto extends an active subscription. A replacement needs the whole set again.
+fn unwatched(
+    watched: &HashSet<ScriptBuf>,
+    wanted: &HashSet<ScriptBuf>,
+    reset: bool,
+) -> Vec<ScriptBuf> {
+    if reset {
+        wanted.iter().cloned().collect()
+    } else {
+        wanted.difference(watched).cloned().collect()
     }
 }
 
@@ -2296,11 +2308,30 @@ mod tests {
         assert!(ordinary["last_retry_secs"].is_null());
         assert_eq!(scanner.recovery_status(idle, true, false)["stalled"], false);
         assert_eq!(scanner.recovery_status(idle, false, true)["stalled"], false);
-        scanner.task.lock().unwrap().as_ref().unwrap().config.recovery.record();
+        scanner
+            .task
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .config
+            .recovery
+            .record();
         let recovered = scanner.recovery_status(None, false, false);
         assert_eq!(recovered["retries"], 1);
         assert_eq!(recovered["stalled"], false);
         assert!(recovered["last_retry_secs"].is_u64());
+    }
+
+    #[test]
+    fn the_mempool_subscription_is_extended_with_the_scripts_not_watched_yet() {
+        let spk = |n: u8| ScriptBuf::from_bytes(vec![0x00, 0x14, n]);
+        let old = HashSet::from([spk(1), spk(2)]);
+        let new = HashSet::from([spk(1), spk(2), spk(3)]);
+        assert_eq!(unwatched(&HashSet::new(), &old, false).len(), 2);
+        assert!(unwatched(&old, &old, false).is_empty());
+        assert_eq!(unwatched(&old, &new, false), vec![spk(3)]);
+        assert_eq!(unwatched(&new, &old, true).len(), 2);
     }
 
     #[test]

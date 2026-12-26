@@ -359,41 +359,47 @@ impl AppState {
             .collect()
     }
 
-    /// Record imported descriptors. Re-importing a descriptor already present (Sparrow
-    /// does this to request a rescan from an earlier birthday) replaces its entry, so
-    /// listdescriptors reports the latest timestamp instead of a duplicate.
+    /// Re-importing a branch keeps its earliest birthday and the union of its ranges.
     pub fn import_descriptors(&self, name: &str, descs: Vec<Value>) -> std::io::Result<()> {
         use crate::wallet_scan::DescriptorRange;
         let mut wallets = self.wallets.lock().unwrap();
         let mut next = wallets.clone();
         let list = next.entry(name.to_string()).or_default();
         for mut d in descs {
-            match list.iter().position(|e| e.get("desc") == d.get("desc")) {
-                Some(pos) => {
-                    // Re-imports may widen the interval. Never forget scripts (or an
-                    // earlier birthday) that another import already asked us to watch.
-                    let previous = &list[pos];
-                    if name == crate::electrum_account::WALLET && previous["nido_electrum"] == true
-                    {
-                        d["nido_electrum"] = Value::Bool(true);
-                    }
-                    if (d.get("range").is_some() || previous.get("range").is_some())
-                        && let (Ok(old), Ok(new)) = (
-                            DescriptorRange::from_entry(previous),
-                            DescriptorRange::from_entry(&d),
-                        )
-                    {
-                        let covered = old.union(new);
-                        d["range"] = json!([covered.start, covered.end]);
-                    }
-                    if let Some(ts) = previous["timestamp"].as_i64()
-                        && d["timestamp"].as_i64().is_none_or(|t| ts < t)
-                    {
-                        d["timestamp"] = json!(ts);
-                    }
-                    list[pos] = d;
+            let matching: Vec<_> = list
+                .iter()
+                .enumerate()
+                .filter_map(|(i, e)| same_import_branch(e, &d).then_some(i))
+                .collect();
+            let Some((&pos, duplicates)) = matching.split_first() else {
+                list.push(d);
+                continue;
+            };
+            // Earlier versions could keep several spellings of a change descriptor.
+            // Keep the first, which is the one the persisted BDK wallet opened.
+            d["desc"] = list[pos]["desc"].clone();
+            for &i in &matching {
+                let previous = &list[i];
+                if name == crate::electrum_account::WALLET && previous["nido_electrum"] == true {
+                    d["nido_electrum"] = Value::Bool(true);
                 }
-                None => list.push(d),
+                if (d.get("range").is_some() || previous.get("range").is_some())
+                    && let (Ok(old), Ok(new)) = (
+                        DescriptorRange::from_entry(previous),
+                        DescriptorRange::from_entry(&d),
+                    )
+                {
+                    d["range"] = old.union(new).to_json();
+                }
+                if let Some(ts) = previous["timestamp"].as_i64()
+                    && d["timestamp"].as_i64().is_none_or(|t| ts < t)
+                {
+                    d["timestamp"] = json!(ts);
+                }
+            }
+            list[pos] = d;
+            for &i in duplicates.iter().rev() {
+                list.remove(i);
             }
         }
         self.write_wallets(&next)?;
@@ -446,6 +452,21 @@ impl AppState {
     }
 }
 
+/// Match imports the same way when storing them and when starting a rescan.
+/// The exact receive descriptor identifies the persisted wallet. Its change
+/// branch can arrive with a checksum or with reordered sortedmulti keys.
+pub(crate) fn same_import_branch(a: &Value, b: &Value) -> bool {
+    let internal = a["internal"] == true;
+    if internal != (b["internal"] == true) {
+        return false;
+    }
+    let (Some(left), Some(right)) = (a["desc"].as_str(), b["desc"].as_str()) else {
+        return false;
+    };
+    left == right
+        || (internal && left.contains("/1/*") && canonical_desc(left) == canonical_desc(right))
+}
+
 /// `desc` without its checksum and with the keys of every `sortedmulti` sorted, so two
 /// descriptors that differ only in the order of those keys compare equal: Sparrow saves a
 /// multisig's change descriptor with its keys in another order than the receive one.
@@ -471,6 +492,36 @@ pub fn canonical_desc(desc: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn equivalent_change_reimports_merge_ranges_and_keep_pairing_and_birthday() {
+        let state = AppState::new("regtest", "u", "p", vec![], None, None, None);
+        let wallet = crate::electrum_account::WALLET;
+        let receive = json!({"desc":"wsh(sortedmulti(2,A/0/*,B/0/*))","internal":false,"range":3});
+        let change = "wsh(sortedmulti(2,A/1/*,B/1/*))";
+        let alternate = "wsh(sortedmulti(2,B/1/*,A/1/*))#checksum";
+        let first = json!({"desc":change,"internal":true,"range":[4,8],"timestamp":100,"nido_electrum":true});
+        let second = json!({"desc":alternate,"internal":true,"range":[6,12],"timestamp":"now"});
+        let mut other_branch = second.clone();
+        other_branch["internal"] = json!(false);
+        assert!(!same_import_branch(&first, &other_branch));
+        // Simulate an older wallet with two copies of the same change branch.
+        state.wallets.lock().unwrap().insert(
+            wallet.to_string(),
+            vec![receive.clone(), first, second.clone()],
+        );
+        let mut wider = second;
+        wider["range"] = json!([2, 5]);
+        wider["timestamp"] = json!(200);
+        state.import_descriptors(wallet, vec![wider]).unwrap();
+        let entries = state.descriptors(wallet);
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0], receive);
+        assert_eq!(entries[1]["desc"], change);
+        assert_eq!(entries[1]["range"], json!([2, 12]));
+        assert_eq!(entries[1]["timestamp"], 100);
+        assert_eq!(entries[1]["nido_electrum"], true);
+    }
 
     #[test]
     fn a_range_update_preserves_only_previously_paired_electrum_descriptors() {

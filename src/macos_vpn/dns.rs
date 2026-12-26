@@ -54,7 +54,9 @@ fn question(name: &str, kind: u8) -> Option<Vec<u8>> {
     getrandom::fill(&mut q[..2]).ok()?;
     for label in name.split('.') {
         if !(1..=63).contains(&label.len())
-            || !label.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            || !label
+                .bytes()
+                .all(|c| c.is_ascii_alphanumeric() || c == b'-')
         {
             return None;
         }
@@ -79,7 +81,9 @@ fn answers(query: &[u8], data: &[u8]) -> Option<Vec<IpAddr>> {
     let mut cursor = &data[query.len()..];
     let mut ips = Vec::new();
     for _ in 0..u16::from_be_bytes([data[6], data[7]]) {
-        cursor = cursor.strip_prefix(&[0xc0, 0x0c]).or_else(|| cursor.strip_prefix(owner))?;
+        cursor = cursor
+            .strip_prefix(&[0xc0, 0x0c])
+            .or_else(|| cursor.strip_prefix(owner))?;
         let rr = cursor.get(..10)?;
         let length = usize::from(u16::from_be_bytes([rr[8], rr[9]]));
         let value = cursor.get(10..10 + length)?;
@@ -89,7 +93,11 @@ fn answers(query: &[u8], data: &[u8]) -> Option<Vec<IpAddr>> {
                 (28, 16) => IpAddr::V6(Ipv6Addr::from(<[u8; 16]>::try_from(value).ok()?)),
                 _ => return None,
             };
-            if !ip.is_unspecified() && !ip.is_loopback() && !ip.is_multicast() && ip == ip.to_canonical() {
+            if !ip.is_unspecified()
+                && !ip.is_loopback()
+                && !ip.is_multicast()
+                && ip == ip.to_canonical()
+            {
                 ips.push(ip);
             }
         }
@@ -106,15 +114,28 @@ mod tests {
     fn never_use_unscoped_or_other_interface_resolvers() {
         let config = "resolver #1\n nameserver[0] : 192.0.2.4\n if_index : 9 (en0)\n\
                       resolver #2\n nameserver[0] : 10.2.0.1\n if_index : 12 (utun8)\n";
-        assert_eq!(scoped(config, "utun8", 12), Some("10.2.0.1".parse().unwrap()));
+        assert_eq!(
+            scoped(config, "utun8", 12),
+            Some("10.2.0.1".parse().unwrap())
+        );
         assert_eq!(scoped(config, "utun8", 13), None);
         assert_eq!(scoped(config, "utun9", 12), None);
-        assert_eq!(scoped("resolver #1\n nameserver[0] : 10.2.0.1", "utun8", 12), None);
+        assert_eq!(
+            scoped("resolver #1\n nameserver[0] : 10.2.0.1", "utun8", 12),
+            None
+        );
     }
 
     #[test]
     fn special_names_never_become_dns_questions() {
-        for name in ["localhost", "my-node.LOCAL.", "test.ONION", "name", "a..b", "foo.localhost"] {
+        for name in [
+            "localhost",
+            "my-node.LOCAL.",
+            "test.ONION",
+            "name",
+            "a..b",
+            "foo.localhost",
+        ] {
             assert!(question(name, 1).is_none());
         }
     }
@@ -126,7 +147,10 @@ mod tests {
         reply[2] = 0x81;
         reply[7] = 1;
         reply.extend([0xc0, 0x0c, 0, 1, 0, 1, 0, 0, 0, 30, 0, 4, 192, 0, 2, 1]);
-        assert_eq!(answers(&q, &reply), Some(vec!["192.0.2.1".parse().unwrap()]));
+        assert_eq!(
+            answers(&q, &reply),
+            Some(vec!["192.0.2.1".parse().unwrap()])
+        );
         for len in 0..reply.len() {
             assert!(answers(&q, &reply[..len]).is_none());
         }

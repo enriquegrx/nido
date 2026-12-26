@@ -324,7 +324,7 @@ impl HeaderChain {
         Some((height, store.header_at(height)?, store.tip()))
     }
 
-    /// Height and hash of the tip, and whether the headers are still downloading.
+    /// Height, hash and current sync state, including stale or unreachable tips.
     pub async fn tip(&self) -> (u32, BlockHash, SyncState) {
         let status = self.status();
         let store = self.read();
@@ -351,6 +351,28 @@ impl HeaderChain {
 
     fn read(&self) -> std::sync::RwLockReadGuard<'_, HeaderStore> {
         read(&self.store)
+    }
+
+    /// A chain holding `headers` above genesis, in `state`; the sender moves the state.
+    #[cfg(test)]
+    pub(crate) fn for_test(
+        network: Network,
+        headers: &[IndexedHeader],
+        state: SyncState,
+    ) -> (HeaderChain, watch::Sender<SyncState>) {
+        let mut store = HeaderStore::in_memory(network);
+        headers
+            .iter()
+            .for_each(|ih| store.stage(ih).expect("in memory"));
+        let (tx, state) = watch::channel(state);
+        (
+            HeaderChain {
+                store: Arc::new(RwLock::new(store)),
+                network,
+                state,
+            },
+            tx,
+        )
     }
 
     async fn derive(&self, birthday: Birthday, desc: &str) -> Result<HashCheckpoint> {
@@ -441,7 +463,10 @@ async fn follow(
                 },
                 _ = retry_disk.tick(), if disk_failed => {
                     let mut s = store.write().unwrap_or_else(|e| e.into_inner());
-                    if s.flush().is_ok() { disk_failed = false; }
+                    if s.flush().is_ok() {
+                        tracing::info!(target: crate::logs::SAFE, "cabeceras guardadas de nuevo hasta {}", s.tip());
+                        disk_failed = false;
+                    }
                     continue;
                 }
                 Some(w) = warn_rx.recv() => {
@@ -481,6 +506,10 @@ async fn follow(
             let synced = *tx.borrow() == SyncState::Synced;
             match event {
                 Event::ChainUpdate(changes) => {
+                    // A header can arrive before another NeedConnections notification.
+                    if matches!(*tx.borrow(), SyncState::Failed | SyncState::Offline) {
+                        tx.send_replace(SyncState::Syncing);
+                    }
                     let new = match &changes {
                         BlockHeaderChanges::Connected(_) => 1,
                         BlockHeaderChanges::Reorganized { accepted, .. } => accepted.len() as u64,
@@ -578,8 +607,8 @@ fn store_tip_is_fresh(store: &Store, network: Network) -> bool {
 }
 
 /// Publish that the headers reached the tip. Returns whether the node should be
-/// replaced to free the headers it downloaded since `started_at` (only while saving:
-/// the new node starts from the store's tip).
+/// replaced to free the headers it downloaded since `started_at` (the new node starts
+/// from the store's tip, which holds them on disk or, until written, in memory).
 fn mark_synced(store: &Store, tx: &watch::Sender<SyncState>, started_at: u32) -> bool {
     let tip = read(store).tip();
     tracing::info!(target: crate::logs::SAFE, "cabeceras sincronizadas hasta {tip}");
@@ -593,6 +622,8 @@ fn mark_synced(store: &Store, tx: &watch::Sender<SyncState>, started_at: u32) ->
 
 /// Mirror one chain change into the store. A reorg's accepted headers start at the
 /// fork point, so storing them in height order replaces the reorganized tail.
+/// Stage the entire branch before attempting a disk write. A failed flush leaves
+/// every staged header readable and does not prevent further chain updates.
 fn stage_changes(store: &mut HeaderStore, changes: BlockHeaderChanges) -> Result<()> {
     match changes {
         BlockHeaderChanges::Connected(ih) => store.stage(&ih),
@@ -814,6 +845,55 @@ mod tests {
             .await
             .unwrap_err();
         assert!(err.to_string().contains("not on the active chain"));
+    }
+
+    #[test]
+    fn headers_that_cannot_be_written_still_move_the_chain() {
+        let dir = std::env::temp_dir().join(format!("nido-headers-save-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = header_store::path_for(&dir, Network::Regtest);
+        let mut store = HeaderStore::open(&path, Network::Regtest).unwrap();
+        let genesis =
+            bdk_wallet::bitcoin::blockdata::constants::genesis_block(Network::Regtest).block_hash();
+        let chain = header_store::test_chain(genesis, 1, 3, 1);
+        chain.iter().for_each(|ih| store.stage(ih).unwrap());
+        store.flush().unwrap();
+        store.refuse_writes(&path);
+        // A reorg from height 2, then a block on top: none reaches the disk.
+        let branch = header_store::test_chain(chain[0].header.block_hash(), 2, 4, 2);
+        let reorg = BlockHeaderChanges::Reorganized {
+            accepted: branch[..3].iter().rev().copied().collect(),
+            reorganized: chain[1..].to_vec(),
+        };
+        stage_changes(&mut store, reorg).unwrap();
+        assert!(store.flush().is_err());
+        stage_changes(&mut store, BlockHeaderChanges::Connected(branch[3])).unwrap();
+        assert!(store.flush().is_err());
+        assert_eq!(store.tip(), 5, "the chain moved on in memory");
+        assert_eq!(store.header_at(5), Some(branch[3].header));
+        assert_eq!(store.height_of(branch[0].header.block_hash()), Some(2));
+        assert_eq!(store.height_of(chain[1].header.block_hash()), None);
+        assert!(store.pending_writes());
+        drop(store);
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_header_chain_tells_offline_and_behind_apart_from_synced() {
+        for state in [
+            SyncState::Offline,
+            SyncState::Syncing,
+            SyncState::Synced,
+            SyncState::Failed,
+        ] {
+            let (chain, _sender) = HeaderChain::for_test(Network::Regtest, &[], state);
+            assert_eq!(chain.tip().await.2, state);
+            assert_eq!(chain.is_synced(), state == SyncState::Synced);
+        }
+        let (behind, _sender) = HeaderChain::for_test(Network::Bitcoin, &[], SyncState::Synced);
+        assert_eq!(behind.tip().await.2, SyncState::Stale);
+        assert!(!behind.is_synced());
     }
 
     #[tokio::test]

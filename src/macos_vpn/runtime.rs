@@ -106,7 +106,13 @@ mod tests {
             assert!(result.is_err());
             assert!(rt.bind(&addr).await.is_err());
             assert!(rt.listen(&addr, &Default::default()).await.is_err());
-            assert!(timeout(Duration::from_millis(100), relay.accept()).await.is_err());
-        }).await.unwrap();
+            assert!(
+                timeout(Duration::from_millis(100), relay.accept())
+                    .await
+                    .is_err()
+            );
+        })
+        .await
+        .unwrap();
     }
 }

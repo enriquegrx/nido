@@ -32,7 +32,11 @@ fn protected(uid: u32, mode: u32) -> bool {
 fn cli_identity() -> Result<FileIdentity, &'static str> {
     let path = Path::new(CLI);
     // Check each component inside the bundle, with no symlink traversal.
-    for dir in path.ancestors().skip(1).take_while(|p| p.starts_with(BUNDLE)) {
+    for dir in path
+        .ancestors()
+        .skip(1)
+        .take_while(|p| p.starts_with(BUNDLE))
+    {
         let info = fs::symlink_metadata(dir).map_err(|_| "not_configured")?;
         if !info.is_dir() || !protected(info.uid(), info.mode()) {
             return Err("unknown");
@@ -62,7 +66,8 @@ fn verify_cli() -> Result<FileIdentity, &'static str> {
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null())
-            .status().map_err(|_| "unknown")?;
+            .status()
+            .map_err(|_| "unknown")?;
         if !check.success() || cli_identity()? != file {
             return Err("unknown");
         }
@@ -76,7 +81,9 @@ fn verify_cli() -> Result<FileIdentity, &'static str> {
 #[derive(Deserialize)]
 #[serde(tag = "state", rename_all = "snake_case")]
 enum Report {
-    Connected { details: Details },
+    Connected {
+        details: Details,
+    },
     Disconnected,
     Connecting,
     Disconnecting,
@@ -107,7 +114,10 @@ fn parse(data: &[u8]) -> Result<(u64, String), &'static str> {
         Report::Unknown => return Err("unknown"),
     };
     if !super::is_utun(&endpoint.tunnel_interface)
-        || endpoint.tunnel_type.as_deref().is_some_and(|kind| !kind.eq_ignore_ascii_case("wireguard"))
+        || endpoint
+            .tunnel_type
+            .as_deref()
+            .is_some_and(|kind| !kind.eq_ignore_ascii_case("wireguard"))
         || endpoint.address.port() == 0
         || endpoint.address.ip().is_unspecified()
         || endpoint.address.ip().is_multicast()
@@ -129,7 +139,8 @@ fn read_cli(args: &[&str]) -> Result<zeroize::Zeroizing<Vec<u8>>, &'static str> 
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())
-        .spawn().map_err(|_| "unknown")?;
+        .spawn()
+        .map_err(|_| "unknown")?;
     // A single state record fits in one pipe. A stalled or excessively
     // verbose client must also fail closed when just viewing the status.
     let deadline = Instant::now() + Duration::from_secs(1);
@@ -171,9 +182,16 @@ fn parse_resolver(data: &str) -> Option<IpAddr> {
             // unknown option rather than dropping the user's content filters.
             let mut bits = 0u8;
             for (i, label) in [
-                "Block ads", "Block trackers", "Block malware", "Block adult content",
-                "Block gambling", "Block social media",
-            ].iter().enumerate() {
+                "Block ads",
+                "Block trackers",
+                "Block malware",
+                "Block adult content",
+                "Block gambling",
+                "Block social media",
+            ]
+            .iter()
+            .enumerate()
+            {
                 match fields.next()?.split_once(": ")? {
                     (key, "false") if key == *label => (),
                     (key, "true") if key == *label => bits |= 1 << i,
@@ -183,11 +201,17 @@ fn parse_resolver(data: &str) -> Option<IpAddr> {
             if fields.next().is_some() {
                 return None;
             }
-            Some(IpAddr::from(if bits == 0 { [10, 64, 0, 1] } else { [100, 64, 0, bits] }))
+            Some(IpAddr::from(if bits == 0 {
+                [10, 64, 0, 1]
+            } else {
+                [100, 64, 0, bits]
+            }))
         }
         "Custom DNS: yes" if fields.next()? == "Servers:" => {
             let ip = fields.next()?.parse::<IpAddr>().ok()?;
-            if ip.is_loopback() || ip.is_multicast() || ip.is_unspecified()
+            if ip.is_loopback()
+                || ip.is_multicast()
+                || ip.is_unspecified()
                 || ip.to_canonical() != ip
                 || matches!(ip, IpAddr::V4(v) if v.is_private() || v.is_link_local() || v.is_broadcast())
                 || matches!(ip, IpAddr::V6(v) if v.is_unique_local() || v.is_unicast_link_local())
@@ -203,7 +227,11 @@ fn parse_resolver(data: &str) -> Option<IpAddr> {
 /// The CLI identifies the local interface explicitly. Only accept that
 /// interface when up, point-to-point, and carrying a WireGuard source address.
 pub(super) fn addresses(name: &str, config: &str) -> Option<Vec<IpAddr>> {
-    let header = config.lines().next()?.strip_prefix(name)?.strip_prefix(": flags=")?;
+    let header = config
+        .lines()
+        .next()?
+        .strip_prefix(name)?
+        .strip_prefix(": flags=")?;
     let flags = header.split_once('<')?.1.split_once('>')?.0;
     for required in ["UP", "POINTOPOINT", "RUNNING"] {
         if !flags.split(',').any(|flag| flag == required) {
@@ -244,14 +272,28 @@ mod tests {
         let filtered = defaults
             .replace("ads: false", "ads: true")
             .replace("malware: false", "malware: true");
-        assert_eq!(parse_resolver(&filtered), Some(IpAddr::from([100, 64, 0, 5])));
+        assert_eq!(
+            parse_resolver(&filtered),
+            Some(IpAddr::from([100, 64, 0, 5]))
+        );
         assert_eq!(parse_resolver(&format!("{defaults}Unknown: true")), None);
         assert_eq!(parse_resolver("Custom DNS: no"), None);
-        for invalid in ["::1", "127.0.0.1", "192.168.1.1", "::ffff:127.0.0.1", "server"] {
-            assert_eq!(parse_resolver(&format!("Custom DNS: yes\nServers:\n{invalid}")), None);
+        for invalid in [
+            "::1",
+            "127.0.0.1",
+            "192.168.1.1",
+            "::ffff:127.0.0.1",
+            "server",
+        ] {
+            assert_eq!(
+                parse_resolver(&format!("Custom DNS: yes\nServers:\n{invalid}")),
+                None
+            );
         }
-        assert_eq!(parse_resolver("Custom DNS: yes\nServers:\n192.0.2.1"),
-            Some(IpAddr::from([192, 0, 2, 1])));
+        assert_eq!(
+            parse_resolver("Custom DNS: yes\nServers:\n192.0.2.1"),
+            Some(IpAddr::from([192, 0, 2, 1]))
+        );
     }
 
     #[test]
@@ -308,15 +350,20 @@ mod tests {
     #[test]
     fn require_the_exact_active_tunnel_and_use_only_its_local_wireguard_ips() {
         let ips = addresses("utun17", CONFIG).unwrap();
-        assert_eq!(ips, [
-            "10.64.9.9".parse::<IpAddr>().unwrap(),
-            "fc00:bbbb:bbbb:bb01::42".parse::<IpAddr>().unwrap(),
-        ]);
+        assert_eq!(
+            ips,
+            [
+                "10.64.9.9".parse::<IpAddr>().unwrap(),
+                "fc00:bbbb:bbbb:bb01::42".parse::<IpAddr>().unwrap(),
+            ]
+        );
         assert_eq!(addresses("utun1", CONFIG), None);
         for bad in ["UP", "POINTOPOINT", "RUNNING"] {
             assert!(addresses("utun17", &CONFIG.replace(bad, "DOWN")).is_none());
         }
-        let stale = CONFIG.replace("10.64.9.9", "192.0.2.4").replace("fc00:bbbb", "2001:db8");
+        let stale = CONFIG
+            .replace("10.64.9.9", "192.0.2.4")
+            .replace("fc00:bbbb", "2001:db8");
         assert!(addresses("utun17", &stale).is_none());
     }
 }

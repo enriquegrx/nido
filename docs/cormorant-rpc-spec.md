@@ -60,9 +60,9 @@ Todos en `POST /wallet/cormorant`, JSON-RPC 1.0/2.0, auth HTTP Basic.
 | `getnetworkinfo` | `[]` | versión y red | `version` (310100 → exige ≥ v24), `subversion`, `networkactive` |
 | `getblockchaininfo` | `[]` | estado de cadena | `chain`, `blocks`, `headers`, `bestblockhash`, `initialblockdownload` |
 | `uptime` | `[]` | liveness | entero (segundos) |
-| `getblockhash` | `[height]` | altura→hash; detección de reorg | hash (string) |
-| `getblockheader` | `[hash]` | contexto de bloque | `height`, `time`, `previousblockhash`, `confirmations`, `nTx` |
-| `getblockstats` | `[height]` | Cormorant consulta comisiones por bloque | Nido admite la selección explícita de `height`, `blockhash`, `time` y `mediantime`. Indica que faltan datos si se solicitan comisiones o las estadísticas completas. |
+| `getblockhash` | `[height]` | hash por altura y detección de reorganizaciones | Devuelve el hash. Una altura fuera de la cadena conocida da el error -8 `Block height out of range`. |
+| `getblockheader` | `[hash]` | contexto de bloque | Incluye `height`, `time`, `previousblockhash`, `confirmations` y `nTx`. Un hash desconocido da el error -5 `Block not found`. |
+| `getblockstats` | `[height, stats]` | comisiones por bloque | Nido puede devolver `height`, `blockhash`, `time` y `mediantime` si se piden explícitamente. Las consultas completas o de comisiones como `feerate_percentiles` y `avgfeerate` reciben el error -1 `Block not available (pruned data)`. Sparrow omite ese bloque. |
 
 ### Wallet / ciclo de vida
 | Método | Params (ejemplo) | Notas |
@@ -71,7 +71,7 @@ Todos en `POST /wallet/cormorant`, JSON-RPC 1.0/2.0, auth HTTP Basic.
 | `loadwallet` | `["cormorant", true]` | `[name, load_on_startup]`; error -18 si no existe |
 | `createwallet` | `["cormorant", true, true, "", true, true, true, false]` | `[name, disable_private_keys, blank, passphrase, avoid_reuse, descriptors, load_on_startup, external_signer]` → **watch-only, blank, descriptor** |
 | `listdescriptors` | `[false]` | `[private]`; en wallet nueva devuelve `{descriptors: []}` |
-| `importdescriptors` | `[[{desc, active, timestamp:"now", internal, range:1000}, ...]]` | wpkh con `range:1000`; receive (`internal:false`) y change (`internal:true`); `timestamp:"now"` = sin rescan |
+| `importdescriptors` | `[[{desc, active, timestamp:"now", internal, range:1000}, ...]]` | wpkh, recepción y cambio | El rango de cada rama admite un entero `N` (de 0 a N) o `[inicio,fin]`, con ambos extremos incluidos. Al ampliar una rama, se revisa el historial desde la altura inicial de la cartera. Un rango menor conserva la cobertura anterior. |
 
 ### Sincronización / historial
 | Método | Params (ejemplo) | Notas |
@@ -224,8 +224,8 @@ campos que faltan rompen**.
 - `listsinceblock` → `transactions[]`, `removed[]`, `lastblock`; cada tx:
   `address`, `parent_descs`, `category`, `confirmations`, `txid`,
   `walletconflicts`, `mempoolconflicts` (y `amount`/`blockheight`/… deserializados).
-- `listdescriptors` → por descriptor: `desc`, `timestamp` (scan date), `range`.
-- `importdescriptors` → `success`, y `error` si falla.
+- `listdescriptors` devuelve `desc`, `timestamp` y `range` por descriptor. El último índice de cada rango está incluido.
+- `importdescriptors` devuelve un resultado por entrada. Si falla, incluye `success:false` y `error {code, message}`. Un descriptor inválido o de otra red da el código `-5`, una clave privada `-4`, un rango mal formado `-8` y un tipo de fecha incorrecto `-3`. Las entradas válidas se guardan y su escaneo empieza al disponer del par de recepción y cambio. Se admiten multifirmas `sortedmulti`. Las entradas inactivas `addr()` de Sparrow se guardan como metadatos auxiliares y se excluyen del escaneo.
 - `getmempoolentry` → `vsize`, `ancestorsize`, `fees.base`, `bip125-replaceable`.
 - `getmempoolinfo` → `loaded`, `minrelaytxfee`.
 - `getwalletinfo` → `scanning{scanning,duration,progress}`.

@@ -28,7 +28,11 @@ Esta rama reúne mejoras para usar Sparrow y Electrum en el mismo Mac. La versi�
 
 *Capturas con datos simulados. Las líneas representan agrupaciones por país. El origen es simbólico.*
 
-[Ver las cinco capturas, el motivo de cada cambio y cómo probarlo](docs/nido-1.5.md)
+| Nodo · cadena, tráfico y peers | Wallets · saldo y escaneo por cartera |
+| --- | --- |
+| [![Red y conexiones del nodo](docs/imagenes/1.5/nodo.png)](docs/imagenes/1.5/nodo.png) | [![Historial y progreso de cada cartera](docs/imagenes/1.5/wallets.png)](docs/imagenes/1.5/wallets.png) |
+
+[Ver las siete capturas, el motivo de cada cambio y cómo probarlo](docs/nido-1.5.md)
 
 [Hallazgos y cambios de esta rama](docs/revision-mejoras.md)
 
@@ -95,6 +99,11 @@ Usa Tor integrado para los bloques de las wallets y las transacciones. Las cabec
 los filtros se descargan directamente. Si actualizas una instalación con ajustes propios,
 revisa `/etc/default/nido`, en particular `NIDO_LISTEN_PORT` y `NIDO_EXTRA_ARGS`.
 Si cambias el puerto, actualiza también la conexión de Sparrow.
+
+En las versiones de Semilla hasta la 0.1.3, el servicio usaba el puerto 8332 y funcionaba sin Tor.
+Si no has editado `/etc/default/nido`, al actualizar se aplican los valores nuevos. Si lo has
+modificado y eliges conservarlo cuando lo pregunte `dpkg`, puedes comparar tu configuración con
+`/etc/default/nido.dpkg-dist` antes de cambiar el puerto o activar Tor.
 
 ## Resumen y diagnóstico
 

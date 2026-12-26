@@ -68,7 +68,7 @@ if (!browser) throw Error('Set CHROME_BIN to a Chrome or Chromium executable');
 import { writeFileSync } from 'node:fs';
 
 import { setTimeout as delay } from 'node:timers/promises';
-const cases = [[5,1340,945,""],[5,1280,920,'expanded'],[5,390,844,'mobile'],[5,320,670,'en'],[5,1200,820,'private'],[6,1250,900,'transaction'],[6,390,850,'block'],[7,1300,950,''],[7,390,844,'mobile'],[8,1340,1430,''],[8,320,670,'en'],[8,1000,800,'light']];
+const cases = [[1,1350,970,'wallets'],[2,1360,1080,'node'],[5,1340,945,""],[5,1280,920,'expanded'],[5,390,844,'mobile'],[5,320,670,'en'],[5,1200,820,'private'],[6,1250,900,'transaction'],[6,390,850,'block'],[7,1300,950,''],[7,390,844,'mobile'],[8,1340,1430,''],[8,320,670,'en'],[8,1000,800,'light']];
 const fixtures = {
  version:'1.5.0',encrypted:true,controls:{minutes:5,touch:true,notifications:true,autosleep:true,touch_available:true,vpn:true,economy:true}, network:'signet', language:'es',locked:false, supervised:true, node_editable:true,encryptable:true,networks:['mainnet','signet','testnet4'],ports:{mainnet:8335,signet:38335,testnet4:48335}, switchable:true,
  clients: {rpc_age_secs:8, electrum_sessions:1, electrum_pending:0, electrum_paired:true},
@@ -134,7 +134,7 @@ try {
     if(tab===6)await evaluate(mode==='block'?'search15("912345")':'search15("b".repeat(64))');
     if(mode==='expanded')await evaluate('$("expand15").click();document.querySelector("#d-flags button[data-country=DE]").click()');
     await delay(155);
-    const fine=await evaluate('view.ws==='+tab+' && !!document.querySelector("'+(['','','','','','#d-marks g','#e-data .d-card','#p15 .p15-chart','#s-body .stat15'][tab])+'")');
+    const fine=await evaluate('view.ws==='+tab+' && !!document.querySelector("'+(['','#list > *','#chain .chain-health','','','#d-marks g','#e-data .d-card','#p15 .p15-chart','#s-body .stat15'][tab])+'")');
     if(!fine&&mode!=="private")throw Error("workspace "+tab);
     const r=await cmd('Runtime.evaluate',{expression:'JSON.stringify([...document.querySelectorAll("body,.desk.on,.desk.on .d-card,.desk.on .win,.desk.on .win>div,.top,.float.on .win,.setup section,.bar")].filter(e=>e.clientWidth>0&&e.scrollWidth>e.clientWidth+2).map(e=>[e.id||e.className,e.scrollWidth-e.clientWidth]))',returnByValue:true});
     const label='nido-'+tab+'-'+width+mode;
@@ -142,6 +142,20 @@ try {
     if(process.env.NIDO_SCREENSHOTS){
       const snap=await cmd("Page.captureScreenshot",{format:"png"});
       writeFileSync(join(process.env.NIDO_SCREENSHOTS,label+'.png'),Buffer.from(snap.data,'base64'));
+    }
+    if(tab===2){
+      const issues=await evaluate(`(() => {
+        const original=view.chain;
+        try {
+          return ["offline","stale"].map(header_status=>{
+            view.chain={...original,header_status,initialblockdownload:true};
+            renderNode();
+            return [overall().label,document.querySelector("#chain .chain-health").textContent];
+          });
+        } finally { view.chain=original;renderNode(); }
+      })()`);
+      if(issues[0][0]!=="desconectado" || issues[1][0]!=="atrasado" ||
+          issues.some(([,message])=>!message||message==="Al día"))throw Error("chain status "+JSON.stringify(issues));
     }
     if(mode==='expanded'){
       if(!await evaluate('document.elementFromPoint(45,50)?.closest(".atlas")!=null'))throw Error("map is behind navigation");

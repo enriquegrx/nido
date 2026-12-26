@@ -5,10 +5,6 @@ name: deb
 on:
   workflow_dispatch:
   workflow_call:
-  push:
-    # Audit branches run targeted tests. Packages can still be built explicitly.
-    branches-ignore: ["aporte/**", "ensayo/a[0-9]*"]
-    paths: ["packaging/**", "vendor/**", "Cargo.toml", "Cargo.lock", ".github/workflows/deb.yml"]
 
 permissions:
   contents: read

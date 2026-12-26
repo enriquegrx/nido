@@ -1548,6 +1548,10 @@ const EN = {
   "arrancando Tor": "starting Tor",
   "Tor está arrancando ({pct} %): los bloques de tus wallets y las transacciones saldrán solo por él.": "Tor is starting ({pct} %): your wallets' blocks and your transactions will go only through it.",
   "cabeceras": "headers",
+  "desconectado": "disconnected",
+  "atrasado": "behind",
+  "Nido no consigue conectar con ningún nodo de Bitcoin para descargar las cabeceras. Lo sigue intentando; revisa tu conexión a internet.": "Nido cannot reach any Bitcoin node to download the headers. It keeps trying; check your internet connection.",
+  "La última cabecera es de hace {d}: los nodos no traen bloques más recientes. Nido lo sigue intentando.": "The latest header is from {d} ago: the nodes bring nothing newer. Nido keeps trying.",
   "Descargando las cabeceras de la cadena. Después Nido podrá buscar las transacciones de tus wallets.": "Downloading the chain's headers. Then Nido can look for your wallets' transactions.",
   "esperando red": "waiting for network",
   "La red tarda en responder; Nido lo sigue intentando con otros nodos.": "The network is slow to answer; Nido keeps trying with other nodes.",
@@ -2940,6 +2944,14 @@ function overall() {
   }
   const busy = wallets.filter((w) => w.state !== "synced");
   const issue = headerIssue(chain);
+  if (!chain.header_writes_pending && chain.header_status === "offline") {
+    return { cls: "bad", label: t("desconectado"), text: t("Nido no consigue conectar con ningún nodo de Bitcoin para descargar las cabeceras. Lo sigue intentando; revisa tu conexión a internet.") };
+  }
+  if (!chain.header_writes_pending && chain.header_status === "stale") {
+    return { cls: "warn", label: t("atrasado"), text: chain.time
+      ? t("La última cabecera es de hace {d}: los nodos no traen bloques más recientes. Nido lo sigue intentando.", { d: duration(Date.now() / 1000 - chain.time) })
+      : issue };
+  }
   if (issue) return { cls: chain.header_writes_pending ? "warn" : "bad",
     label: t(chain.header_writes_pending ? "cabeceras" : "sin conexión"), text: issue };
   if (chain.header_status === "syncing" || (chain.initialblockdownload && !wallets.length)) {
@@ -4307,11 +4319,18 @@ async function newPassword(text) {
   return first;
 }
 
+function walletsError(e) {
+  if (e.message === "The current password is not right") return t("La contraseña actual no es esa");
+  if (/^(Not every wallet file could be encrypted|Wallet (file )?encryption is incomplete)/.test(e.message)) return t(ENCRYPTION_PENDING);
+  return e.message;
+}
+
 async function walletsPassword(params, done) {
   try {
     view.app = { ...view.app, ...(await rpc("setwalletspassword", params)) };
   } catch (e) {
-    toast(e.message === "The current password is not right" ? t("La contraseña actual no es esa") : e.message, true);
+    toast(walletsError(e), true);
+    refresh();
     return;
   }
   toast(done);
@@ -4476,7 +4495,8 @@ async function protect() {
   try {
     await rpc("setwalletspassword", [first]);
   } catch (e) {
-    toast(e.message, true);
+    toast(walletsError(e), true);
+    refresh();
     return;
   }
   $("protect-input").value = $("protect-again").value = "";

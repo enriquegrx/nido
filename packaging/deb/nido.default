@@ -11,12 +11,14 @@ NIDO_NETWORK=mainnet
 # a tailnet), put the address of that interface here.
 NIDO_LISTEN_HOST=127.0.0.1
 
-# Nido RPC: mainnet 8335, signet 38335, testnet4 48335, testnet 18335, regtest 18445.
+# Nido's own ports, apart from Bitcoin Core's so both can run: mainnet 8335, signet 38335,
+# testnet4 48335, testnet 18335, regtest 18445. Before 0.1.4 this file said 8332.
 NIDO_LISTEN_PORT=8335
 
 NIDO_RPC_USER=nido
 
-# Wallet blocks and broadcasts use the built-in Tor. Headers and filters use public peers.
-# To route all Bitcoin traffic through an existing SOCKS proxy, replace --tor with
-# "--socks5 127.0.0.1:9050". Additional options can include --filter-store.
+# --tor: the blocks of the wallets and the transactions sent go only through Nido's own Tor;
+# headers and filters, the same for every light client, come from the public network.
+# To send everything through a Tor you already run, put --socks5 127.0.0.1:9050 instead.
+# More options: --filter-store
 NIDO_EXTRA_ARGS=--tor

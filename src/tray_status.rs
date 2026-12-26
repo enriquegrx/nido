@@ -74,12 +74,11 @@ impl Alerts {
             "disconnected" | "blocked" | "not_configured" => Some(false),
             _ => None,
         };
-        if let Some(active) = connected {
-            if let Some(previous) = self.vpn.replace(active)
-                && previous != active
-            {
-                events.push(if active { "vpn_up" } else { "vpn_down" });
-            }
+        if let Some(active) = connected
+            && let Some(previous) = self.vpn.replace(active)
+            && previous != active
+        {
+            events.push(if active { "vpn_up" } else { "vpn_down" });
         }
         if tor == "ready" {
             self.tor_ready = true;

@@ -238,6 +238,8 @@ pub(crate) fn is_wallet_file(mut name: &str) -> bool {
     id.is_some_and(|id| id.len() == 16 && id.bytes().all(|b| b.is_ascii_hexdigit()))
 }
 
+/// The wallet files of `dir`; none when it does not exist (a network never opened). A dir
+/// that cannot be listed is an error: its files are not known to be encrypted.
 fn wallet_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
     let entries = match std::fs::read_dir(dir) {
         Ok(entries) => entries,
@@ -255,6 +257,28 @@ fn wallet_files(dir: &Path) -> io::Result<Vec<PathBuf>> {
     // Process a leftover replacement before its original, which reuses that pathname.
     files.sort_unstable_by(|a, b| b.cmp(a));
     Ok(files)
+}
+
+/// Plain wallet data can remain after an interrupted migration even if
+/// an older config omitted the pending marker. Read at most the file prefix.
+/// A missing file or an empty/partial envelope is not evidence of plain text.
+fn is_plain(path: &Path) -> bool {
+    use std::io::Read;
+    let read = || -> io::Result<bool> {
+        let metadata = std::fs::symlink_metadata(path)?;
+        if metadata.is_dir() {
+            return Ok(false);
+        }
+        if !metadata.is_file() {
+            return Ok(true);
+        }
+        let mut head = Vec::new();
+        std::fs::File::open(path)?
+            .take(MAGIC.len() as u64)
+            .read_to_end(&mut head)?;
+        Ok(!MAGIC.starts_with(&head))
+    };
+    read().unwrap_or_else(|e| e.kind() != io::ErrorKind::NotFound)
 }
 
 /// Write beside `path` first, then rename it over, so a stop never leaves half a file.
@@ -275,18 +299,25 @@ fn replace(path: &Path, contents: &[u8]) -> io::Result<()> {
 /// Turn every wallet file of `dirs` encrypted with `to`, or plain without it. Encrypted files
 /// are opened with `from`. Called with the locks held alone.
 fn convert(dirs: &[PathBuf], from: Option<&Key>, to: Option<&Key>) -> Result<()> {
-    for dir in dirs {
-        for path in wallet_files(dir)? {
-            let data = std::fs::read(&path)?;
-            let sealed = data.starts_with(MAGIC);
-            let out = match (sealed, from, to) {
-                (true, _, Some(_)) | (false, _, None) => continue,
-                (false, _, Some(to)) => seal(to, &data),
-                (true, Some(from), None) => Zeroizing::new(open(from, &data)?).to_vec(),
-                (true, None, None) => bail!("{path:?} is encrypted and there is no key to open it"),
-            };
-            replace(&path, &out)?;
+    // Enumerate all networks before modifying any file. In particular,
+    // a directory error must not leave the others partially decrypted.
+    let files = dirs
+        .iter()
+        .map(|dir| wallet_files(dir))
+        .collect::<io::Result<Vec<_>>>()?;
+    for path in files.into_iter().flatten() {
+        if !std::fs::symlink_metadata(&path)?.is_file() {
+            bail!("Not a regular wallet file: {path:?}");
         }
+        let data = std::fs::read(&path)?;
+        let sealed = data.starts_with(MAGIC);
+        let out = match (sealed, from, to) {
+            (true, _, Some(_)) | (false, _, None) => continue,
+            (false, _, Some(to)) => seal(to, &data),
+            (true, Some(from), None) => Zeroizing::new(open(from, &data)?).to_vec(),
+            (true, None, None) => bail!("{path:?} is encrypted and there is no key to open it"),
+        };
+        replace(&path, &out)?;
     }
     Ok(())
 }
@@ -336,10 +367,17 @@ impl Vault {
     pub fn encryption(&self) -> Encryption {
         match self.config() {
             Ok(None) => Encryption::Off,
-            Ok(Some(config)) if !config.pending => Encryption::Complete,
+            Ok(Some(config)) if !config.pending && !self.has_plain_files() => Encryption::Complete,
             // Until the config can be read, do not claim that conversion completed.
             _ => Encryption::Pending,
         }
+    }
+
+    /// An unreadable directory or file cannot be reported as encrypted.
+    fn has_plain_files(&self) -> bool {
+        self.dirs
+            .iter()
+            .any(|dir| wallet_files(dir).map_or(true, |files| files.iter().any(|p| is_plain(p))))
     }
 
     pub fn has_password(&self) -> bool {
@@ -362,7 +400,7 @@ impl Vault {
             && self
                 .dirs
                 .iter()
-                .any(|dir| wallet_files(dir).is_ok_and(|files| !files.is_empty()))
+                .any(|dir| wallet_files(dir).map_or(true, |files| !files.is_empty()))
     }
 
     /// Encrypted and still waiting for the password.
@@ -521,7 +559,9 @@ impl Vault {
             .ok_or(WrongPassword)?;
         match new {
             Some(new) => {
-                if config.pending {
+                // Recheck the files before changing the password, including
+                // those restored after a previously successful conversion.
+                if config.pending || self.has_plain_files() {
                     self.finish_encryption(&mut config, &key)?;
                 }
                 self.write_config(&Self::wrapped_config(new, &key, false)?)
@@ -646,6 +686,17 @@ mod tests {
     }
 
     const DESC: &str = "wpkh([d34db33f/84h/0h/0h]xpub-de-prueba/0/*)";
+
+    const FIXTURE_CONFIG: &str = r#"{
+  "version": 1,
+  "m_kib": 8,
+  "t": 1,
+  "p": 1,
+  "salt": "8QOc4lyKe8R3YX6kvjl2ZQ==",
+  "key": "TklETy1DSUZSQURPLTEKPemVh4XQCi2jeKEwpNSdO8dMyQViOk4VEBVQ4QRvISaobSkkk31jFc+AG3Ut9RvXraVb67Zp89m7NWLeS2ggN/XoZ4uBEEEp",
+  "check": "TklETy1DSUZSQURPLTEKRud3aHNwQQNGostqHw+3Wm2SSOmc8yzFvFkC8e3Hb4Waw/Ws4c1awOm5G1U="
+}"#;
+    const FIXTURE_WALLETS: &str = "TklETy1DSUZSQURPLTEKnmmsJtrAmrNR/5ucjznenUi/RDqoFKczl/Xo4WU69gmLbY8Hqj6NAyPl7Y2nanTEWRsaqWyJBSXoENKrtop4m4LU0V6w8pdETO42YVAlkc1dit1u";
 
     fn has_plain(home: &Path, needle: &str) -> bool {
         ["mainnet", "signet"]
@@ -851,6 +902,106 @@ mod tests {
         v.unlock("secreta").unwrap();
         assert!(!has_plain(&home, "xpub-de-prueba"));
         assert_eq!(read_to_string(&wallets).unwrap(), DESC);
+    }
+
+    #[test]
+    fn a_failed_encryption_is_an_error_and_is_finished_on_the_next_unlock() {
+        let home = dir();
+        let wallets = home.join("mainnet/core-wallets.json");
+        std::fs::write(&wallets, DESC).unwrap();
+        // Where the encrypted copy is written first: a folder, so writing it fails.
+        let obstruction = home.join("mainnet/core-wallets.json.nuevo");
+        std::fs::create_dir(&obstruction).unwrap();
+
+        let v = vault(&home);
+        let err = v.set_password(Some("secreta"), None).unwrap_err();
+        assert!(
+            err.to_string().contains("encryption is incomplete"),
+            "{err}"
+        );
+        assert!(v.has_password() && v.encryption() == Encryption::Pending && !v.locked());
+        assert_eq!(
+            std::fs::read_to_string(&wallets).unwrap(),
+            DESC,
+            "still plain"
+        );
+        assert!(v.unlock("secreta").is_err(), "still failing");
+        assert!(
+            v.set_password(Some("otra"), Some("secreta")).is_err(),
+            "nor changed while a file is plain"
+        );
+
+        let v = vault(&home);
+        assert!(v.locked() && v.encryption() == Encryption::Pending);
+        // Keep 1.5's stronger guarantee: a newly started process stays locked
+        // until the original password finishes conversion and log cleanup.
+        assert!(v.unlock("secreta").is_err());
+        assert!(v.locked() && v.encryption() == Encryption::Pending);
+        std::fs::remove_dir(&obstruction).unwrap();
+        let v = vault(&home);
+        v.unlock("secreta").unwrap();
+        assert!(v.encryption() == Encryption::Complete);
+        assert!(!has_plain(&home, "xpub-de-prueba"));
+        assert_eq!(read_to_string(&wallets).unwrap(), DESC);
+    }
+
+    #[test]
+    fn plain_and_encrypted_files_are_told_apart() {
+        let home = dir();
+        let file = home.join("mainnet/core-wallets.json");
+        for (contents, plain) in [
+            (&b""[..], false),
+            (DESC.as_bytes(), true),
+            (&MAGIC[..4], false),
+            (MAGIC, false),
+        ] {
+            std::fs::write(&file, contents).unwrap();
+            assert_eq!(
+                is_plain(&file),
+                plain,
+                "{:?}",
+                String::from_utf8_lossy(contents)
+            );
+        }
+        assert!(
+            !is_plain(&home.join("mainnet")),
+            "a folder holds nothing plain"
+        );
+        assert!(!is_plain(&home.join("mainnet/missing.json")));
+    }
+
+    /// A vault in the format of Nido 0.1.3 (version 1), with the tests' Argon2 cost: password
+    /// "secreta", and `core-wallets.json` holding DESC. It must keep opening.
+    #[test]
+    fn a_vault_of_version_1_still_opens() {
+        let home = dir();
+        std::fs::write(home.join(CONFIG), FIXTURE_CONFIG).unwrap();
+        let wallets = home.join("mainnet/core-wallets.json");
+        std::fs::write(&wallets, B64.decode(FIXTURE_WALLETS).unwrap()).unwrap();
+        let v = vault(&home);
+        // A v1 config without the durable marker is checked once at unlock.
+        assert!(v.locked() && v.encryption() == Encryption::Pending);
+        assert!(v.unlock("otra").is_err());
+        v.unlock("secreta").unwrap();
+        assert!(v.encryption() == Encryption::Complete);
+        assert_eq!(read_to_string(&wallets).unwrap(), DESC);
+    }
+
+    #[test]
+    fn a_completed_vault_rechecks_restored_files_before_a_password_change() {
+        let home = dir();
+        let wallet = home.join("mainnet/core-wallets.json");
+        let v = vault(&home);
+        v.set_password(Some("secreta"), None).unwrap();
+        assert!(v.encryption() == Encryption::Complete);
+        std::fs::write(&wallet, DESC).unwrap();
+        assert!(v.encryption() == Encryption::Pending);
+        v.set_password(Some("otra"), Some("secreta")).unwrap();
+        assert!(v.encryption() == Encryption::Complete);
+        assert!(std::fs::read(&wallet).unwrap().starts_with(MAGIC));
+        let v = vault(&home);
+        v.unlock("otra").unwrap();
+        assert_eq!(read_to_string(&wallet).unwrap(), DESC);
     }
 
     #[test]

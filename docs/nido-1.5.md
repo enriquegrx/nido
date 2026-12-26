@@ -17,6 +17,20 @@ Al conectar una cartera pueden ocurrir tres cosas distintas. El cliente puede ha
 
 Se pueden emparejar varias cuentas de Electrum. Comprueba en cada una la primera dirección de recepción antes de iniciar el escaneo. Mantener el emparejamiento separado por cuenta evita confundir la conexión del programa con la cobertura del historial.
 
+## Nodo · comprobar la cadena y las conexiones
+
+La franja superior muestra la altura, la antigüedad del último bloque y el estado de las cabeceras. En la captura, la **cadena está al día** y Nido todavía indica **Sincronizando**. El motivo se ve en la siguiente pantalla.
+
+![Nodo con seis peers, sus funciones, las gráficas de tráfico y los ajustes de privacidad](imagenes/1.5/nodo.png)
+
+Para investigar una descarga lenta, compara la gráfica con la función de cada peer y el tiempo que lleva conectado. Las banderas identifican países estimados. La indicación de ruta aparece junto a cada conexión.
+
+## Wallets · distinguir la cartera que sigue escaneando
+
+La lista muestra tres carteras. La seleccionada ya revisó los rangos indicados hasta el bloque 912.345. **Electrum sigue al 99,86 %**. Antes de repetir un escaneo, selecciona esa cartera y comprueba la altura de inicio y los bloques pendientes. El enlace «¿Por qué no veo mi saldo?» ayuda a revisar la cobertura.
+
+![Wallets con dos carteras al día, Electrum aún en proceso y el estado de Nido con banderas](imagenes/1.5/wallets.png)
+
 ## Qué representa el mapa
 
 Las marcas azules agrupan los peers de Bitcoin. Los anillos violetas corresponden a países de salida comunicados por Tor. Selecciona una bandera para ver las conexiones de ese país y su peso en la vista. **Ampliar** ocupa la ventana. **Esc** vuelve al resumen.
@@ -70,6 +84,18 @@ Con un clic en la barra de menús, **Mini Nido** permite consultar el estado sin
 
 Las cifras de descarga cuentan cabeceras, filtros y bloques recibidos por Nido. Excluyen el tráfico auxiliar de Tor y del protocolo. Se guardan agregados diarios de hasta 62 días por red. El crecimiento diario necesita al menos 24 horas entre muestras y puede variar tras una sincronización inicial.
 
+## Integración con Semilla
+
+Esta rama incorpora [el estado de `main` en 19200cc](https://git.semillabitcoin.com/semillabitcoin/nido/commit/19200cca27bec7695bd2fce454a46cd0751f277b). La versión de escritorio sigue siendo 1.5.0. El primer padre de la integración conserva [el código publicado antes de la revisión](https://git.semillabitcoin.com/enriqueGRX/nido/commit/f65674a9ab130fffe1cff834e0e48ff68491600f).
+
+- **Importación y escaneo.** Nido valida cada descriptor de Sparrow, incluye el último índice solicitado y distingue las ramas de recepción y cambio. Una ampliación de rango recupera el historial desde la altura inicial. Las pruebas incluyen datos de la versión 0.1.3 y metadatos de escritorio.
+- **Cabeceras y RPC.** Nido avisa si faltan conexiones, si la última cabecera es antigua o si queda una escritura pendiente. Cuando faltan datos de un bloque, la respuesta RPC distingue un bloque desconocido de una estadística que el nodo ligero no puede calcular.
+- **Datos locales.** Se reservan por separado la carpeta de la aplicación y la de cada red. Si el cifrado se interrumpe, la interfaz indica que sigue pendiente y pide la contraseña para reintentarlo.
+- **Filtros.** Se conserva la revisión de Kyoto fijada en `Cargo.toml` para la 1.5. En redes públicas, el modo con múltiples peers requiere dos votos de grupos de red distintos. Si falta el segundo voto, la verificación puede tardar más. La configuración con nodo propio y regtest permiten un solo voto.
+- **Compilación.** Las recetas de paquetes de GitHub siguen disponibles para ejecución manual y para la publicación de versiones. Subir cambios a la rama ya no inicia esas tres compilaciones de paquetes.
+
+Con un rango histórico pequeño, la primera búsqueda se limita al intervalo solicitado. Al revelar nuevas direcciones se amplía la cobertura. La vigilancia de transacciones pendientes incluye al menos las primeras 100 direcciones de cada rama. Si buscas un pago antiguo fuera del intervalo importado, amplía el rango y verifica que el nuevo escaneo haya terminado.
+
 ## Cómo revisar la propuesta
 
 En macOS con las dependencias de compilación instaladas, ejecuta las pruebas desde la raíz de la rama. Las pruebas de interfaz usan datos sintéticos, Node.js con WebSocket global y un navegador Chromium local.
@@ -85,3 +111,9 @@ node scripts/test-ui-desktop.mjs
 Para regenerar las capturas, define `NIDO_SCREENSHOTS` con la ruta de una carpeta existente al ejecutar la última prueba. El servidor de prueba escucha solo en la interfaz local.
 
 La comprobación con clientes simulados y sockets locales cubre la convivencia de RPC y Electrum, las restricciones por sesión y la ocultación de datos al bloquear. La validación con cada proveedor de VPN, el regreso del reposo y las bóvedas montadas requieren una prueba de integración en el Mac de destino. Las aplicaciones de otros sistemas conservan su propio proceso de compilación.
+
+### Comprobar la ampliación de rangos con Bitcoin Core
+
+En una copia de pruebas, compila el servicio con `cargo build --locked --bin neutrino` y ejecuta `bash scripts/test-ranges-regtest.sh` con `BITCOIN_BIN` apuntando al directorio de `bitcoind` y `bitcoin-cli`. Si usas otro directorio de compilación, define también `NEUTRINO_BIN` con la ruta del ejecutable. El escenario recrea la carpeta local `test-regtest/` y usa puertos de regtest en la máquina.
+
+El escenario parte de cinco pagos simulados. Al ampliar la rama de recepción aparecen los dos que quedaban fuera del intervalo. Tras reiniciar, los cinco deben seguir visibles y un sexto pago debe detectarse sin volver a importar la cartera.

@@ -7,11 +7,13 @@ mod runtime;
 
 pub(crate) use guard::Tunnel;
 pub(crate) use guard::{
-    allow_preferred, peer_proxy, proxy, required, resolve_seed, start, wait_until_connected,
-    install_tor, tunnel_changes,
+    allow_preferred, install_tor, peer_proxy, proxy, required, resolve_seed, start, tunnel_changes,
+    wait_until_connected,
 };
 use policy::Provider;
-pub(crate) use policy::{configure_provider, provider, save_policy, saved_required, fortress, save_fortress};
+pub(crate) use policy::{
+    configure_provider, fortress, provider, save_fortress, save_policy, saved_required,
+};
 pub(crate) use runtime::{TorRuntime, tor_runtime};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap, HashSet};
@@ -39,7 +41,11 @@ pub(crate) fn compatible(state: &crate::state::AppState) -> bool {
 }
 
 pub(crate) fn compatible_nodes(nodes: &crate::own_node::Settings) -> bool {
-    nodes.exclusive.iter().chain(&nodes.preferred).all(|n| n.is_onion())
+    nodes
+        .exclusive
+        .iter()
+        .chain(&nodes.preferred)
+        .all(|n| n.is_onion())
 }
 
 pub fn status() -> Value {
@@ -61,7 +67,9 @@ pub fn status() -> Value {
     value["required"] = json!(required());
     value["fortress"] = json!(fortress());
     value["blocked"] = json!(required() && tunnel.is_none());
-    if let Some(tunnel) = tunnel && !fortress() {
+    if let Some(tunnel) = tunnel
+        && !fortress()
+    {
         value["vpn_dns"] = json!(tunnel.dns.is_some());
     }
     value
@@ -92,23 +100,33 @@ fn endpoint(value: &str) -> Option<IpAddr> {
 }
 
 fn proton_id(services: &str) -> Result<&str, &'static str> {
-    let mut profiles = services.lines()
+    let mut profiles = services
+        .lines()
         .filter(|line| line.trim_end().ends_with("[VPN:ch.protonvpn.mac]"));
     let first = profiles.next().ok_or("not_configured")?;
     // Multiple profiles are common after a protocol change. Only select a
     // service unambiguously marked connected, and confirm its status below.
-    let mut active = std::iter::once(first).chain(profiles.clone())
+    let mut active = std::iter::once(first)
+        .chain(profiles.clone())
         .filter(|s| s.contains("(Connected)"));
     let service = match (active.next(), active.next(), profiles.next()) {
         (Some(line), None, _) => line,
         (None, None, None) => first,
         _ => return Err("unknown"),
     };
-    service.split_whitespace().find(|word| {
-        word.len() == 36 && word.bytes().enumerate().all(|(i, c)| {
-            if matches!(i, 8 | 13 | 18 | 23) { c == b'-' } else { c.is_ascii_hexdigit() }
+    service
+        .split_whitespace()
+        .find(|word| {
+            word.len() == 36
+                && word.bytes().enumerate().all(|(i, c)| {
+                    if matches!(i, 8 | 13 | 18 | 23) {
+                        c == b'-'
+                    } else {
+                        c.is_ascii_hexdigit()
+                    }
+                })
         })
-    }).ok_or("unknown")
+        .ok_or("unknown")
 }
 
 fn is_utun(name: &str) -> bool {
@@ -124,13 +142,17 @@ fn connected_interface(status: &str) -> Result<&str, &'static str> {
         Some("Connecting" | "Disconnecting") => return Err("changing"),
         _ => return Err("unknown"),
     }
-    let names: HashSet<_> = status.lines()
+    let names: HashSet<_> = status
+        .lines()
         .filter_map(|line| line.trim().strip_prefix("InterfaceName : "))
         .collect();
     if names.len() != 1 {
         return Err("changing");
     }
-    names.into_iter().find(|name| is_utun(name)).ok_or("changing")
+    names
+        .into_iter()
+        .find(|name| is_utun(name))
+        .ok_or("changing")
 }
 
 fn sources(config: &str) -> Vec<IpAddr> {
@@ -163,7 +185,10 @@ fn selected_interface(selected: Provider) -> Result<(Service, String), &'static 
             let services = output("/usr/sbin/scutil", &["--nc", "list"]).ok_or("unknown")?;
             let id = proton_id(&services)?;
             let status = output("/usr/sbin/scutil", &["--nc", "status", id]).ok_or("unknown")?;
-            Ok((Service::Proton(id.to_owned()), connected_interface(&status)?.to_owned()))
+            Ok((
+                Service::Proton(id.to_owned()),
+                connected_interface(&status)?.to_owned(),
+            ))
         }
         Provider::Mullvad => {
             let (token, interface) = mullvad::connected()?;
@@ -205,7 +230,13 @@ fn observe() -> Result<Tunnel, &'static str> {
     if !unchanged(&service, &name) || guard::index(&name) != Some(index) {
         return Err("changing");
     }
-    Ok(Tunnel { service, name, index, sources, dns })
+    Ok(Tunnel {
+        service,
+        name,
+        index,
+        sources,
+        dns,
+    })
 }
 
 fn sample() -> Value {
@@ -225,8 +256,11 @@ fn sample() -> Value {
     for line in sockets.lines() {
         let fields: Vec<_> = line.split_whitespace().collect();
         if fields.get(5) != Some(&"ESTABLISHED")
-            || fields.get(10).and_then(|v| v.rsplit_once(':'))
-                .and_then(|(_, pid)| pid.parse::<u32>().ok()) != Some(std::process::id())
+            || fields
+                .get(10)
+                .and_then(|v| v.rsplit_once(':'))
+                .and_then(|(_, pid)| pid.parse::<u32>().ok())
+                != Some(std::process::id())
         {
             continue;
         }
@@ -239,10 +273,13 @@ fn sample() -> Value {
         }
         let route = routes.entry(remote).or_insert_with(|| {
             let family = if remote.is_ipv4() { "-inet" } else { "-inet6" };
-            output("/sbin/route", &["-n", "get", family, &remote.to_string()])
-                .and_then(|value| value.lines().find_map(|line| {
-                    line.trim().strip_prefix("interface:").map(|name| name.trim().to_owned())
-                }))
+            output("/sbin/route", &["-n", "get", family, &remote.to_string()]).and_then(|value| {
+                value.lines().find_map(|line| {
+                    line.trim()
+                        .strip_prefix("interface:")
+                        .map(|name| name.trim().to_owned())
+                })
+            })
         });
         let tunnel_address = endpoint(fields[3]).is_some_and(|ip| addresses.contains(&ip));
         let index = match route.as_deref() {
@@ -252,8 +289,13 @@ fn sample() -> Value {
         };
         counts[index] += 1;
         let label = ["tunnel", "outside", "unknown"][index];
-        destinations.entry(remote.to_string())
-            .and_modify(|previous| { if *previous != label { *previous = "unknown"; } })
+        destinations
+            .entry(remote.to_string())
+            .and_modify(|previous| {
+                if *previous != label {
+                    *previous = "unknown";
+                }
+            })
             .or_insert(label);
     }
     // Discard the route sample if the VPN reconnected or changed interface while we read it.
@@ -289,7 +331,10 @@ mod tests {
         ] {
             assert!(connected_interface(status).is_err());
         }
-        assert_eq!(connected_interface("Connected\n InterfaceName : utun42"), Ok("utun42"));
+        assert_eq!(
+            connected_interface("Connected\n InterfaceName : utun42"),
+            Ok("utun42")
+        );
         let addresses = sources(" inet6 fe80::1%utun3 prefixlen 64\n inet 10.2.0.2 --> 10.2.0.2");
         assert_eq!(addresses, vec!["10.2.0.2".parse::<IpAddr>().unwrap()]);
     }

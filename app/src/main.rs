@@ -18,9 +18,9 @@
 mod appimage;
 mod links;
 #[cfg(target_os = "macos")]
-mod macos_tray;
-#[cfg(target_os = "macos")]
 mod macos_events;
+#[cfg(target_os = "macos")]
+mod macos_tray;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;

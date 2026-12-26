@@ -28,7 +28,11 @@ This development branch brings Sparrow and Electrum together on one Mac. The ver
 
 *These images use simulated data. Routes are grouped by country and the origin is symbolic.*
 
-[Five screenshots, design rationale and testing instructions in Spanish](docs/nido-1.5.md)
+| Node · chain, traffic and peers | Wallets · balance and scan progress |
+| --- | --- |
+| [![Node and peer connections](docs/imagenes/1.5/nodo.png)](docs/imagenes/1.5/nodo.png) | [![Wallet history and scan status](docs/imagenes/1.5/wallets.png)](docs/imagenes/1.5/wallets.png) |
+
+[Seven screenshots, design rationale and testing instructions in Spanish](docs/nido-1.5.md)
 
 [Audit findings and changes on this branch (Spanish)](docs/revision-mejoras.md)
 
@@ -94,6 +98,10 @@ A fresh service installation listens on `127.0.0.1:8335` on mainnet. Wallet bloc
 and transaction broadcasts use built-in Tor. Headers and compact filters use direct
 connections. On upgrades with local settings, review `NIDO_LISTEN_PORT` and
 `NIDO_EXTRA_ARGS` in `/etc/default/nido`. Update Sparrow if you change the RPC port.
+
+Up to Semilla 0.1.3, the service used port 8332 without Tor. Upgrading replaces an unmodified
+`/etc/default/nido` with the new defaults. If you edited the file and choose to keep it when
+`dpkg` asks, compare it with `/etc/default/nido.dpkg-dist` before changing the port or enabling Tor.
 
 ## Overview and diagnostics
 

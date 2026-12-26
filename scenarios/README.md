@@ -37,6 +37,7 @@ de cada script quedan en `scenarios/results/<marca de tiempo>/`) e imprime una t
 | ------------------ | ---------------------------------------------------------------------- |
 | `engine`           | Una wallet watch-only se recupera con filtros compactos y sus pagos aparecen en el RPC |
 | `persistence`      | Con `--data-dir`, al reiniciar se carga la wallet de disco y sigue desde su checkpoint, sin recuperar de nuevo |
+| `ranges`           | El `range` de `importdescriptors` se escanea con el fin incluido y por rama (`1000` = `[0,1000]`, `[1499,1500]`), uno mayor de una sola rama reescanea desde el inicio, una entrada inválida falla sola, y tras reiniciar el rango sigue vigilado ya sincronizada |
 | `reconnect`        | Una wallet vuelve otro día, tras minarse bloques con Nido parado, y ve el pago nuevo |
 | `send-change`      | Un gasto con cambio sale por salida, como en Bitcoin Core, y Sparrow reconoce el cambio |
 | `multiwallet`      | Dos pares de descriptores en una wallet: se encuentran y suman los dos  |

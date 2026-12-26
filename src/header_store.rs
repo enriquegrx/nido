@@ -7,6 +7,9 @@
 //! kept in memory instead. On load every header must link to the previous one and
 //! satisfy its proof of work; the file is cut at the first one that does not, and
 //! the node downloads again from there. A reorg cuts the stored tail.
+//!
+//! A write that fails (disk full, say) does not stop the chain: the headers not yet on
+//! disk are kept in memory and written, in order, when a later write succeeds.
 
 use std::collections::{HashMap, VecDeque};
 use std::fs::{File, OpenOptions};
@@ -214,6 +217,13 @@ impl HeaderStore {
         self.flush()
     }
 
+    /// Make every later write to the file at `path` fail, as a full disk does.
+    #[cfg(test)]
+    pub(crate) fn refuse_writes(&mut self, path: &Path) {
+        self.records = Records::File(File::open(path).unwrap());
+    }
+
+    /// Drop every header above `height`; on disk once the next `flush` succeeds.
     fn truncate(&mut self, height: u32) {
         for h in height + 1..=self.tip {
             if let Some(header) = self.header_at(h) {
@@ -286,36 +296,46 @@ pub(crate) fn write_at(f: &File, mut buf: &[u8], mut offset: u64) -> std::io::Re
     Ok(())
 }
 
+/// A regtest chain of `n` headers on top of `prev`, with valid (easy) PoW.
+/// `salt` makes a different chain from the same parent.
+#[cfg(test)]
+pub(crate) fn test_chain(
+    prev: BlockHash,
+    first_height: u32,
+    n: u32,
+    salt: u32,
+) -> Vec<IndexedHeader> {
+    use bdk_wallet::bitcoin::block::Version;
+    use bdk_wallet::bitcoin::{CompactTarget, TxMerkleNode};
+    let mut out = Vec::new();
+    let mut prev = prev;
+    for i in 0..n {
+        let mut header = Header {
+            version: Version::TWO,
+            prev_blockhash: prev,
+            merkle_root: TxMerkleNode::from_byte_array([salt as u8; 32]),
+            time: 1_700_000_000 + i,
+            bits: CompactTarget::from_consensus(0x207fffff),
+            nonce: 0,
+        };
+        while header.validate_pow(header.target()).is_err() {
+            header.nonce += 1;
+        }
+        prev = header.block_hash();
+        out.push(IndexedHeader {
+            height: first_height + i,
+            header,
+        });
+    }
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use bdk_wallet::bitcoin::block::Version;
-    use bdk_wallet::bitcoin::{CompactTarget, TxMerkleNode};
 
-    /// A regtest chain of `n` headers on top of genesis, with valid (easy) PoW.
-    /// `salt` makes a different chain from the same parent.
     fn chain_from(prev: BlockHash, first_height: u32, n: u32, salt: u32) -> Vec<IndexedHeader> {
-        let mut out = Vec::new();
-        let mut prev = prev;
-        for i in 0..n {
-            let mut header = Header {
-                version: Version::TWO,
-                prev_blockhash: prev,
-                merkle_root: TxMerkleNode::from_byte_array([salt as u8; 32]),
-                time: 1_700_000_000 + i,
-                bits: CompactTarget::from_consensus(0x207fffff),
-                nonce: 0,
-            };
-            while header.validate_pow(header.target()).is_err() {
-                header.nonce += 1;
-            }
-            prev = header.block_hash();
-            out.push(IndexedHeader {
-                height: first_height + i,
-                header,
-            });
-        }
-        out
+        test_chain(prev, first_height, n, salt)
     }
 
     fn genesis_hash() -> BlockHash {
@@ -373,7 +393,7 @@ mod tests {
         let mut s = open(&path);
         let original = chain_from(genesis_hash(), 1, 5, 1);
         put_all(&mut s, &original[..3]);
-        s.records = Records::File(File::open(&path).unwrap()); // read-only handle
+        s.refuse_writes(&path);
         for ih in &original[3..] {
             s.stage(ih).unwrap();
         }
@@ -397,6 +417,51 @@ mod tests {
         s.flush().unwrap();
         assert!(!s.pending_writes());
         assert_eq!(stored(&open(&path)), stored(&s));
+    }
+
+    #[test]
+    fn a_failed_write_keeps_the_chain_in_memory_and_is_written_later() {
+        let dir = Scratch::new("write-fails");
+        let path = dir.path();
+        let mut s = open(&path);
+        let chain = chain_from(genesis_hash(), 1, 5, 1);
+        put_all(&mut s, &chain[..3]);
+        // The disk refuses writes (full, read-only): the headers still count.
+        s.refuse_writes(&path);
+        for ih in &chain[3..] {
+            assert!(s.put(ih).is_err());
+        }
+        assert_eq!(s.tip(), 5);
+        assert_eq!(stored(&s), heights_and_hashes(&chain));
+        assert_eq!(s.height_of(chain[4].header.block_hash()), Some(5));
+        assert!(s.pending_writes());
+        // A reorg from height 2 while the disk still refuses.
+        let branch = chain_from(chain[0].header.block_hash(), 2, 5, 2);
+        for ih in &branch {
+            assert!(s.put(ih).is_err());
+        }
+        assert_eq!(s.tip(), 6);
+        assert_eq!(
+            s.height_of(chain[2].header.block_hash()),
+            None,
+            "the replaced block is gone"
+        );
+        assert_eq!(s.header_at(6), Some(branch[4].header));
+        assert_eq!(open(&path).tip(), 3, "the disk still has the old chain");
+        // The disk is back: the retry writes what was missing, in order.
+        s.records = Records::File(
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(&path)
+                .unwrap(),
+        );
+        s.flush().unwrap();
+        assert!(!s.pending_writes());
+        let mut expected = heights_and_hashes(&chain[..1]);
+        expected.extend(heights_and_hashes(&branch));
+        assert_eq!(stored(&s), expected);
+        assert_eq!(stored(&open(&path)), expected);
     }
 
     #[test]
