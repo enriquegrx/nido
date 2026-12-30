@@ -52,6 +52,8 @@ mod tor;
 mod tor_p2p;
 mod traffic;
 #[cfg(target_os = "macos")]
+mod travel;
+#[cfg(target_os = "macos")]
 mod tray_status;
 mod ui;
 mod vault;
@@ -586,6 +588,16 @@ async fn main() {
         let secret = state.ui_token.clone();
         state.set_vault(vault, secret.as_deref());
     }
+    #[cfg(target_os = "macos")]
+    if let Some(desktop) = state.desktop.as_ref().filter(|d| d.supervised) {
+        state.controls = Some(desktop_controls::Controls::new(&desktop.base));
+        if std::env::var_os("NIDO_FIRST_OPEN").is_some()
+            && state.controls.as_ref().is_some_and(|c| c.vpn_auto())
+        {
+            macos_vpn::quick::request();
+        }
+        signed_updates::start();
+    }
     // Sync block headers from startup, before any wallet connects, so birthdays can
     // be turned into start heights from the chain itself.
     state.headers = Some(headers::HeaderChain::start(
@@ -605,6 +617,10 @@ async fn main() {
             state.headers.clone(),
         );
         let control = filter_store::Control::new(&data_dir, config);
+        #[cfg(target_os = "macos")]
+        if let Some(c) = &state.controls {
+            travel::prime(&control, c.travel_prefs()).await;
+        }
         state.scanner.set_filter_store(control.store());
         let from = match args.filter_store {
             true => Some(args.filter_store_from),
@@ -633,16 +649,6 @@ async fn main() {
     }
     if let Some(port) = args.electrum_port {
         state.electrum.port = port;
-    }
-    #[cfg(target_os = "macos")]
-    if let Some(desktop) = state.desktop.as_ref().filter(|d| d.supervised) {
-        state.controls = Some(desktop_controls::Controls::new(&desktop.base));
-        if std::env::var_os("NIDO_FIRST_OPEN").is_some()
-            && state.controls.as_ref().is_some_and(|c| c.vpn_auto())
-        {
-            macos_vpn::quick::request();
-        }
-        signed_updates::start();
     }
     let state = Arc::new(state);
     tokio::spawn(activity::watches::monitor(state.clone()));

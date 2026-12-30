@@ -201,6 +201,9 @@ impl Source {
     fn name(&self) -> &'static str {
         match self {
             Self::Local(_) => "local",
+            Self::Https(
+                "https://raw.githubusercontent.com/enriquegrx/nido/updates-macos-arm64",
+            ) => "github",
             Self::Https(_) => "https",
         }
     }
@@ -615,6 +618,20 @@ mod tests {
         assert!(version("1.10.0").unwrap() > version("1.9.9").unwrap());
     }
 
+    #[test]
+    fn github_channel_is_pinned_to_the_project() {
+        let base = Source::configured(Some(
+            "https://raw.githubusercontent.com/enriquegrx/nido/updates-macos-arm64",
+        ))
+        .unwrap();
+        assert_eq!(base.name(), "github");
+        assert_eq!(
+            Source::configured(Some("https://raw.githubusercontent.com/other/nido/main"))
+                .unwrap()
+                .name(),
+            "https"
+        );
+    }
     #[test]
     fn no_remote_channel_unless_explicitly_configured_for_https() {
         for key in [

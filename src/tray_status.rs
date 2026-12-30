@@ -268,7 +268,7 @@ async fn snapshot(state: &AppState, alerts: &mut Alerts) -> Value {
             let _ = writeln!(std::io::stdout().lock(), "NIDO_NOTICE {language} filters");
         }
         alerts.filter_pending = !done && valid && tip < end;
-        store = json!({"paused":filters["paused"],"pct":pct,"bytes":filters["filter_bytes"],
+        store = json!({"manual":filters["manual_paused"],"reason":filters["pause_reason"],"paused":filters["paused"],"pct":pct,"bytes":filters["filter_bytes"],
             "rate":filters["progress"]["bytes_per_sec"],"done":done});
     } else {
         alerts.filter_pending = false;
@@ -276,7 +276,7 @@ async fn snapshot(state: &AppState, alerts: &mut Alerts) -> Value {
     let clients = methods::client_status(state);
     json!({
         "state": health, "discreet": false, "can_lock": can_lock,
-        "store":store, "height":height, "flags":flags, "peer_count":peers, "resources":resources,
+        "panel":state.controls.as_ref().map(|c|c.panel_flags()),"store":store, "height":height, "flags":flags, "peer_count":peers, "resources":resources,
         "downloaded": downloaded, "rate":rate,
         "vpn_launch": crate::macos_vpn::quick::feedback(route=="connected"),
         "language": language, "vpn": route, "vpn_provider": crate::macos_vpn::provider(), "tor": tor,

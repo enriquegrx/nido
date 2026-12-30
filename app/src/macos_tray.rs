@@ -136,6 +136,7 @@ pub(super) struct Report {
     rows: [String; 4],
     details: Option<[String; 4]>,
     can_lock: bool,
+    panel: u8,
     store: Option<(String, bool, Option<u64>)>,
     vpn_note: &'static str,
     vpn_action: Option<&'static str>,
@@ -149,6 +150,7 @@ impl Report {
             badge,
             generation: GENERATION.load(Ordering::SeqCst),
             can_lock: false,
+            panel: 0,
             store: None,
             vpn_note: "",
             vpn_action: None,
@@ -203,10 +205,20 @@ impl Report {
                 .filter(|n| (0.0..100_000.0).contains(n))
                 .map(|v| format!("{v:.1}%"))
                 .unwrap_or("—".into());
+            report.panel = data["panel"]
+                .as_u64()
+                .filter(|v| *v <= 15)
+                .unwrap_or_default() as u8;
             let store = &data["store"];
             if let Some(paused) = store["paused"].as_bool() {
                 let pct = store["pct"].as_u64().filter(|v| *v <= 1000);
-                let label = if paused {
+                let label = if paused && store["manual"] == false {
+                    match store["reason"].as_str() {
+                        Some("battery") => text("Batería", "Battery"),
+                        Some("schedule") => text("Horario", "Schedule"),
+                        _ => text("Red limitada", "Limited network"),
+                    }
+                } else if paused {
                     text("Pausa", "Paused")
                 } else if data["vpn"] == "blocked" {
                     "VPN"
@@ -225,7 +237,7 @@ impl Report {
                 };
                 report.store = Some((
                     format!("{label}{progress} · {}{speed}", bytes(&store["bytes"])),
-                    paused,
+                    store["manual"].as_bool().unwrap_or(paused),
                     pct,
                 ));
             }
@@ -355,7 +367,7 @@ impl Report {
             .collect::<Vec<_>>();
         let data = serde_json::json!({
             "en": self.english, "can_lock": self.can_lock, "badge": badge,
-            "store":self.store,"version":env!("CARGO_PKG_VERSION"),"vpn_note":self.vpn_note, "vpn_action":self.vpn_action, "details": self.details.is_some(), "labels": labels,
+            "panel":self.panel,"store":self.store,"version":env!("CARGO_PKG_VERSION"),"vpn_note":self.vpn_note, "vpn_action":self.vpn_action, "details": self.details.is_some(), "labels": labels,
         });
         if let Ok(json) = CString::new(data.to_string()) {
             // SAFETY: mini.m copies this JSON synchronously. No untrusted

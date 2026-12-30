@@ -29,6 +29,7 @@ pub(super) fn begin(app: &tauri::AppHandle) {
     if BUSY.swap(true, Ordering::SeqCst) {
         return;
     }
+    super::macos_events::event(b'Q');
     let app = app.clone();
     std::thread::spawn(move || {
         // SAFETY: fixed integer flags, AppKit calls dispatched to the main queue.

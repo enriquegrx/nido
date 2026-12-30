@@ -15,7 +15,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU8, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -56,9 +56,40 @@ pub struct Control {
     config: NodeConfig,
     store: SharedStore,
     running: tokio::sync::Mutex<Option<Running>>,
-    /// The download is paused for this session: the stored filters stay as they are and
-    /// wallets keep reading them, but no node fills the store. Not remembered across starts.
+    /// The user paused the download for this session: the stored filters stay as they are
+    /// and wallets keep reading them, but no node fills the store. Not remembered across
+    /// starts. Only `set_paused` changes it, so an automatic pause never overwrites it.
     paused: AtomicBool,
+    /// Why travel mode holds the download (`AutoPause as u8`, 0 for none). Written only
+    /// while `running` is locked, so it and the follower change together.
+    auto: AtomicU8,
+}
+
+/// Why travel mode pauses the download on its own, apart from the user's pause.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum AutoPause {
+    Battery = 1,
+    Network = 2,
+    Schedule = 3,
+}
+
+impl AutoPause {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            AutoPause::Battery => "battery",
+            AutoPause::Network => "network",
+            AutoPause::Schedule => "schedule",
+        }
+    }
+
+    pub(crate) fn from_u8(n: u8) -> Option<Self> {
+        match n {
+            1 => Some(AutoPause::Battery),
+            2 => Some(AutoPause::Network),
+            3 => Some(AutoPause::Schedule),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -164,6 +195,7 @@ impl Control {
             store: Arc::new(Mutex::new(None)),
             running: tokio::sync::Mutex::new(None),
             paused: AtomicBool::new(false),
+            auto: AtomicU8::new(0),
         })
     }
 
@@ -181,22 +213,62 @@ impl Control {
         Follower { stop, task }
     }
 
-    /// Whether the download is paused for this session.
+    /// Whether the download is held, by the user or by travel mode.
     pub fn paused(&self) -> bool {
+        self.manual_paused() || self.auto_paused().is_some()
+    }
+
+    /// Whether the user paused the download for this session.
+    pub fn manual_paused(&self) -> bool {
         self.paused.load(Ordering::SeqCst)
+    }
+
+    /// Why travel mode holds the download, if it does.
+    pub fn auto_paused(&self) -> Option<AutoPause> {
+        AutoPause::from_u8(self.auto.load(Ordering::SeqCst))
+    }
+
+    /// Why the download is held: the user's pause first, then travel mode's.
+    pub fn pause_reason(&self) -> Option<&'static str> {
+        if self.manual_paused() {
+            return Some("manual");
+        }
+        self.auto_paused().map(AutoPause::as_str)
     }
 
     /// Pause (`true`) or resume (`false`) the download for this session. Pausing stops the
     /// store's node between two filters and flushes what was written; nothing stored is
     /// removed or rewritten, and wallets keep reading it. Resuming continues from the last
-    /// stored filter. Fails while the store is off.
+    /// stored filter, unless travel mode still holds it. Fails while the store is off.
     pub async fn set_paused(&self, paused: bool) -> Result<()> {
         let mut running = self.running.lock().await;
         let Some(run) = running.as_mut() else {
             bail!("el almacén de filtros está apagado");
         };
         self.paused.store(paused, Ordering::SeqCst);
-        match (paused, run.follower.take()) {
+        self.settle(run).await;
+        Ok(())
+    }
+
+    /// Hold (`Some`) or release (`None`) the download for travel mode. The user's pause is
+    /// kept as it is: releasing resumes only if the user did not pause. Recorded while the
+    /// store is off too, so switching it on honours it.
+    #[cfg(any(target_os = "macos", test))]
+    pub async fn set_auto_paused(&self, reason: Option<AutoPause>) {
+        let code = reason.map_or(0, |r| r as u8);
+        // Compared under the lock, so the last caller always wins.
+        let mut running = self.running.lock().await;
+        if self.auto.swap(code, Ordering::SeqCst) == code {
+            return;
+        }
+        if let Some(run) = running.as_mut() {
+            self.settle(run).await;
+        }
+    }
+
+    /// Start or stop the follower to match the effective pause. Call with `running` locked.
+    async fn settle(&self, run: &mut Running) {
+        match (self.paused(), run.follower.take()) {
             (true, Some(follower)) => {
                 follower.stop_and_wait().await;
                 if let Some(s) = self.store.lock().unwrap().as_ref()
@@ -211,7 +283,8 @@ impl Control {
                     .as_ref()
                     .and_then(FilterStore::tip);
                 run.progress.lock().unwrap().set(Phase::Paused, tip);
-                tracing::info!(target: crate::logs::SAFE, "descarga de filtros pausada");
+                let reason = self.pause_reason().unwrap_or("manual");
+                tracing::info!(target: crate::logs::SAFE, "descarga de filtros pausada ({reason})");
             }
             (true, None) => {}
             (false, Some(follower)) => run.follower = Some(follower),
@@ -220,7 +293,6 @@ impl Control {
                 tracing::info!(target: crate::logs::SAFE, "descarga de filtros reanudada");
             }
         }
-        Ok(())
     }
 
     /// The height the store in `<data_dir>/filtros` was switched on from, if it is on.
@@ -248,17 +320,23 @@ impl Control {
     pub(crate) fn snapshot(&self) -> serde_json::Value {
         use serde_json::json;
         let free = free_bytes(&self.dir);
-        let paused = self.paused();
+        let pause = || (self.paused(), self.manual_paused(), self.pause_reason());
         let Ok(running) = self.running.try_lock() else {
-            return json!({"available":true,"changing":true,"paused":paused,"free_bytes":free});
+            let (paused, manual, reason) = pause();
+            return json!({"available":true,"changing":true,"paused":paused,"manual_paused":manual,
+                "pause_reason":reason,"free_bytes":free});
         };
+        // Both pauses change only under `running`, so they match the follower read here.
+        let (paused, manual, reason) = pause();
         let Some(run) = running.as_ref() else {
-            return json!({"enabled":false,"available":true,"paused":false,"free_bytes":free,"open_error":Self::saved_from(self.dir.parent().unwrap()).is_some()});
+            return json!({"enabled":false,"available":true,"paused":false,"manual_paused":false,
+                "pause_reason":null,"free_bytes":free,"open_error":Self::saved_from(self.dir.parent().unwrap()).is_some()});
         };
         let store = self.store.lock().unwrap();
         let data = store.as_ref();
         let progress = run.progress.lock().unwrap().report();
-        json!({"available":true,"enabled":true,"paused":paused,"free_bytes":free,"from":run.from,
+        json!({"available":true,"enabled":true,"paused":paused,"manual_paused":manual,
+            "pause_reason":reason,"free_bytes":free,"from":run.from,
             "start":data.map(FilterStore::start),"tip":data.and_then(FilterStore::tip),
             "filter_bytes":data.map_or(0,FilterStore::filter_bytes),"progress":progress})
     }
@@ -279,7 +357,7 @@ impl Control {
         let tip = store.as_ref().and_then(FilterStore::tip);
         *self.store.lock().unwrap() = store;
         let progress = Arc::new(Mutex::new(Progress::new()));
-        // A pause asked for in this session holds until resumed.
+        // A pause asked for in this session, or by travel mode, holds until released.
         let follower = if self.paused() {
             progress.lock().unwrap().set(Phase::Paused, tip);
             None
@@ -295,7 +373,8 @@ impl Control {
         Ok(())
     }
 
-    /// Stop keeping filters and delete the ones stored. A pause ends with them.
+    /// Stop keeping filters and delete the ones stored. The user's pause ends with them;
+    /// travel mode's follows the device's conditions and stays.
     pub async fn disable(&self) {
         let mut running = self.running.lock().await;
         if let Some(r) = running.take() {
@@ -566,7 +645,7 @@ impl FilterStore {
         let begin = if i == 0 { 0 } else { self.end_of(i - 1)? };
         let end = self.end_of(i)?;
         // A damaged index could point anywhere: refuse it instead of allocating from it.
-        if end < begin || end > self.filters_len {
+        if end < begin || end > self.filters_len || end - begin > 16 * 1024 * 1024 {
             bail!(
                 "índice dañado en la altura {height}: almacén dañado en {:?}",
                 self.dir
@@ -1016,6 +1095,75 @@ mod tests {
         c.disable().await;
         assert!(!c.paused());
         assert!(c.set_paused(false).await.is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn travel_pauses_never_overwrite_the_users_pause() {
+        use serde_json::json;
+        let d = dir("auto_pause");
+        let c = control(&d);
+        async fn follows(c: &Control) -> bool {
+            c.running.lock().await.as_ref().unwrap().follower.is_some()
+        }
+        fn state(c: &Control) -> (serde_json::Value, serde_json::Value, serde_json::Value) {
+            let s = c.snapshot();
+            (
+                s["paused"].clone(),
+                s["manual_paused"].clone(),
+                s["pause_reason"].clone(),
+            )
+        }
+
+        // Asked while off: recorded, and the store starts held.
+        c.set_auto_paused(Some(AutoPause::Battery)).await;
+        assert_eq!(state(&c), (json!(false), json!(false), json!(null)));
+        c.enable(5).await.unwrap();
+        assert!(!follows(&c).await);
+        assert_eq!(state(&c), (json!(true), json!(false), json!("battery")));
+        assert_eq!(c.snapshot()["progress"]["phase"], json!("paused"));
+
+        // The reason changes without starting the node.
+        c.set_auto_paused(Some(AutoPause::Network)).await;
+        assert!(!follows(&c).await);
+        assert_eq!(state(&c), (json!(true), json!(false), json!("network")));
+
+        // Released: the download continues.
+        c.set_auto_paused(None).await;
+        assert!(follows(&c).await);
+        assert_eq!(state(&c), (json!(false), json!(false), json!(null)));
+
+        // The user's pause wins and outlives travel mode.
+        c.set_paused(true).await.unwrap();
+        c.set_auto_paused(Some(AutoPause::Schedule)).await;
+        assert_eq!(state(&c), (json!(true), json!(true), json!("manual")));
+        c.set_auto_paused(None).await;
+        assert!(
+            !follows(&c).await,
+            "releasing travel mode keeps the user's pause"
+        );
+        assert_eq!(state(&c), (json!(true), json!(true), json!("manual")));
+
+        // Resumed by the user while travel mode holds: stays held until it releases.
+        c.set_auto_paused(Some(AutoPause::Battery)).await;
+        c.set_paused(false).await.unwrap();
+        assert!(!follows(&c).await);
+        assert_eq!(state(&c), (json!(true), json!(false), json!("battery")));
+        c.set_auto_paused(None).await;
+        assert!(follows(&c).await);
+
+        // Concurrent changes settle on a state that matches the follower.
+        let c2 = c.clone();
+        tokio::join!(c.set_auto_paused(Some(AutoPause::Schedule)), async move {
+            c2.set_paused(true).await.unwrap();
+            c2.set_paused(false).await.unwrap();
+        });
+        assert!(!follows(&c).await);
+        assert_eq!(state(&c), (json!(true), json!(false), json!("schedule")));
+
+        c.disable().await;
+        assert_eq!(c.auto_paused(), Some(AutoPause::Schedule));
+        assert!(!c.manual_paused());
         let _ = std::fs::remove_dir_all(&d);
     }
 

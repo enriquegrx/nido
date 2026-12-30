@@ -63,11 +63,14 @@ fn main() {
         println!("cargo:rerun-if-changed=src/address_qr.m");
         cc::Build::new()
             .file("src/address_qr.m")
+            .file("src/travel.m")
             .file("src/touch_id.m")
             .flag("-fobjc-arc")
             .flag("-fblocks")
             .compile("nido_touch");
         println!("cargo:rustc-link-lib=framework=Foundation");
+        println!("cargo:rustc-link-lib=framework=Network");
+        println!("cargo:rerun-if-changed=src/travel.m");
         println!("cargo:rustc-link-lib=framework=LocalAuthentication");
         println!("cargo:rustc-link-lib=framework=IOKit");
         println!("cargo:rustc-link-lib=framework=CoreImage");

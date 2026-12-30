@@ -8,6 +8,57 @@ typedef void (*MiniAction)(uint8_t);
 static MiniAction action;
 static NSDictionary *summary;
 
+// Session-only contents, never saved to defaults or shared with another process.
+static NSPanel *widget;
+static void refreshWidget(void) {
+    NSArray *rows = summary[@"labels"];
+    if (![summary[@"details"] boolValue] || !([summary[@"panel"] intValue] & 1) || rows.count != 9) {
+        [widget orderOut:nil];
+        widget = nil;
+        return;
+    }
+    if (!widget) {
+        widget = [[NSPanel alloc] initWithContentRect:NSMakeRect(0,0,254,144)
+            styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
+            backing:NSBackingStoreBuffered defer:NO];
+        widget.releasedWhenClosed = NO;
+        widget.opaque = NO;
+        widget.hasShadow = YES;
+        widget.backgroundColor = NSColor.clearColor;
+        widget.level = NSNormalWindowLevel-1;
+        widget.movableByWindowBackground = YES;
+        widget.hidesOnDeactivate = NO;
+        widget.collectionBehavior = NSWindowCollectionBehaviorCanJoinAllSpaces | NSWindowCollectionBehaviorStationary;
+        NSVisualEffectView *surface = [[NSVisualEffectView alloc] initWithFrame:widget.contentView.bounds];
+        surface.material = NSVisualEffectMaterialHUDWindow;
+        surface.state = NSVisualEffectStateActive;
+        surface.wantsLayer = YES;
+        surface.layer.cornerRadius = 19;
+        surface.layer.masksToBounds = YES;
+        widget.contentView = surface;
+        for (NSInteger i=0;i<5;i++){
+            NSTextField *f=[NSTextField labelWithString:@""];
+            f.frame=NSMakeRect(16,108-i*23,222,22);
+            f.lineBreakMode=NSLineBreakByTruncatingTail;
+            f.font=[NSFont monospacedDigitSystemFontOfSize:i==1?17:12 weight:NSFontWeightSemibold];
+            f.textColor=i==0?NSColor.systemOrangeColor:NSColor.labelColor;
+            [surface addSubview:f];
+        }
+        NSRect bounds = NSScreen.mainScreen.visibleFrame;
+        [widget setFrameTopLeftPoint:NSMakePoint(NSMaxX(bounds)-274,NSMaxY(bounds)-22)];
+        [widget setFrameAutosaveName:@"NidoDashboard18"];
+        [widget orderFrontRegardless];
+    }
+    id store=summary[@"store"];
+    NSString *last=[store isKindOfClass:NSArray.class] && [store count] ? store[0] : rows[7];
+    NSArray *labels=@[[@"NIDO ++   ·   " stringByAppendingString:rows[0]], rows[1],
+        [rows[2] componentsSeparatedByString:@"   "].firstObject,rows[8],last];
+    for (NSInteger i=0;i<5;i++){
+        NSTextField *field=(NSTextField *)widget.contentView.subviews[i];
+        field.stringValue=labels[i];
+    }
+}
+
 @interface NidoMiniContent : NSVisualEffectView
 @end
 @implementation NidoMiniContent
@@ -143,8 +194,17 @@ static NidoMini *mini;
     quick.title = showVPN ? vpn : @"";
     self.fields[0].stringValue = [@"NIDO ++ " stringByAppendingString:summary[@"version"]];
     self.fields[0].font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
-    self.vaultInfo.hidden = !details;
-    int count = details ? nido_vault_count() : -1;
+    int flags = [summary[@"panel"] intValue];
+    BOOL resources=!(flags&2), clients=!(flags&4), vault=!(flags&8);
+    CGFloat dy= (resources?0:54)+(clients?0:48);
+    self.rules[1].frame=NSMakeRect(18,172-(resources?0:54),314,1);
+    self.rules[2].frame=NSMakeRect(18,283-dy,314,1);
+    self.vaultInfo.frame=NSMakeRect(18,291-dy,314,22);
+    if (!vault) dy+=28;
+    self.storeInfo.frame=NSMakeRect(18,320-dy,219,21);
+    self.meter.frame=NSMakeRect(18,344-dy,217,8);
+    self.vaultInfo.hidden = !details || !vault;
+    int count = details && vault ? nido_vault_count() : -1;
     self.vaultInfo.stringValue = !details ? @"" : [NSString stringWithFormat:
         english ? @"Cryptomator · FSKit mounts  %@" : @"Cryptomator · Bóvedas FSKit montadas  %@",
         count < 0 ? @"—" : @(count).stringValue];
@@ -158,8 +218,8 @@ static NidoMini *mini;
     BOOL paused = show && [store[1] boolValue];
     pause.tag = paused ? 'R' : 'P';
     pause.title = paused ? (english ? @"Resume" : @"Reanudar") : (english ? @"Pause" : @"Pausar");
-    pause.frame = NSMakeRect(237,316,102,32);
-    CGFloat offset = show ? 76 : 28;
+    pause.frame = NSMakeRect(237,316-dy,102,32);
+    CGFloat offset = (show ? 76 : 28)-dy;
     quick.frame = NSMakeRect(14, 286+offset, 322, 32);
     self.vpnNote.frame = NSMakeRect(18,317+offset,314,18);
     self.vpnNote.stringValue = showVPN ? summary[@"vpn_note"] : @"";
@@ -173,7 +233,8 @@ static NidoMini *mini;
     self.rules[1].hidden = self.rules[2].hidden = !details;
     for (NSInteger i = 1; i < 10; ++i) {
         NSTextField *f = self.fields[i];
-        f.hidden = i > 1 && !details;
+        if(i>=6) f.frame=NSMakeRect(18,186+24*(i-6)-(resources?0:54)-(clients?0:48),314,24);
+        f.hidden = (i > 1 && !details) || ((i==4||i==5)&&!resources) || ((i==6||i==7)&&!clients);
         f.stringValue = f.hidden ? @"" : rows[i-1];
         if (i >= 6 && !f.hidden) {
             NSRange gap = [f.stringValue rangeOfString:@" · "];
@@ -221,6 +282,7 @@ void nido_mini_update(const char *json) {
         if (![data isKindOfClass:NSDictionary.class]) return;
         dispatch_async(dispatch_get_main_queue(), ^{
             summary = data;
+            refreshWidget();
             [mini refresh];
         });
     }
@@ -229,6 +291,7 @@ void nido_mini_hide(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [mini orderOut:nil];
         summary = nil;
+        refreshWidget();
         mini = nil;
     });
 }

@@ -70,7 +70,7 @@ import { writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 const cases = [[1,1350,970,'wallets'],[2,1360,1080,'node'],[5,1280,820,'pending'],[5,1340,945,""],[5,1280,920,'expanded'],[5,390,844,'mobile'],[5,320,670,'en'],[5,1200,820,'private'],[6,1250,900,'transaction'],[6,390,850,'block'],[7,1300,950,''],[7,390,844,'mobile'],[8,1340,1430,''],[8,320,670,'en'],[8,1000,800,'light']];
 const fixtures = {
- version:'1.7.6',encrypted:true,controls:{minutes:5,touch:true,notifications:true,autosleep:true,touch_available:true,vpn:true,economy:true}, network:'signet', language:'es',locked:false, supervised:true, node_editable:true,encryptable:true,networks:['mainnet','signet','testnet4'],ports:{mainnet:8337,signet:38337,testnet4:48337}, switchable:true,
+ version:'1.8.0',encrypted:true,controls:{minutes:5,touch:true,notifications:true,autosleep:true,touch_available:true,vpn:true,economy:true}, network:'signet', language:'es',locked:false, supervised:true, node_editable:true,encryptable:true,networks:['mainnet','signet','testnet4'],ports:{mainnet:8337,signet:38337,testnet4:48337}, switchable:true,
  clients: {rpc_age_secs:8, electrum_sessions:1, electrum_pending:0, electrum_paired:true},
  electrum:{enabled:true,port:60607},tor:{ chosen:true, level:'all',enabled:true,state:'ready',transport:{source:'arti',state:'ready',active:{exit_countries:{DE:2,FR:1}}}}
 };
@@ -87,6 +87,9 @@ fixtures.fortress_compatible=true;
 results.nidodiscreet=true;
 results.nidohealth.loopback_only=true;
 results.nidomonitor={resources:{cpu_pct:4.7,ram_bytes:137852042,battery_pct:86,thermal:'nominal'},usage:{day:967853000,month:6300500000,growth:14567000,saved:true,changes:[[Date.now()/1000-3444,'blocked'],[Date.now()/1000-1153,'connected']]},login:{installed:true,login:true,loaded:true},protected:true,private_dir:true,private_data:true,updates:'current',vaults:{agent:true,mounted:{sparrow:true,electrum:false},sparrow:{installed:true,open:true,linked:true},electrum:{installed:true,open:false,linked:false}}};
+results.nidomonitor.usage.days=Object.fromEntries(Array.from({length:14},(_,i)=>[String(20261210+i),{bytes:(i%4+1)*131000000,filter_height:850000+i*2000}]));
+Object.assign(fixtures.controls,{travel_hours:[1380,360],travel_battery:true,require_vaults:true,startup_crypto:true,startup:{crypto:"running"}});
+results.nidomonitor.audit={phase:"running",checked:43000,total:912345};
 const day=Math.floor(Date.now()/86400000);
 const amounts=[350000,700000,1250000,990000,2450000,4250000,3750000,4660000,4520000,7024345,7769434];
 results.nidoportfolio={sat:7769434,pending:0,encrypted:true,partial:false,uncertain:false,duplicate:[],shared:[],wallets:demoWallets.map((w,i)=>({id:w.wallet,synced:true,sat:w.balance_sat,profile:{label:['Ahorro','Cuenta de prueba','Reserva'][i],device:['Coldcard','Electrum','Coldcard'][i],icon:i,color:i,notify:i===0}})), days:amounts.map((sat,i)=>({day:day-30+i*3,sat,delta:sat-(amounts[i-1]||0),count:1}))};
@@ -150,6 +153,8 @@ try {
       if(!f.textContent.includes("Pausar sin borrar")||!f.textContent.includes("Poco espacio")||$("filter-delete").open) throw Error("unsafe controls");
       const paused=filterProgress({...view.filters,paused:true},view.chain,false).textContent;
       if(!paused.includes("pausada")||paused.includes("MB/s")) throw Error("paused rate");
+      const auto=filterProgress({...view.filters,paused:true,manual_paused:false,pause_reason:"network"},view.chain,false).textContent;
+      if(!auto.includes("Red limitada")||auto.includes("MB/s"))throw Error("network pause");
     })()`);
     if(process.env.NIDO_SCREENSHOTS){
       const snap=await cmd("Page.captureScreenshot",{format:"png"});
@@ -174,6 +179,8 @@ try {
       await evaluate('$("time15").value=0;$("time15").dispatchEvent(new Event("input"));');
       if(await evaluate('$("geo15").textContent.includes("192.0.2.")'))throw Error("IP address in map history");
     }
+    if(tab===8 && !await evaluate('(()=>{if(!document.querySelector("#quick18"))return false; const button=document.querySelector("#history18 button");button.click();const n=document.querySelectorAll(".chart18 button").length;document.querySelector("#history18 button").click();return n>0&&n<14})()'))throw Error("weekly history");
+    if(tab===8&&!await evaluate('document.querySelectorAll(".chart18 button").length===14 && !!document.querySelector("[data-setting=widget]") && !!document.querySelector("[data-setting=travel_battery]") && !!document.querySelector("[data-setting=startup_sparrow]")'))throw Error("missing system controls");
     if(tab===8&&await evaluate('!!Array.from($("s-body").querySelectorAll("button")).find(b=>/Abrir Electrum|Open Electrum/.test(b.textContent)&&!b.disabled)'))throw Error("unmounted wallet allowed");
     if(mode==="pending")await evaluate(`(()=>{
       const check=(v,m)=>{if(!v)throw Error(m)};

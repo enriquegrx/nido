@@ -1,5 +1,7 @@
 //! Native operations allowed only from the unlocked desktop. No shell, user
 //! paths, generic URLs, wallet contents or credentials cross this boundary.
+#[path = "filter_audit.rs"]
+mod filter_audit;
 use super::{error, login};
 use crate::{health, methods::RpcError, state::AppState};
 use bdk_wallet::{
@@ -47,6 +49,8 @@ fn qr(text: &str, network: bdk_wallet::bitcoin::Network) -> Result<Value, RpcErr
 struct Day {
     bytes: u64,
     storage: Option<u64>,
+    #[serde(default)]
+    filter_height: Option<u64>,
     at: u64,
 }
 #[derive(Default)]
@@ -115,7 +119,7 @@ impl Ledger {
             )
         });
         json!({"day":self.days.get(day).map_or(0,|x|x.bytes),"month":month,"growth":delta,
-            "since":self.days.keys().next(),"saved":self.saved,"changes":self.changes})
+            "days":self.days,"since":self.days.keys().next(),"saved":self.saved,"changes":self.changes})
     }
     fn save(&self, path: &Path) -> std::io::Result<()> {
         let tmp = path.with_extension(format!("tmp-{}", std::process::id()));
@@ -156,12 +160,23 @@ fn account(state: &AppState, disk: Option<u64>, write: bool) -> Value {
     let day = today(t);
     let total = crate::traffic::DOWNLOADED.read().0;
     h.observe(t, &day, total, disk);
+    if let Some(height) = state
+        .filter_store
+        .as_ref()
+        .and_then(|c| c.store().lock().ok()?.as_ref()?.tip())
+        && let Some(entry) = h.days.get_mut(&day)
+    {
+        entry.filter_height = Some(height.into());
+    }
     if write {
         h.saved = h.save(&path).is_ok();
     }
     h.report(&day)
 }
 pub(super) fn flush(state: &AppState) {
+    if let Some(store) = &state.filter_store {
+        filter_audit::request(store.store(), false);
+    }
     if state.controls.is_some() {
         account(state, None, true);
     }
@@ -297,6 +312,11 @@ fn app_running(exe: &str) -> Option<bool> {
     }
     running("Electrum")
 }
+pub(super) fn wallet_linked(name: &str) -> bool {
+    mount(name).is_some_and(|(path, _, _)| {
+        links_ok(name, Path::new(path)) && health::mounted_vaults()[name] == true
+    })
+}
 fn vault_info() -> Value {
     let mounted = health::mounted_vaults();
     let mut obj = json!({"agent":running("VaultLock"),"mounted":mounted});
@@ -350,6 +370,19 @@ pub(super) async fn dispatch(
     stale: impl Fn() -> bool,
 ) -> Result<Value, RpcError> {
     match method {
+        "nidomonitor" if params[0] == "verify" => {
+            if stale() {
+                return Err(error("locked"));
+            }
+            let start = params[1].as_bool().ok_or_else(|| error("settings"))?;
+            let store = state
+                .filter_store
+                .as_ref()
+                .ok_or_else(|| error("settings"))?
+                .store();
+            filter_audit::request(store, start);
+            Ok(filter_audit::status())
+        }
         "nidomonitor" => {
             let base = state
                 .desktop
@@ -362,7 +395,7 @@ pub(super) async fn dispatch(
             let configured = state.vault.as_ref().is_some_and(|v| v.session_open());
             tokio::task::spawn_blocking(move||{
                 let updates=crate::signed_updates::status();
-                json!({"resources":crate::mac_metrics::snapshot(),"usage":traffic,"vaults":vault_info(),
+                json!({"travel":crate::travel::status(),"audit":filter_audit::status(),"resources":crate::mac_metrics::snapshot(),"usage":traffic,"vaults":vault_info(),
                     "login":login(None).ok(),"protected":configured,"private_dir":audit_dir(&base),
                     "private_data":data.as_deref().and_then(audit_dir),"updates":updates["state"]})
             }).await.map_err(|_|error("monitor"))

@@ -16,6 +16,8 @@ use std::time::{Duration, Instant, SystemTime};
 
 #[path = "operations.rs"]
 mod operations;
+#[path = "startup.rs"]
+mod startup;
 pub(crate) fn flush(state: &AppState) {
     operations::flush(state);
 }
@@ -33,7 +35,20 @@ struct Prefs {
     battery: bool,
     autosleep: bool,
     notifications: bool,
+    travel_battery: bool,
+    travel_network: bool,
+    widget: bool,
+    show_resources: bool,
+    show_clients: bool,
+    show_vaults: bool,
+    travel_hours: [u16; 2],
     vpn_auto: bool,
+    // Coordinated first open. Launches are opt-in, safety checks are on by default.
+    startup_sparrow: bool,
+    startup_electrum: bool,
+    startup_crypto: bool,
+    require_vaults: bool,
+    startup_tor: bool,
 }
 impl Default for Prefs {
     fn default() -> Self {
@@ -44,7 +59,19 @@ impl Default for Prefs {
             battery: true,
             autosleep: true,
             notifications: false,
+            travel_battery: false,
+            travel_network: false,
+            widget: false,
+            show_resources: true,
+            show_clients: true,
+            show_vaults: true,
+            travel_hours: [0; 2],
             vpn_auto: false,
+            startup_sparrow: false,
+            startup_electrum: false,
+            startup_crypto: false,
+            require_vaults: true,
+            startup_tor: true,
         }
     }
 }
@@ -152,6 +179,7 @@ pub struct Controls {
     prefs_file: PathBuf,
     touch_available: bool,
     permission: Mutex<Option<tokio::sync::oneshot::Sender<bool>>>,
+    startup: Mutex<startup::Board>,
 }
 
 unsafe extern "C" {
@@ -202,17 +230,42 @@ impl Controls {
             settings_epoch: Default::default(),
             configuration: tokio::sync::Mutex::new(()),
             permission: Mutex::new(None),
+            startup: Mutex::default(),
             touch_available: !cfg!(test) && biometric(0),
         }
     }
 
+    pub(crate) fn panel_flags(&self) -> u8 {
+        let p = self.screen.lock().unwrap().prefs;
+        u8::from(p.widget)
+            | (u8::from(!p.show_resources) << 1)
+            | (u8::from(!p.show_clients) << 2)
+            | (u8::from(!p.show_vaults) << 3)
+    }
+    pub(crate) fn travel_prefs(&self) -> (bool, bool, u16, u16) {
+        let p = self.screen.lock().unwrap().prefs;
+        (
+            p.travel_battery,
+            p.travel_network,
+            p.travel_hours[0],
+            p.travel_hours[1],
+        )
+    }
     pub(crate) fn vpn_auto(&self) -> bool {
         self.screen.lock().unwrap().prefs.vpn_auto
     }
 
     fn detail(&self) -> Value {
+        // Never hold the screen lock while taking the startup board.
+        let startup = startup::info(self);
         let screen = self.screen.lock().unwrap();
         json!({
+            "startup_sparrow": screen.prefs.startup_sparrow,
+            "startup_electrum": screen.prefs.startup_electrum,
+            "startup_crypto": screen.prefs.startup_crypto,
+            "require_vaults": screen.prefs.require_vaults,
+            "startup_tor": screen.prefs.startup_tor,
+            "startup": startup,
             "minutes": screen.prefs.minutes,
             "touch": screen.prefs.touch,
             "touch_available": self.touch_available,
@@ -221,6 +274,13 @@ impl Controls {
             "fortress": crate::macos_vpn::fortress(),
             "autosleep": screen.prefs.autosleep,
             "notifications": screen.prefs.notifications,
+            "travel_battery": screen.prefs.travel_battery,
+            "travel_network": screen.prefs.travel_network,
+            "widget": screen.prefs.widget,
+            "show_resources": screen.prefs.show_resources,
+            "show_clients": screen.prefs.show_clients,
+            "show_vaults": screen.prefs.show_vaults,
+            "travel_hours": screen.prefs.travel_hours,
             "vpn_auto": screen.prefs.vpn_auto,
             "vpn_apps": crate::macos_vpn::available(),
             "vpn": crate::macos_vpn::required(),
@@ -290,6 +350,11 @@ pub(super) fn host_events(state: Weak<AppState>) -> std::sync::Arc<tokio::sync::
     }
     let runtime = tokio::runtime::Handle::current();
     operations::start(state.clone());
+    crate::travel::start(state.clone());
+    // Only the supervisor's first child: restarts and network switches never relaunch clients.
+    if std::env::var_os("NIDO_FIRST_OPEN").is_some() {
+        startup::begin(state.clone(), &runtime);
+    }
     let signal = wake.clone();
     std::thread::spawn(move || {
         for event in io::stdin().lock().bytes().map_while(Result::ok) {
@@ -300,6 +365,7 @@ pub(super) fn host_events(state: Weak<AppState>) -> std::sync::Arc<tokio::sync::
                 break;
             };
             match event {
+                b'Q' => startup::cancel(),
                 b'L' | b'W' => {
                     let encrypted = state.vault.as_ref().is_some_and(|v| v.session_open());
                     if controls.screen.lock().unwrap().system_lock(encrypted) {
@@ -474,6 +540,7 @@ pub async fn dispatch(
     // Only the authenticated window can request the supervisor's coordinated quit.
     // RPC stop, internal restarts and emergency exit never touch other applications.
     if method == "nidoquit" && std::env::var_os("NIDO_MAC_EVENTS").is_some() {
+        startup::cancel();
         writeln!(io::stdout().lock(), "NIDO_QUIT_CLIENTS").map_err(|_| error("settings"))?;
         return Ok(json!(true));
     }
@@ -634,7 +701,32 @@ pub async fn dispatch(
                         .await
                         .map_err(|_| error("login"))?;
                 }
+                "travel_battery" => prefs.travel_battery = flag(value)?,
+                "travel_network" => prefs.travel_network = flag(value)?,
+                "widget" => prefs.widget = flag(value)?,
+                "show_resources" => prefs.show_resources = flag(value)?,
+                "show_clients" => prefs.show_clients = flag(value)?,
+                "show_vaults" => prefs.show_vaults = flag(value)?,
+                "travel_hours" => {
+                    let hours = serde_json::from_value::<[u16; 2]>(value.clone())
+                        .map_err(|_| error("settings"))?;
+                    if hours.iter().any(|&v| v >= 1440) {
+                        return Err(error("settings"));
+                    }
+                    prefs.travel_hours = hours;
+                }
                 "vpn_auto" => prefs.vpn_auto = flag(value)?,
+                "startup_sparrow" => prefs.startup_sparrow = flag(value)?,
+                "startup_electrum" => prefs.startup_electrum = flag(value)?,
+                "startup_crypto" => prefs.startup_crypto = flag(value)?,
+                "require_vaults" => prefs.require_vaults = flag(value)?,
+                "startup_tor" => prefs.startup_tor = flag(value)?,
+                "open_crypto" => {
+                    if !flag(value)? {
+                        return Err(error("settings"));
+                    }
+                    return startup::open_crypto(controls).await.map_err(error);
+                }
                 "economy" => prefs.economy = flag(value)?,
                 "battery" => prefs.battery = flag(value)?,
                 "client_lock" | "allow_rpc" | "allow_electrum" => {
@@ -752,6 +844,7 @@ pub async fn dispatch(
                 _ => return Err(error("settings")),
             }
             controls.save(prefs)?;
+            crate::travel::refresh();
             controls.settings_epoch.fetch_add(1, SeqCst);
             Ok(controls.detail())
         }

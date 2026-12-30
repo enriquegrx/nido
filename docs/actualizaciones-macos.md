@@ -134,3 +134,11 @@ Para probar también las herramientas de firma y verificación sobre una compila
 real, exporta `OPENSSL` como se indica arriba y ejecuta
 `python3 scripts/test-nido-update.py "$APP"`. El ensayo usa una clave efímera y
 una carpeta temporal. No cambia la app ni la configuración de firma del canal.
+
+## Canal de GitHub para Apple Silicon desde la 1.8
+
+El script `scripts/prepare-github-macos.sh` compila en un Mac arm64 y prepara localmente una entrega. Requiere las variables KEY y OUT con rutas absolutas separadas y externas al repositorio, permisos 0600 para la clave y OpenSSL 3. Obtiene la parte pública, compila el servicio y la aplicación en modo release, comprueba la firma de macOS y genera un ZIP y un manifiesto firmado. No realiza publicaciones.
+
+La base incorporada a esa compilación es `https://raw.githubusercontent.com/enriquegrx/nido/updates-macos-arm64`. Para distribuir una entrega autorizada, publica únicamente el ZIP verificado y manifest.json en la raíz de la rama pública updates-macos-arm64. El nombre del ZIP contiene la versión. Mantén el ZIP anterior durante el cambio de caché del manifiesto. El canal necesita archivos de menos de 100 MiB.
+
+En la interfaz, las consultas automáticas HTTPS están desactivadas inicialmente. Al activar la comprobación, GitHub puede ver la IP. Se mantiene la política de bloqueo con VPN obligatoria y la verificación Ed25519 local. La firma de actualización no sustituye la notarización de Apple. Para probar sin publicar usa `python3 scripts/test-nido-update.py "ruta/NIDO ++.app"`, que utiliza una clave temporal.

@@ -764,6 +764,11 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
 #s-header{background:linear-gradient(112deg,color-mix(in srgb,var(--cyan) 7%,var(--bg)),var(--bg) 67%)}
 #s-stop{color:var(--red);border:1px solid color-mix(in srgb,var(--red) 60%,var(--line));cursor:pointer}
 #s-flow>div{flex:1 0 88px;padding:9px;background:var(--bg-light);border:1px solid var(--line);border-radius:10px;text-align:center;display:grid;gap:3px;font-size:13px;font-weight:600}
+#ws5.screen18,#ws5:fullscreen{position:fixed;inset:0;z-index:12;padding:clamp(12px,2vw,34px);background:var(--bg-dark);overflow:auto;width:100%;height:100%}
+#screen18{font-size:21px;line-height:1;margin-left:auto}
+.chart18{display:flex;align-items:end;gap:6px;min-height:84px;height:84px;border-bottom:1px solid var(--line);background:repeating-linear-gradient(transparent 0 20px,var(--line) 20px 21px)}
+.chart18 .bar18{max-width:64px;flex:1;background:var(--cyan);border-radius:5px 5px 0 0;padding:0;min-width:0;border:0;opacity:.78}
+.chart18 .bar18:is(:hover,:focus,:last-child){background:var(--accent);opacity:1}
 #s-body .key{font-size:12px;cursor:pointer}
 #s-body .key[aria-pressed=true]{color:var(--green);border-color:color-mix(in srgb,var(--green) 50%,var(--line))}
 #s-body button:disabled,#ws6 button:disabled{opacity:.5;cursor:default}
@@ -909,11 +914,11 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
         <div id="d-sub" class="d-small"></div>
         <div id="d-flags"></div>
         <div id="share15"></div>
-        <div class="time15" id="timebar15" hidden><span class="d-small" id="clock15"></span><input id="time15" type="range" min="0" max="0" value="0" aria-label="Historial del mapa"><button class="d-action" id="live15">Ahora</button><button class="d-action" id="expand15">Ampliar</button></div>
+        <div class="time15" id="timebar15" hidden><span class="d-small" id="clock15"></span><input id="time15" type="range" min="0" max="0" value="0" aria-label="Historial del mapa"><button class="d-action" id="play18" aria-label="Reproducir historial">▶</button><button class="d-action" id="live15">Ahora</button><button class="d-action" id="expand15">Ampliar</button></div>
         <div id="geo15"></div>
       </section>
       <section class="d-card">
-        <div class="d-heading"><h2>Centro de privacidad</h2><button class="d-action" id="d-settings">Ajustes</button></div>
+        <div class="d-heading"><h2>Centro de privacidad</h2><button class="d-action" id="screen18" aria-label="Pantalla completa">⛶</button><button class="d-action" id="d-settings">Ajustes</button></div>
         <div id="d-flow"></div>
         <div class="d-small" id="d-route"></div>
         <button id="d-test" class="key">Ejecutar diagnóstico</button>
@@ -2384,7 +2389,7 @@ function setWorkspace(n) {
   const changed = view.ws !== n;
   if((n===7||n===8)&&view.app&&!view.app.client_policy)return;
   if(changed){
-    if(view.ws===5)expand15(false);
+    if(view.ws===5){stopReplay18();endScreen18();expand15(false);}
     if(view.ws===7)clearPortfolio15();
     if(view.ws===6)clearExplorer15();
     if(view.ws===8){extra15.epoch++;extra15.checking=false;extra15.hint="";$("s-body").replaceChildren();$("s-flow").replaceChildren();}
@@ -3029,7 +3034,7 @@ function headerIssue(chain) {
 let pendingOnly16=false;
 function jump16(id){
   if(view.private||view.locked||view.stopped||window.nidoScreenLocked?.())return;
-  if(id!=="access16")setWorkspace(2);
+  if(id!=="access16"&&!id.endsWith("18"))setWorkspace(2);
   const target=$(id);
   if(!target)return;
   const panel=target.closest("details");
@@ -4196,8 +4201,9 @@ async function pause176(paused){
   finally{pauseBusy176=false;refresh();}
 }
 function filterProgress(f, chain, blocked) {
-  const manual = !!f.paused;
-  blocked = blocked || manual;
+  const manual = f.manual_paused??!!f.paused;
+  const auto=({network:tx12("Red limitada","Limited network"),schedule:tx12("Fuera del horario","Outside download hours"),battery:tx12("Ahorro de batería","Battery saver")})[f.pause_reason];
+  blocked = blocked || !!f.paused;
   const p = f.progress || {};
   const height = p.height == null ? "" : " · " + num(p.height);
   const genesis = f.from === 0;
@@ -4217,7 +4223,7 @@ function filterProgress(f, chain, blocked) {
     retry: tx12("Reconectando el nodo de filtros","Reconnecting the filter node"),
     synced: tx12("Esperando confirmación de la altura actual","Waiting for current height confirmation"),
   };
-  const title = manual ? tx12("Descarga pausada · se reanudará al abrir NIDO ++","Download paused · resumes on next launch") : blocked ? tx12("En pausa · esperando la VPN","Paused · waiting for VPN")
+  const title = auto ? tx12("Pausa automática · ","Auto pause · ")+auto : manual ? tx12("Descarga pausada · se reanudará al abrir NIDO ++","Download paused · resumes on next launch") : blocked ? tx12("En pausa · esperando la VPN","Paused · waiting for VPN")
     : synced ? tx12("Filtros al día","Filters up to date")
     : phases[p.phase] || tx12("Esperando información del nodo","Waiting for node status");
   const box = el("div", "filter-progress");
@@ -4246,7 +4252,8 @@ function filterProgress(f, chain, blocked) {
   }
   if(!blocked && !synced && p.phase==="writing")
     trend176(box,"rate",p.bytes_per_sec,tx12("Velocidad de escritura · últimos 2 min","Write speed · last 2 min"));
-  if(!manual && !synced && (blocked || p.idle_secs>=60 || p.phase==="retry")){
+  if(auto)box.append(mini15(tx12("Se reanuda al cambiar las condiciones, salvo que actives la pausa manual.","Resumes when conditions change unless manually paused.")));
+  if(!f.paused && !synced && (blocked || p.idle_secs>=60 || p.phase==="retry")){
     const diag=el("button","key",tx12("Ver diagnóstico","View diagnostics"));
     diag.onclick=()=>{setWorkspace(5);$("d-test").click();};
     diag.disabled=!!dim12();
@@ -4339,9 +4346,10 @@ function renderNido() {
     off.onclick = () => {
       ask(t("Se borrarán {b} de filtros.", { b: bytes(f.filter_bytes || 0) }), t("borrarlos")).then((yes) => { if (yes) switchStore(false); });
     };
-    const pause=el("button","key",f.paused?tx12("Reanudar descarga","Resume download"):tx12("Pausar sin borrar","Pause without deleting"));
+    const manual=f.manual_paused??!!f.paused;
+    const pause=el("button","key",manual?tx12("Reanudar descarga","Resume download"):f.paused?tx12("Mantener pausa manual","Keep paused manually"):tx12("Pausar sin borrar","Pause without deleting"));
     pause.disabled=pauseBusy176;
-    pause.onclick=()=>pause176(!f.paused);
+    pause.onclick=()=>pause176(!manual);
     const remove=el("details");
     remove.id="filter-delete";
     remove.open=!!$(remove.id)?.open;
@@ -5677,7 +5685,7 @@ function renderControls(cfg, encrypted) {
   desktopUI.encrypted = encrypted;
   if (reset) { desktopUI.last = Date.now(); scheduleGuard(); }
   $("guard-summary").textContent = encrypted && cfg.minutes ? cfg.minutes + " min" : "macOS";
-  $("update-version").textContent = "v" + (view.app?.version || "1.7.6");
+  $("update-version").textContent = "v" + (view.app?.version || "1.8.0");
   if (desktopUI.changing) return;
   $("pref-touch").disabled = !encrypted || (!cfg.touch_available && !cfg.touch);
   $("pref-autosleep").disabled = $("pref-minutes").disabled = $("lock-session").disabled = !encrypted;
@@ -5732,6 +5740,7 @@ function showUpdates(info) {
   $("update-detail").textContent = t(errors[info.error] || labels[state] || labels.error, { version:info.version || "" });
   if (ready && info.install_on_quit && info.install_available) $("update-detail").textContent = t("Se instalará la versión {version} al apagar NIDO ++.", {version:info.version});
   $("update-channel").textContent = info.channel === "local" ? t("Canal local firmado. NIDO ++ busca nuevas versiones cada hora en /Users/Shared/nidoplusplus-updates.") :
+    info.channel==="github" ? tx12("GitHub · enriquegrx/nido. Se verifica la firma localmente. La consulta HTTPS sale fuera de Tor y se bloquea si exiges VPN.","GitHub · enriquegrx/nido. Signatures are verified locally. HTTPS bypasses Tor and is blocked when VPN is required.") :
     info.channel === "https" ? t("Canal HTTPS firmado. La instalación requiere tu confirmación.") : "";
   $("pref-automatic").disabled = $("update-check").disabled = state === "unconfigured" || state === "checking";
   if (state === "checking" && $("signed-settings").open && !desktopUI.locked) {
@@ -6467,6 +6476,8 @@ function line15(box,name,value,cls="") {
   box.append(wrap);return wrap;
 }
 function hide15(){
+  $("quick18")?.remove();
+  stopReplay18();endScreen18();
   extra15.epoch++;extra15.sample=null;extra15.checked=0;extra15.checking=false;extra15.hint="";
   extra15.timeline=[];extra15.cursor=0;extra15.network=null;
   $("s-body").replaceChildren();$("s-flow").replaceChildren();$("s-hint").textContent="";
@@ -6612,7 +6623,7 @@ async function request15(key,value,confirm,method="desktopsettings"){
       if(typeof result?.enabled==="boolean")view.app.client_policy=result;
       else if(result?.minutes!=null){view.app.controls=result;renderControls(result,!!view.app.encrypted);}
     }
-    extra15.hint=method==="nidovault"?tx12("Solicitud completada. Comprobando la bóveda…","Request completed. Checking vault…"):tx12("Ajuste guardado.","Setting saved.");
+    extra15.hint=key==="open_crypto"?tx12("Apertura solicitada.","Launch requested."):method==="nidomonitor"?"":method==="nidovault"?tx12("Solicitud completada. Comprobando la bóveda…","Request completed. Checking vault…"):tx12("Ajuste guardado.","Setting saved.");
   }catch(e){
     if(epoch!==extra15.epoch)return;
     extra15.hint=method==="nidovault"?tx12("No se pudo completar. Comprueba el montaje, los enlaces y los archivos en uso. No se forzó el cierre.","Check the mount, links and open files. Nothing was force-closed."):
@@ -6626,6 +6637,102 @@ function setting15(card,label,key,on,prompt,disabled=false){
   button.setAttribute("aria-label",label);button.setAttribute("aria-pressed",!!on);button.dataset.setting=key;
   line15(card,label,button);
 }
+function time18(minutes){
+  return [Math.floor(minutes/60),minutes%60].map(n=>String(n).padStart(2,"0")).join(":");
+}
+async function schedule18(start,end){
+  const form=el("form","tools15");
+  form.onsubmit=e=>e.preventDefault();
+  const inputs=[start,end].map((n,i)=>{
+    const label=el("label","",i?tx12("Hasta ","Until "):tx12("Desde ","From "));
+    const field=el("input");field.type="time";field.required=true;field.value=time18(n);
+    label.append(field);form.append(label);return field;
+  });
+  const epoch=extra15.epoch;
+  if(await ask(tx12("Horario local de descarga. Usa la misma hora para permitir todo el día.","Local download hours. Use equal times to allow all day."),tx12("Guardar","Save"),false,form)&&epoch===extra15.epoch)
+    await request15("travel_hours",inputs.map(f=>{const [h,m]=f.value.split(":").map(Number);return h*60+m;}));
+}
+function tools18(cfg,s,left,right){
+  const ts=tx12, c=cfg.startup||{}, start=card15(ts("Arranque coordinado","Coordinated startup"));
+  const reason={
+    session:ts("Esperando desbloqueo","Waiting for unlock"),opening:ts("Abriendo…","Opening…"),identity:ts("Revisa la firma de la app","Check app signature"),
+    off:ts("Desactivado","Off"),pending:ts("Pendiente","Pending"),locked:ts("Sesión bloqueada","Session locked"),
+    vpn:ts("Esperando VPN","Waiting for VPN"),tor:ts("Esperando Tor","Waiting for Tor"),
+    vault:ts("Monta la bóveda","Mount vault"),link:ts("Revisa el enlace","Check link"),
+    network:ts("Solo red principal","Mainnet only"),port:ts("Revisa el puerto","Check port"),
+    missing:ts("Sin instalar","Not installed"),failed:ts("No se pudo abrir","Launch failed"),
+    opened:ts("Apertura solicitada","Launch requested"),running:ts("Abierta","Running"),
+    rpc:ts("Esperando RPC","Waiting for RPC"),electrum:ts("Activa el servidor","Enable server"),
+    next:ts("Próximo inicio","Next launch"),access:ts("Autoriza el cliente","Grant client access")
+  };
+  for(const [key,name] of [["crypto","Cryptomator"],["sparrow","Sparrow"],["electrum","Electrum"]]){
+    const id="startup_"+key;
+    setting15(start,name,id,cfg[id],!cfg[id]?ts("Permitir la apertura automática de ","Allow automatic opening of ")+name+ts(" al iniciar NIDO ++."," on NIDO ++ startup."):null);
+    if(cfg[id]){
+      const item=c[key], state=item?.state??item;
+      const msg=reason[item?.reason]||reason[state]||reason.next;
+      start.append(mini15((state==="expired"?ts("Tiempo agotado · ","Timed out · "):"")+msg));
+    }
+  }
+  setting15(start,ts("Esperar a Tor","Wait for Tor"),"startup_tor",cfg.startup_tor!==false);
+  setting15(start,ts("Exigir bóvedas y enlaces","Require vaults and links"),"require_vaults",cfg.require_vaults!==false,
+    cfg.require_vaults!==false?ts("Sin esta protección las carteras podrían usar archivos fuera de Cryptomator. ¿Continuar?","Wallets could use files outside Cryptomator. Continue?"):null);
+  start.append(mini15(ts("Solo red principal y puertos habituales. Desbloquea en Cryptomator. Los cambios se aplican al próximo inicio.","Mainnet and standard ports only. Unlock in Cryptomator. Changes apply on next launch.")));
+  const trip=card15(ts("Modo viaje","Travel mode"));
+  setting15(trip,ts("Pausar con batería baja o ahorro","Pause on low battery or low power"),"travel_battery",cfg.travel_battery);
+  setting15(trip,ts("Pausar en redes limitadas","Pause on limited networks"),"travel_network",cfg.travel_network);
+  const n=s?.travel?.network;
+  if(n)line15(trip,ts("Red actual","Current network"),!n.known?ts("Sin verificar","Unknown"):!n.available?ts("Sin conexión","Offline"):n.limited?ts("Limitada","Limited"):ts("Sin límite detectado","No limit detected"));
+  const [a,b]=cfg.travel_hours||[0,0];
+  line15(trip,ts("Descargar filtros","Download filters"),btn15(a===b?ts("Todo el día","All day"):time18(a)+" – "+time18(b),()=>schedule18(a,b)));
+  trip.append(mini15(ts("El horario admite el cruce de medianoche. Una pausa manual solo se levanta al reanudar o reiniciar.","Hours may cross midnight. Manual pauses last until resumed or restarted.")));
+  setting15(trip,ts("Conectar VPN al abrir","Connect VPN at launch"),"vpn_auto",cfg.vpn_auto);
+  setting15(trip,ts("Exigir VPN en todas las redes","Require VPN on all networks"),"vpn",cfg.vpn,
+    ts("El cambio de política puede reiniciar el nodo. Si exiges VPN, el nodo esperará al túnel.","This may restart the node. Requiring VPN makes the node wait for a tunnel."),cfg.fortress);
+  trip.append(mini15(cfg.notifications?ts("Avisos de desconexión VPN activos.","VPN disconnect notices enabled."):ts("Activa los avisos de VPN en Nodo → Inicio y seguridad.","Enable VPN alerts under Node → Startup and security.")));
+  const panel=card15(ts("Panel y escritorio","Panel and desktop"));
+  for(const [key,label] of [["widget",ts("Widget de escritorio","Desktop widget")],["show_resources",ts("Tráfico y recursos","Traffic and resources")],["show_clients",ts("Clientes locales","Local clients")],["show_vaults",ts("Bóvedas FSKit","FSKit vaults")]])
+    setting15(panel,label,key,cfg[key]??(key!=="widget"));
+  panel.append(mini15(ts("El widget se oculta al bloquear o activar la vista privada. Arrástralo para moverlo.","The widget hides when locked or private. Drag to move it.")));
+  const audit=s?.audit||{},busy=["running","stopping"].includes(audit.phase);
+  const check=card15(ts("Integridad de filtros","Filter integrity"),btn15(busy?ts("Cancelar","Cancel"):ts("Verificar","Verify"),
+    ()=>request15("verify",!busy,busy?null:ts("Se leerán los filtros guardados sin modificarlos. Puede tardar varios minutos.","Stored filters will be read without modification. This may take several minutes."),"nidomonitor"),"key",audit.phase==="stopping"||(!busy&&!view.filters?.tip)));
+  const states={running:ts("Verificando","Verifying"),stopping:ts("Deteniendo","Stopping"),empty:ts("Sin filtros","No filters"),cancelled:ts("Cancelada","Cancelled"),failed:ts("Error de lectura o integridad","Read or integrity error"),changed:ts("Almacén cambiado. Repite la prueba.","Store changed. Check again."),verified:ts("Comprobación correcta","Check passed")};
+  check.append(el("strong",audit.phase==="failed"?"bad":audit.phase==="verified"?"ok":"label",states[audit.phase]||ts("Sin comprobar en esta sesión","Not checked this session")));
+  if(audit.total)check.append(meter(100*audit.checked/audit.total,""),mini15(num(audit.checked)+" / "+num(audit.total)));
+  if(audit.height)check.append(mini15(ts("Revisa la altura ","Check height ")+num(audit.height)));
+  check.append(mini15(ts("Comprueba los filtros presentes al comenzar frente a sus cabeceras locales.","Checks filters present at the start against their local headers.")));
+  start.id="startup18";trip.id="trip18";check.id="audit18";panel.id="panel18";
+  left.append(start,trip);right.append(check,panel);
+}
+let weekly18=false;
+function graph18(usage){
+  const ts=tx12;
+  const card=card15(ts("Historial de sincronización","Sync history"),btn15(weekly18?ts("Ver días","Show days"):ts("Ver semanas","Show weeks"),()=>{weekly18=!weekly18;report15(extra15.sample);},"d-action"));
+  const groups=new Map();
+  for(const [day,data] of Object.entries(usage?.days||{}).sort()){
+    if(!/^\d{8}$/.test(day))continue;
+    const date=new Date(+day.slice(0,4),+day.slice(4,6)-1,+day.slice(6));
+    if(weekly18)date.setDate(date.getDate()-(date.getDay()+6)%7);
+    const key=date.getTime(), item=groups.get(key)||{bytes:0};
+    item.bytes+=data.bytes||0;item.tip=data.filter_height??item.tip;
+    groups.set(key,item);
+  }
+  const points=[...groups].slice(weekly18?-9:-14);
+  const total=points.reduce((sum,[,d])=>sum+d.bytes,0),peak=Math.max(1,...points.map(([,d])=>d.bytes));
+  if(!points.length){card.append(mini15(ts("Aún sin muestras.","No samples yet.")));return card;}
+  const chart=el("div","chart18"),hint=mini15("");
+  for(const [date,d] of points){
+    const stamp=new Date(date).toLocaleDateString(LOCALE,{month:"short",day:"numeric"});
+    const info=(weekly18?ts("Semana del ","Week of "):"")+stamp+" · "+bytes(d.bytes)+(d.tip==null?"":ts(" · altura de filtros "," · filter height ")+num(d.tip));
+    const bar=btn15("",()=>{hint.textContent=info;},"bar18");
+    bar.onfocus=bar.onmouseenter=bar.onclick;bar.title=info;bar.setAttribute("aria-label",info);
+    bar.style.height=Math.max(4,100*d.bytes/peak)+"%";chart.append(bar);hint.textContent=info;
+  }
+  card.append(el("b","",bytes(total)+ts(" recibidos en el periodo mostrado"," received in the displayed period")),chart,hint);
+  return card;
+}
+
 function report15(s){
   const p=currentPeers(),a=view.app,h=Date.now()-dash.checked<35000?dash.sample:null;
   if(!a?.controls||dim12()||view.ws!==8||!p)return;
@@ -6669,7 +6776,7 @@ function report15(s){
     access.append(mini15(label+" · "+(apps?.join(", ")||(apps?ts("Sin conexiones observadas","No connections observed"):ts("Sin muestra","Not sampled")))));
   }
   access.append(mini15(ts("Los permisos son por protocolo. Los nombres observados no acreditan la identidad de la aplicación.","Grants apply to protocols. Observed process names do not authenticate an application.")));
-  const vault=card15("Cryptomator",btn15(ts("Abrir Cryptomator","Open Cryptomator"),()=>request15("cryptomator","open",null,"nidovault"),"d-action"));
+  const vault=card15("Cryptomator",btn15(ts("Abrir Cryptomator","Open Cryptomator"),()=>request15("open_crypto",true,null),"d-action"));
   for(const [name,label] of [["sparrow","Sparrow"],["electrum","Electrum"]]){
     const open=vs?.mounted?.[name],app=vs?.[name];
     line15(vault,label+" Vault",open==null?ts("Sin verificar","Unverified"):open?(app?.linked?ts("Montada · enlace válido","Mounted · link valid"):ts("Revisar enlace","Check link")):ts("Sin montar","Not mounted"),open&&app?.linked?"ok":"label");
@@ -6680,8 +6787,11 @@ function report15(s){
   }
   vault.append(mini15(ts("Agente de bloqueo al salir con ⌘Q detectado","Agent for automatic lock on ⌘Q detected")+" · "+flag(vs?.agent)),
     mini15(ts("Desbloquea en Cryptomator. Para bloquear, sal primero de la cartera. Un archivo ocupado puede impedirlo.","Unlock in Cryptomator. Quit the wallet before locking. An open file may prevent unmounting.")));
-  const audit=card15(ts("Auditoría local","Local audit"),btn15(ts("Comprobar","Refresh"),()=>{void checkHealth12(true);void monitor15(true);},"d-action"));
+  const audit=card15(ts("Centro de seguridad","Security center"),btn15(ts("Comprobar","Refresh"),()=>{void checkHealth12(true);void monitor15(true);},"d-action"));
   const auditRow=(label,value)=>line15(audit,label,value==null?ts("Sin verificar","Unverified"):value?ts("Correcto","OK"):ts("Revisar","Review"),value==null?"label":value?"ok":"warn");
+  auditRow(vpnName(cfg.provider),p.vpn?verified:null);
+  auditRow("Tor",tor.transport?.state==="ready"||tor.state==="ready"?true:null);
+  for(const name of ["sparrow","electrum"])auditRow(name==="sparrow"?"Sparrow Vault":"Electrum Vault",vs?.mounted?.[name]==null?null:vs.mounted[name]&&vs[name]?.linked);
   auditRow(ts("Escucha solo en el Mac","Loopback listeners only"),h?.loopback_only);
   auditRow(ts("Directorio privado de NIDO ++","Private NIDO ++ directory"),s?.private_dir);
   auditRow(ts("Directorio privado de red","Private network directory"),s?.private_data);
@@ -6709,8 +6819,19 @@ function report15(s){
   perf.append(metrics,mini15(ts("Descargas de Bitcoin medidas desde la instalación de esta versión. La proyección necesita al menos 24 h de muestras.","Bitcoin payload measured since installing this version. The estimate needs at least 24 h of samples.")));
   if(u?.saved===false)perf.append(mini15(ts("Aún no se ha guardado la muestra diaria.","Daily reading not yet saved.")));
   setting15(perf,ts("Reducir animación y refresco con batería o calor","Reduce animation and polling on battery or heat"),"battery",cfg.battery,null);
-  left.append(security,access,history);right.append(vault,audit);
-  body.replaceChildren(columns,perf);
+  left.append(security);right.append(vault);
+  tools18(cfg,s,left,right);
+  left.append(access,history);right.append(audit);
+  audit.id="security18";vault.id="vault18";
+  const graph=graph18(u);graph.id="history18";
+  body.replaceChildren(columns,graph,perf);
+  $("quick18")?.remove();
+  const quick=el("div","tools15");quick.id="quick18";
+  for(const [id,name] of [["startup18",ts("Arranque","Startup")],["trip18",ts("Viaje","Travel")],["vault18",ts("Bóvedas","Vaults")],["security18",ts("Seguridad","Security")],["history18",ts("Historial","History")],["panel18",ts("Panel","Panel")]]){
+    const button=btn15(name,()=>jump16(id),"key jump16");
+    button.dataset.setting="jump-"+id;quick.append(button);
+  }
+  $("jump16").append(quick);
   if(old)Array.from(body.querySelectorAll("[data-setting]")).find(x=>x.dataset.setting===old)?.focus({preventScroll:true});
 }
 async function monitor15(force=false){
@@ -6732,7 +6853,7 @@ async function monitor15(force=false){
   }finally{if(epoch===extra15.epoch)extra15.checking=false;}
 }
 $("s-stop").onclick=async()=>{
-  if($("s-stop").disabled||!await ask(tx12("Se detendrá NIDO ++ y se desconectarán los clientes. Las bóvedas y sus aplicaciones seguirán bajo tu control.","NIDO ++ will stop and disconnect clients. Vaults and wallet apps remain under your control."),tx12("Apagar NIDO ++","Shut down NIDO ++"))||$("s-stop").disabled)return;
+  if($("s-stop").disabled||!await ask(tx12("El apagado de emergencia deja las carteras y Cryptomator abiertos. Comprueba las bóvedas antes de abandonar el Mac.","Emergency shutdown leaves wallets and Cryptomator open. Check the vaults before leaving your Mac."),tx12("Apagar NIDO ++","Shut down NIDO ++"))||$("s-stop").disabled)return;
   hide15();await stopNido(true);
 };
 
@@ -6751,6 +6872,36 @@ function remember15(p,exit) {
   if(extra15.timeline.length>180)extra15.timeline.shift();
   if(extra15.cursor&&extra15.cursor<extra15.timeline[0].at)extra15.cursor=extra15.timeline[0].at;
 }
+let replay18=null;
+function stopReplay18(){
+  clearInterval(replay18);replay18=null;
+  $("play18").textContent="▶";
+  $("play18").setAttribute("aria-label",tx12("Reproducir historial","Play history"));
+}
+$("play18").onclick=()=>{
+  if(replay18){stopReplay18();return;}
+  if(dim12()||!extra15.timeline.length)return;
+  const frames=extra15.timeline.map(x=>x.at);
+  let i=Math.max(0,frames.indexOf(extra15.cursor));
+  $("play18").textContent="Ⅱ";
+  $("play18").setAttribute("aria-label",tx12("Pausar historial","Pause history"));
+  const next=()=>{
+    if(dim12()||document.hidden||view.ws!==5||i>=frames.length){stopReplay18();extra15.cursor=0;renderOverview12();return;}
+    extra15.cursor=frames[i++];renderOverview12();
+  };
+  replay18=setInterval(next,900);next();
+};
+function endScreen18(){
+  $("ws5").classList.remove("screen18");
+  if(document.fullscreenElement===$("ws5"))document.exitFullscreen().catch(()=>{});
+}
+$("screen18").onclick=async()=>{
+  const desk=$("ws5");
+  if(desk.classList.contains("screen18")||document.fullscreenElement===desk){endScreen18();return;}
+  if(dim12())return;
+  try{await desk.requestFullscreen();}catch{desk.classList.add("screen18");}
+};
+document.addEventListener("keydown",e=>{if(e.key==="Escape"){endScreen18();stopReplay18();}});
 function expand15(on){
   const card=$("d-figure").closest(".atlas");
   card.classList.toggle("full15",on);
@@ -6760,14 +6911,17 @@ function expand15(on){
 }
 $("expand15").onclick=()=>expand15(!$("d-figure").closest(".atlas").classList.contains("full15"));
 document.addEventListener("keydown",e=>{if(e.key==="Escape")expand15(false);});
-$("time15").oninput=()=>{extra15.cursor=extra15.timeline[Number($("time15").value)]?.at||0;renderOverview12();};
-$("live15").onclick=()=>{extra15.cursor=0;renderOverview12();};
+$("time15").oninput=()=>{stopReplay18();extra15.cursor=extra15.timeline[Number($("time15").value)]?.at||0;renderOverview12();};
+$("live15").onclick=()=>{stopReplay18();extra15.cursor=0;renderOverview12();};
 function trails15(geo,p,frame,exit,hidden) {
   const links=$("d-links"),list=$("geo15"),share=$("share15"),range=$("time15"),series=extra15.timeline;
   links.replaceChildren();list.replaceChildren();share.replaceChildren();
   $("timebar15").hidden=!!hidden;
   if(hidden)return;
   range.max=series.length;range.value=frame?series.indexOf(frame):series.length;range.disabled=series.length===0;
+  $("play18").disabled=series.length<2&&!replay18;
+  $("screen18").title=tx12("Pantalla completa · Esc para salir","Fullscreen · Esc to leave");
+  $("screen18").setAttribute("aria-label",$("screen18").title);
   $("live15").disabled=!frame;
   $("clock15").textContent=frame?new Date(frame.at).toLocaleTimeString(LOCALE):tx12("En vivo","Live");
   $("time15").setAttribute("aria-valuetext",$("clock15").textContent);

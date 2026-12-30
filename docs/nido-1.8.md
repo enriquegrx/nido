@@ -1,0 +1,29 @@
+# NIDO ++ 1.8.0 para macOS
+
+Proyecto independiente basado en [NIDO de Semilla Bitcoin](https://git.semillabitcoin.com/semillabitcoin/nido). Se conserva el perfil de NIDO ++ 1.7 y el formato de los filtros. Consulta [la guía de conexión](nido-1.7.md) para emparejar Sparrow y Electrum.
+
+## Empezar por Sistema
+
+Activa la vista avanzada y abre **Sistema**. Las aperturas automáticas, el widget y las pausas de viaje son opcionales. Puedes seguir utilizando las carteras manualmente.
+
+1. En **Protección de red** puedes exigir VPN y Tor mediante Fortaleza. **Conectar VPN al abrir** solicita una conexión o abre la aplicación del proveedor. Para esperar al túnel antes de sincronizar, activa también **Exigir VPN**. Se aplica a todas las redes. NIDO ++ no guarda una lista de redes Wi-Fi conocidas. En **Nodo → Inicio y seguridad** puedes activar avisos de pérdida del túnel.
+2. En **Arranque coordinado**, selecciona las aplicaciones que quieras abrir al iniciar NIDO ++. La apertura de carteras se limita a mainnet y los puertos habituales, RPC 8337 y Electrum 50007. Comprueba los ajustes de las propias carteras. NIDO ++ no modifica su configuración ni selecciona una cartera. La opción de esperar a Tor requiere que el Tor integrado esté listo.
+3. Desbloquea en Cryptomator. Con **Exigir bóvedas y enlaces**, activo por defecto, se comprueba que la bóveda de cada cliente está montada por el usuario mediante FSKit y que su carpeta de carteras o los enlaces admitidos apuntan a ella. Los puntos de montaje esperados son /Volumes/Sparrow Vault y /Volumes/Electrum Vault. No se piden contraseñas de Cryptomator en NIDO ++.
+4. Si exiges autorización por sesión, concede el protocolo correspondiente. La apertura automática comprueba la firma y el identificador de las aplicaciones en /Applications. Espera hasta 20 minutos desde el arranque. Un cambio de red o reinicio interno no vuelve a lanzar las aplicaciones.
+5. Para terminar usa **Apagar NIDO ++** o ⌘Q. El cierre coordinado pide salir a Sparrow y Electrum antes que a Cryptomator. Atiende los avisos pendientes. El apagado de emergencia deja las otras aplicaciones abiertas.
+
+## Modo viaje
+
+La pausa afecta al almacenamiento de filtros. Otros servicios y carteras pueden seguir usando la red. macOS indica si la conexión es cara o de datos reducidos. La regla de batería se activa con ahorro de energía, aviso de batería o carga del 20 % o inferior sin alimentación externa. El horario usa la hora local del Mac y admite cruzar medianoche. Dos horas iguales permiten la descarga todo el día. Una pausa manual prevalece hasta que la levantes o reinicies.
+
+## Seguimiento
+
+- **Resumen** incluye pantalla completa, con una vista ampliada dentro de la ventana si el sistema no permite pantalla completa. Esc sale del modo ampliado. Pulsa ▶ en el mapa para reproducir las muestras de países de esta sesión. El mapa representa observaciones, no rutas reales.
+- **Panel y escritorio** permite elegir las filas visibles y mostrar un panel flotante de AppKit en el escritorio mientras se ejecuta NIDO ++. Se oculta al bloquear o activar privacidad. Se configura desde NIDO ++ y no aparece en la galería de WidgetKit.
+- **Centro de seguridad** reúne las observaciones locales de VPN, Tor, bóvedas, DNS, cifrado, directorios y puertos. Una observación aislada no demuestra que todo el tráfico del equipo esté protegido.
+- **Historial** muestra tráfico de Bitcoin por día o semana y la última altura de filtros registrada. Las muestras anteriores a la 1.8 pueden carecer de altura. El historial conserva hasta 62 días con datos, por red.
+- **Integridad de filtros** comprueba de forma local los filtros guardados al iniciar la revisión. Lee los datos y verifica su encadenamiento con las cabeceras locales. Si falla, indica la altura cuando se conoce. No reconstruye archivos ni certifica que la cadena local sea la aceptada por la red. Se puede cancelar.
+
+## Distribución
+
+La [guía del canal firmado](actualizaciones-macos.md) explica cómo preparar la entrega de GitHub. Las compilaciones locales sin canal siguen funcionando sin consultar GitHub. No instales una segunda copia sobre una instancia en ejecución.
