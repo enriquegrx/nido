@@ -3,7 +3,11 @@ mod dns;
 mod guard;
 mod mullvad;
 mod policy;
+pub(crate) mod quick;
 mod runtime;
+pub(crate) fn available() -> Value {
+    json!({"proton":quick::installed(Provider::Proton),"mullvad":quick::installed(Provider::Mullvad)})
+}
 
 pub(crate) use guard::Tunnel;
 pub(crate) use guard::{

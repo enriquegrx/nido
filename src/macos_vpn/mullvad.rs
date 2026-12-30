@@ -1,6 +1,6 @@
 //! The official macOS installer links /usr/local/bin/mullvad into the app.
 //! Use the bundled executable directly. Never search PATH, open the account,
-//! request a connection, or collect the relay location / public IP.
+//! collect the relay location / public IP.
 use std::collections::hash_map::RandomState;
 use std::fs;
 use std::hash::BuildHasher;
@@ -160,6 +160,10 @@ fn read_cli(args: &[&str]) -> Result<zeroize::Zeroizing<Vec<u8>>, &'static str> 
         return Err("unknown");
     }
     Ok(data)
+}
+
+pub(super) fn connect() -> Result<(), &'static str> {
+    read_cli(&["connect"]).map(|_| ())
 }
 
 pub(super) fn connected() -> Result<(u64, String), &'static str> {

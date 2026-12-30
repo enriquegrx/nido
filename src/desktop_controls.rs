@@ -33,6 +33,7 @@ struct Prefs {
     battery: bool,
     autosleep: bool,
     notifications: bool,
+    vpn_auto: bool,
 }
 impl Default for Prefs {
     fn default() -> Self {
@@ -43,6 +44,7 @@ impl Default for Prefs {
             battery: true,
             autosleep: true,
             notifications: false,
+            vpn_auto: false,
         }
     }
 }
@@ -204,6 +206,10 @@ impl Controls {
         }
     }
 
+    pub(crate) fn vpn_auto(&self) -> bool {
+        self.screen.lock().unwrap().prefs.vpn_auto
+    }
+
     fn detail(&self) -> Value {
         let screen = self.screen.lock().unwrap();
         json!({
@@ -215,6 +221,8 @@ impl Controls {
             "fortress": crate::macos_vpn::fortress(),
             "autosleep": screen.prefs.autosleep,
             "notifications": screen.prefs.notifications,
+            "vpn_auto": screen.prefs.vpn_auto,
+            "vpn_apps": crate::macos_vpn::available(),
             "vpn": crate::macos_vpn::required(),
             "provider": crate::macos_vpn::provider(),
         })
@@ -300,6 +308,12 @@ pub(super) fn host_events(state: Weak<AppState>) -> std::sync::Arc<tokio::sync::
                     if event == b'W' {
                         signal.notify_one();
                     }
+                }
+                b'V' if !state.locked()
+                    && !controls.window_locked(&state)
+                    && !crate::tray_status::discreet() =>
+                {
+                    crate::macos_vpn::quick::request();
                 }
                 b'K' => {
                     let mut screen = controls.screen.lock().unwrap();
@@ -596,6 +610,7 @@ pub async fn dispatch(
                         .await
                         .map_err(|_| error("login"))?;
                 }
+                "vpn_auto" => prefs.vpn_auto = flag(value)?,
                 "economy" => prefs.economy = flag(value)?,
                 "battery" => prefs.battery = flag(value)?,
                 "client_lock" | "allow_rpc" | "allow_electrum" => {

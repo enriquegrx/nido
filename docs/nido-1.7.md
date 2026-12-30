@@ -1,4 +1,4 @@
-# NIDO ++ 1.7.2 para macOS
+# NIDO ++ 1.7.3 para macOS
 
 NIDO ++ es un proyecto independiente de [enriquegrx](https://github.com/enriquegrx/nido) basado en [NIDO de Semilla Bitcoin](https://git.semillabitcoin.com/semillabitcoin/nido). Conserva la [licencia MIT](../LICENSE) y añade el bocadillo ++ al nido original. Semilla mantiene sus propias versiones.
 
@@ -67,3 +67,14 @@ Comprueba también la coexistencia con perfiles temporales, la reanudación tras
 - Tras un minuto sin avance del escaneo se muestra un aviso genérico en modo privado o sin una muestra de red actual.
 - En Nodo, abre Copia cifrada de ajustes y verifica una copia de NIDO 1.6 o NIDO ++. Puedes aplicar idioma y zoom individualmente. No se importan carteras, permisos, destinos de red ni puertos.
 - El modo Tor habitual usa Tor para bloques de las carteras y envíos. Las cabeceras y filtros pueden viajar directamente. Comprueba el estado de Tor en Conexiones antes de interpretar el avance de las cabeceras.
+
+## Conexión VPN en la 1.7.3 para macOS
+
+En **Nodo → Inicio y seguridad**, elige el proveedor y activa **Conectar VPN al abrir NIDO ++**. Está desactivado inicialmente. Si no guardaste un proveedor, se elige Mullvad cuando solo está instalado Mullvad. Con ambos instalados se prefiere Proton. La selección explícita se conserva.
+
+- Con [Mullvad](https://mullvad.net/en/help/how-use-mullvad-cli) se solicita una conexión mediante la herramienta firmada del proveedor.
+- Con [Proton VPN](https://protonvpn.com/support/protonvpn-mac-vpn-application) activa también la conexión automática en los ajustes de Proton. NIDO ++ abre la aplicación. Si ya estaba abierta y desconectada, pulsa **Conexión rápida** en Proton.
+
+Se hace un intento por apertura. Los reinicios internos, la reanudación tras reposo y las desconexiones manuales no fuerzan otro intento. NIDO ++ comprueba los servicios VPN y las rutas predeterminadas antes de actuar. No cierra la VPN al salir. El intento por sí solo no bloquea la sincronización. Activa **Exigir la VPN seleccionada** para pausar el tráfico externo sin túnel.
+
+Con la sesión visible y desbloqueada, pulsa el icono de la barra de menús. Si falta la conexión, el panel ofrece **Abrir Proton VPN** o **Conectar Mullvad**. Si tras 25 segundos el túnel sigue sin verificarse, revisa la aplicación del proveedor. El estado de tráfico en pausa conserva su propio indicador.

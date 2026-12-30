@@ -85,7 +85,15 @@ fn start(
         cmd.creation_flags(CREATE_NO_WINDOW);
     }
     #[cfg(target_os = "macos")]
-    cmd.stdin(Stdio::piped()).env("NIDO_MAC_EVENTS", "1");
+    {
+        static FIRST: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(true);
+        cmd.stdin(Stdio::piped())
+            .env("NIDO_MAC_EVENTS", "1")
+            .env_remove("NIDO_FIRST_OPEN");
+        if FIRST.swap(false, std::sync::atomic::Ordering::SeqCst) {
+            cmd.env("NIDO_FIRST_OPEN", "1");
+        }
+    }
     let mut child = cmd.spawn().ok()?;
     let stdout = child.stdout.take()?;
     *nido.child.lock().unwrap() = Some(child);

@@ -60,7 +60,17 @@ fn read_policy(base: &Path) -> Policy {
 
 /// Called once under the profile lock, before any networking task starts.
 pub(crate) fn configure_provider(base: &Path) {
-    POLICY.get_or_init(|| read_policy(base));
+    POLICY.get_or_init(|| {
+        let mut p = read_policy(base);
+        if p == DEFAULT
+            && matches!(base.join(SETTING).try_exists(), Ok(false))
+            && !super::quick::installed(Provider::Proton)
+            && super::quick::installed(Provider::Mullvad)
+        {
+            p.selected = Provider::Mullvad;
+        }
+        p
+    });
     FORTRESS.get_or_init(|| crate::security_flag::enabled(base, FORTRESS_SETTING));
 }
 

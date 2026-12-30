@@ -989,6 +989,8 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
             <select id="pref-provider"><option value="proton">Proton VPN</option><option value="mullvad">Mullvad VPN</option></select>
           </label>
           <div class="s-help" id="provider-help"></div>
+          <label class="s-row"><span id="vpn-auto-label">Conectar VPN al abrir NIDO ++</span><input id="pref-vpn_auto" type="checkbox" role="switch" aria-describedby="vpn-auto-help"></label>
+          <div class="s-help" id="vpn-auto-help"></div>
           <label class="s-row"><span>Exigir la VPN seleccionada</span><input id="pref-vpn" type="checkbox" role="switch"></label>
           <div class="s-help">Pausa las conexiones externas si falta el túnel. Cambiar esta opción reinicia NIDO ++.</div>
           <div class="s-error" role="alert" id="control-error"></div>
@@ -5531,7 +5533,7 @@ function renderControls(cfg, encrypted) {
   desktopUI.encrypted = encrypted;
   if (reset) { desktopUI.last = Date.now(); scheduleGuard(); }
   $("guard-summary").textContent = encrypted && cfg.minutes ? cfg.minutes + " min" : "macOS";
-  $("update-version").textContent = "v" + (view.app?.version || "1.7.2");
+  $("update-version").textContent = "v" + (view.app?.version || "1.7.3");
   if (desktopUI.changing) return;
   $("pref-touch").disabled = !encrypted || (!cfg.touch_available && !cfg.touch);
   $("pref-autosleep").disabled = $("pref-minutes").disabled = $("lock-session").disabled = !encrypted;
@@ -5544,7 +5546,13 @@ function renderControls(cfg, encrypted) {
   $("provider-help").textContent = t(cfg.provider === "mullvad"
     ? "Usa la aplicación oficial de Mullvad con su herramienta de línea de comandos."
     : "NIDO ++ comprueba el estado y la interfaz de Proton VPN.");
-  for (const field of ["touch","vpn","economy","autosleep","notifications"]) $("pref-"+field).checked = !!cfg[field];
+  $("vpn-auto-label").textContent=tx12("Conectar VPN al abrir NIDO ++","Connect VPN when NIDO ++ opens");
+  const missing=cfg.vpn_apps?.[cfg.provider]===false;
+  $("vpn-auto-help").textContent=(missing?tx12("Aplicación no detectada. ","App not detected. "):"")+
+    (cfg.provider==="mullvad"?tx12("Solicita una conexión a Mullvad una sola vez.","Requests a Mullvad connection once."):
+    tx12("Abre Proton VPN. Activa la conexión automática en Proton. Si ya está abierto, usa Conexión rápida.","Opens Proton VPN. Enable auto-connect in Proton. If already open, use Quick Connect."))+
+    tx12(" Para esperar al túnel, exige la VPN abajo."," To wait for the tunnel, require VPN below.");
+  for (const field of ["touch","vpn_auto","vpn","economy","autosleep","notifications"]) $("pref-"+field).checked = !!cfg[field];
 }
 function showLogin(value) {
   $("pref-login").checked = !!value.login;
@@ -5624,7 +5632,7 @@ async function editDesktop(name, value) {
 }
 $("session-settings").ontoggle = () => { if ($("session-settings").open) void editDesktop("readlogin"); };
 $("signed-settings").ontoggle = () => { if ($("signed-settings").open) void editDesktop("updates"); };
-for (const name of ["login","minutes","economy","autosleep","notifications","touch","vpn","provider","automatic","install"]) {
+for (const name of ["login","minutes","economy","autosleep","notifications","touch","vpn_auto","vpn","provider","automatic","install"]) {
   $("pref-"+name).onchange = e => void editDesktop(name, name === "minutes" ? Number(e.target.value) : name === "provider" ? e.target.value : e.target.checked);
 }
 $("update-check").onclick = () => editDesktop("check");

@@ -5,7 +5,7 @@
 <h1 align="center">NIDO ++</h1>
 
 <p align="center">
-  <strong>NIDO ++ 1.7.2 for Sparrow Wallet and Electrum.</strong><br>
+  <strong>NIDO ++ 1.7.3 for Sparrow Wallet and Electrum.</strong><br>
   Independent fork based on <a href="https://git.semillabitcoin.com/semillabitcoin/nido">NIDO</a> by <a href="https://semillabitcoin.com">Semilla Bitcoin</a> · <a href="README.md">Español</a>
 </p>
 

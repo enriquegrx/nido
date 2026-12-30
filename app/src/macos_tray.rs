@@ -31,6 +31,7 @@ pub(super) fn redact() {
 extern "C" fn panel_action(action: u8) {
     let Some(app) = APP.get() else { return };
     match action {
+        b'V' => super::macos_events::event(b'V'),
         b'O' => super::show_window(app),
         b'K' => super::macos_events::event(b'K'),
         b'S' => app.exit(0),
@@ -135,6 +136,8 @@ pub(super) struct Report {
     rows: [String; 4],
     details: Option<[String; 4]>,
     can_lock: bool,
+    vpn_note: &'static str,
+    vpn_action: Option<&'static str>,
     generation: usize,
 }
 
@@ -145,6 +148,8 @@ impl Report {
             badge,
             generation: GENERATION.load(Ordering::SeqCst),
             can_lock: false,
+            vpn_note: "",
+            vpn_action: None,
             details: None,
             title: format!("NIDO ++ · {}", if english { en } else { es }),
             rows: ["RPC", "Electrum", "Tor", "VPN"].map(|name| format!("{name} · —")),
@@ -273,6 +278,30 @@ impl Report {
             Some("outside") => text("rutas fuera del túnel", "routes outside tunnel"),
             _ => text("sin verificar", "unverified"),
         };
+        if report.details.is_some()
+            && matches!(
+                data["vpn"].as_str(),
+                Some("blocked" | "disconnected" | "not_configured" | "unknown")
+            )
+        {
+            report.vpn_action = match data["vpn_provider"].as_str() {
+                Some("proton") => Some(text("Abrir Proton VPN", "Open Proton VPN")),
+                Some("mullvad") => Some(text("Conectar Mullvad", "Connect Mullvad")),
+                _ => None,
+            };
+        }
+        let action_note = match data["vpn_launch"].as_str() {
+            Some("busy") => text("VPN activa o en transición", "VPN active or changing"),
+            Some("missing") => text("app no instalada", "app not installed"),
+            Some("failed") => text("revisa la aplicación", "check the app"),
+            Some("starting" | "requested") => text("verificando…", "checking…"),
+            Some("opened") => text("revisa Conexión rápida", "check Quick Connect"),
+            Some("check") => text("conecta desde la app", "connect in the app"),
+            _ => "",
+        };
+        if !action_note.is_empty() && report.vpn_action.is_some() {
+            report.vpn_note = action_note;
+        }
         report.rows = [
             format!("RPC · {rpc}"),
             format!("Electrum · {sessions}"),
@@ -298,7 +327,7 @@ impl Report {
             .collect::<Vec<_>>();
         let data = serde_json::json!({
             "en": self.english, "can_lock": self.can_lock, "badge": badge,
-            "details": self.details.is_some(), "labels": labels,
+            "vpn_note":self.vpn_note, "vpn_action":self.vpn_action, "details": self.details.is_some(), "labels": labels,
         });
         if let Ok(json) = CString::new(data.to_string()) {
             // SAFETY: mini.m copies this JSON synchronously. No untrusted
@@ -482,6 +511,26 @@ mod tests {
         sample["discreet"] = json!(false);
         let locked = Report::parse(&sample.to_string()).unwrap();
         assert!(locked.details.is_none() && !locked.can_lock);
+    }
+
+    #[test]
+    fn quick_action_only_for_visible_inactive_provider() {
+        let mut sample =
+            json!({"state":"synced","discreet":false,"vpn":"blocked","vpn_provider":"proton"});
+        let action = |s: &Value| Report::parse(&s.to_string()).unwrap().vpn_action;
+        assert_eq!(action(&sample), Some("Abrir Proton VPN"));
+        sample["vpn_provider"] = json!("mullvad");
+        assert_eq!(action(&sample), Some("Conectar Mullvad"));
+        for state in ["connected", "outside", "changing"] {
+            sample["vpn"] = json!(state);
+            assert_eq!(action(&sample), None);
+        }
+        sample["vpn"] = json!("disconnected");
+        sample["discreet"] = json!(true);
+        assert_eq!(action(&sample), None);
+        sample["discreet"] = json!(false);
+        sample["state"] = json!("locked");
+        assert_eq!(action(&sample), None);
     }
 
     #[test]

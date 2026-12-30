@@ -423,6 +423,15 @@ mod tests {
                 serde_json::from_slice::<Value>(&bytes).unwrap()
             }
         };
+        assert!(
+            !call(false, "desktopsettings", json!(["vpn_auto", true])).await["error"].is_null()
+        );
+        for enabled in [true, false] {
+            assert_eq!(
+                call(true, "desktopsettings", json!(["vpn_auto", enabled])).await["result"]["vpn_auto"],
+                enabled
+            );
+        }
         assert!(!call(false, "desktopsettings", json!(["minutes", 0])).await["error"].is_null());
         assert_eq!(
             call(true, "desktopsettings", json!(["minutes", 3])).await["result"]["minutes"],

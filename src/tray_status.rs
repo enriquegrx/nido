@@ -9,6 +9,9 @@ use tokio::time::{Duration, MissedTickBehavior};
 
 // Default closed before the first desktop handshake and after any restart.
 static DISCREET: AtomicBool = AtomicBool::new(true);
+pub(crate) fn discreet() -> bool {
+    DISCREET.load(Ordering::SeqCst)
+}
 pub(crate) fn set_discreet(value: bool) {
     if !DISCREET.swap(value, Ordering::SeqCst) && value {
         let _ = writeln!(std::io::stdout().lock(), "NIDO_REDACT");
@@ -243,6 +246,7 @@ async fn snapshot(state: &AppState, alerts: &mut Alerts) -> Value {
         "state": health, "discreet": false, "can_lock": can_lock,
         "height":height, "flags":flags, "peer_count":peers, "resources":resources,
         "downloaded": downloaded, "rate":rate,
+        "vpn_launch": crate::macos_vpn::quick::feedback(route=="connected"),
         "language": language, "vpn": route, "vpn_provider": crate::macos_vpn::provider(), "tor": tor,
         "rpc_age_secs": clients["rpc_age_secs"],
         "electrum_enabled": bridge["enabled"],

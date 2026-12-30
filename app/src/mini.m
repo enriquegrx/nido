@@ -1,5 +1,5 @@
 // A native, non-activating panel. No web view, network access, credentials or
-// keyboard monitor. The only possible actions are the four fixed button tags.
+// keyboard monitor. The only possible actions are the five fixed button tags.
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 
@@ -16,6 +16,7 @@ static NSDictionary *summary;
 @interface NidoMini : NSPanel
 @property(nonatomic) NSTimeInterval dismissed;
 @property(nonatomic, strong) NSArray<NSButton *> *actions;
+@property(nonatomic, strong) NSTextField *vpnNote;
 @property(nonatomic, strong) NSArray<NSTextField *> *fields;
 @property(nonatomic, strong) NSArray<NSBox *> *rules;
 - (void)refresh;
@@ -91,7 +92,7 @@ static NidoMini *mini;
     }
     self.fields = fields;
     NSMutableArray *buttons = [NSMutableArray new];
-    for (NSNumber *tag in @[@('O'), @('K'), @('S'), @('E')]) {
+    for (NSNumber *tag in @[@('O'), @('K'), @('S'), @('E'), @('V')]) {
         NSButton *b = [NSButton buttonWithTitle:@"" target:self action:@selector(performButton:)];
         b.tag = tag.intValue;
         b.bezelStyle = NSBezelStyleRounded;
@@ -106,13 +107,27 @@ static NidoMini *mini;
         [view addSubview:b];
     }
     self.actions = buttons;
+    self.vpnNote = [NSTextField labelWithString:@""];
+    self.vpnNote.frame = NSMakeRect(18, 317, 314, 18);
+    self.vpnNote.alignment = NSTextAlignmentCenter;
+    self.vpnNote.font = [NSFont systemFontOfSize:12];
+    self.vpnNote.textColor = NSColor.secondaryLabelColor;
+    [view addSubview:self.vpnNote];
     return self;
 }
 - (void)refresh {
     BOOL english = [summary[@"en"] boolValue], details = [summary[@"details"] boolValue];
     NSArray *rows = summary[@"labels"];
     if (rows.count != 9) return;
-    CGFloat barY = details ? 294 : 54;
+    id vpn = summary[@"vpn_action"];
+    BOOL showVPN = details && [vpn isKindOfClass:NSString.class] && [vpn length] > 0;
+    NSButton *quick = self.actions[4];
+    quick.hidden = !showVPN;
+    quick.title = showVPN ? vpn : @"";
+    quick.frame = NSMakeRect(14, 286, 322, 32);
+    self.vpnNote.stringValue = showVPN ? summary[@"vpn_note"] : @"";
+    self.vpnNote.hidden = self.vpnNote.stringValue.length == 0;
+    CGFloat barY = details ? (showVPN ? (self.vpnNote.hidden ? 324 : 342) : 294) : 54;
     NSRect frame = self.frame;
     CGFloat top = NSMaxY(frame);
     frame.size.height = barY + 78;

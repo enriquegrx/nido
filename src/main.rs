@@ -637,6 +637,11 @@ async fn main() {
     #[cfg(target_os = "macos")]
     if let Some(desktop) = state.desktop.as_ref().filter(|d| d.supervised) {
         state.controls = Some(desktop_controls::Controls::new(&desktop.base));
+        if std::env::var_os("NIDO_FIRST_OPEN").is_some()
+            && state.controls.as_ref().is_some_and(|c| c.vpn_auto())
+        {
+            macos_vpn::quick::request();
+        }
         signed_updates::start();
     }
     let state = Arc::new(state);
