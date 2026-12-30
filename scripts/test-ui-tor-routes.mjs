@@ -33,6 +33,19 @@ async function testInBrowser() {
   }
   try {
     await update(route({ DE: 2 }));
+    const chain={blocks:100,header_status:'synced'};
+    const filters={from:0,tip:null,progress:{phase:'headers',height:82,elapsed_secs:120,idle_secs:1,bytes_per_sec:0}};
+    const progress=(blocked=false)=>filterProgress(filters,chain,blocked).textContent;
+    assert(progress().includes('cabeceras de bloques · 82') && progress().includes('2 min') && !progress().includes('%'), 'header progress');
+    filters.progress.phase='filter_headers';
+    assert(progress().includes('cabeceras de filtros') && !progress().includes('B/s'), 'filter header phase');
+    filters.progress.phase='writing';filters.progress.bytes_per_sec=2000;filters.tip=25;
+    assert(progress().includes('génesis') && progress().includes('25 %') && progress().includes('2 KB/s'),'stored rate');
+    assert(progress(true).includes('VPN') && !progress(true).includes('KB/s'),'paused activity');
+    filters.tip=100;filters.progress.idle_secs=64;
+    assert(!progress().includes('al día') && progress().includes('Sin avance'),'unverified tip');
+    filters.progress.phase='synced';
+    assert(progress().includes('al día') && !progress().includes('Sin avance'),'verified tip');
     const explorer = node('ws').querySelector('[data-ws="6"]');
     assert(!explorer.hidden && document.title.includes('NIDO ++'), 'Explorer missing by default');
     node('mode17').click();
@@ -43,10 +56,10 @@ async function testInBrowser() {
     node('mode17').click();
     assert(explorer.hidden && node('screen-name').textContent === 'Resumen', 'return to basic failed');
     node('ws').querySelector('[data-ws="3"]').click();
-    assert(node('screen-name').textContent === 'Conexiones' && node('bar-version').textContent === 'v1.7.4',
+    assert(node('screen-name').textContent === 'Conexiones' && node('bar-version').textContent === 'v1.7.5',
       'sidebar title or application version missing');
     assert(node('bar-date').textContent==='01/01/2026' && node('bar-build').textContent.includes('00:00:00 UTC · abc12345') &&
-      document.querySelector('#welcome .build-info').textContent.includes('v1.7.4'), 'build metadata missing');
+      document.querySelector('#welcome .build-info').textContent.includes('v1.7.5'), 'build metadata missing');
     assert(node('status-rpc').textContent.includes('RPC reciente') && node('status-rpc').textContent.includes('7 s') &&
       node('status-bolt').textContent.includes('1 sesión') && node('status-tor').querySelector('.ok') &&
       node('status-vpn').querySelector('.ok'), 'live application indicators missing');
@@ -327,7 +340,7 @@ const server = createServer(async (req, res) => {
     if (fixture.offline || (fixture.peerFailure && method === 'getpeerstatus')) { res.writeHead(503).end(); return; }
     const transport = fixture.transport;
     const value = method === 'getappinfo' ? {
-      version: '1.7.4', built_at:'1767225600', revision:'abc12345', electrum_close: fixture.close, electrum: {enabled: !fixture.disabled, port: 60607},
+      version: '1.7.5', built_at:'1767225600', revision:'abc12345', electrum_close: fixture.close, electrum: {enabled: !fixture.disabled, port: 60607},
       clients: {rpc_age_secs: 7, electrum_sessions: 1, electrum_pending: 0, electrum_paired: true, ...fixture.clients},
       network: 'signet', language: fixture.language || 'es', locked: !!fixture.locked,
       tor: { chosen: true, level: transport?.source === 'external_proxy' ? 'proxy' : 'all',

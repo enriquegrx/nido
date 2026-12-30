@@ -309,6 +309,10 @@ impl NodeConfig {
         }
     }
 
+    pub(crate) fn record_store_info(&self, info: Info) {
+        record_info(&self.peer_book, &ScanLink::default(), info);
+    }
+
     /// Record the peer speeds a node reports, until it stops.
     pub fn drain_info(&self, mut info: mpsc::Receiver<Info>) {
         let peer_book = self.peer_book.clone();

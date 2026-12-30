@@ -205,6 +205,8 @@ button:disabled { cursor: default; }
 .peer-row .transport b { color: var(--fg-dim); font: 11px var(--mono); }
 .peer-role { color: var(--cyan); }
 .peer-overview { border-top: 1px solid var(--line); padding: 12px 0 0; color: var(--fg-dim); font-size: 13px; }
+.filter-progress { display:grid; gap:5px; margin:4px 0 14px; padding:12px; background:var(--bg-light); border-radius:10px; font-size:13px; font-variant-numeric:tabular-nums; }
+.filter-progress .meter { margin:4px 0; background:var(--line); }
 .peer-overview .meter { height: 4px; margin: 8px 0; }
 .peer-count { display: inline-flex; gap: 7px; flex-wrap: wrap; align-items: center; justify-content: end; }
 .peer-count .exit-flag { margin: 0; width: 17px; height: 17px; }
@@ -4153,6 +4155,51 @@ function renderVpn(vpn = view.peers?.vpn) {
   }
 }
 
+// The filter node has its own header chain. Never use global traffic as its rate.
+function filterProgress(f, chain, blocked) {
+  const p = f.progress || {};
+  const height = p.height == null ? "" : " · " + num(p.height);
+  const genesis = f.from === 0;
+  const first = Math.max(1, f.start ?? f.from ?? 1);
+  const total = chain?.blocks >= first ? chain.blocks - first + 1 : 0;
+  const count = f.tip == null ? 0 : Math.max(0, f.tip - first + 1);
+  const synced = !blocked && chain?.header_status === "synced" && total > 0 &&
+    f.tip === chain.blocks && p.phase === "synced";
+  const phases = {
+    waiting_headers: tx12("Esperando las cabeceras de bloques","Waiting for block headers"),
+    peers: tx12("Buscando nodos compatibles","Finding compatible peers"),
+    headers: tx12("Sincronizando cabeceras de bloques","Syncing block headers") + height,
+    filter_headers: tx12("Verificando cabeceras de filtros","Verifying filter headers") + height,
+    writing: genesis ? tx12("Descargando filtros desde génesis","Downloading filters from genesis")
+                     : tx12("Descargando filtros","Downloading filters"),
+    checking: tx12("Comprobando la cadena de filtros","Checking the filter chain"),
+    retry: tx12("Reconectando el nodo de filtros","Reconnecting the filter node"),
+    synced: tx12("Esperando confirmación de la altura actual","Waiting for current height confirmation"),
+  };
+  const title = blocked ? tx12("En pausa · esperando la VPN","Paused · waiting for VPN")
+    : synced ? tx12("Filtros al día","Filters up to date")
+    : phases[p.phase] || tx12("Esperando información del nodo","Waiting for node status");
+  const box = el("div", "filter-progress");
+  box.append(el("strong", synced ? "ok" : blocked ? "warn" : "", title));
+  if (total && count && chain.header_status === "synced" && count <= total) {
+    const pct = 100 * count / total;
+    const label = pct < 0.1 ? "<0,1" : (Math.floor(pct * 10) / 10).toLocaleString(LOCALE);
+    box.append(meter(pct, synced ? "done" : ""), el("div","label",
+      num(count) + " / " + num(total) + tx12(" filtros · "," filters · ") + (lang === "en" ? label.replace(",",".") : label) + " %"));
+  }
+  if (Number.isFinite(p.elapsed_secs)) {
+    const time = duration(p.elapsed_secs);
+    const line = [tx12("Tiempo de sesión · ","Session time · ") + time];
+    if (!blocked && !synced && (p.phase === "writing" || p.bytes_per_sec > 0))
+      line.push(tx12("Guardados (10 s) · ","Stored (10 s) · ") + bytes(p.bytes_per_sec) + "/s");
+    if (p.retries > 0) line.push(tx12("Reintentos · ","Retries · ") + num(p.retries));
+    box.append(el("div","label",line.join("   ·   ")));
+    if (!synced && !blocked && p.idle_secs >= 60)
+      box.append(el("div","warn",tx12("Sin avance registrado desde hace ","No recorded progress for ") + duration(p.idle_secs)));
+  }
+  return box;
+}
+
 function renderNido() {
   renderVpn();
   const d = view.disk;
@@ -4204,7 +4251,9 @@ function renderNido() {
 
   const f = view.filters;
   box = setting("filters", "filtros compactos", f?.enabled ? bytes(f.filter_bytes || 0) : "");
-  if (!f?.available) {
+  if (f?.changing) {
+    box.append(el("div","label",tx12("Actualizando el almacén…","Updating filter store…")));
+  } else if (!f?.available) {
     box.append(el("div", "label", t("Hace falta --data-dir para guardarlos.")));
   } else if (!f.enabled) {
     box.append(el("p", "label",
@@ -4221,17 +4270,15 @@ function renderNido() {
     const c = view.chain;
     const kv2 = el("div", "kv");
     kv2.append(
-      el("span", "", t("desde")), el("span", "", num(f.start ?? f.from)),
-      el("span", "", t("hasta")), el("span", "", f.tip != null ? num(f.tip) : t("empezando…")),
+      el("span", "", t("desde")), el("span", "", f.from === 0 ? t("génesis") : num(f.start ?? f.from)),
+      el("span", "", t("hasta")), el("span", "", f.tip != null ? num(f.tip) : "—"),
       el("span", "", t("ocupan")), el("span", "", bytes(f.filter_bytes || 0)),
     );
-    const base = f.start ?? f.from;
-    const pct = f.tip != null && c && c.blocks > base ? Math.min(100, (100 * (f.tip - base)) / (c.blocks - base)) : 0;
     const off = el("button", "key", t("dejar de guardarlos y borrarlos"));
     off.onclick = () => {
       ask(t("Se borrarán {b} de filtros.", { b: bytes(f.filter_bytes || 0) }), t("borrarlos")).then((yes) => { if (yes) switchStore(false); });
     };
-    box.append(kv2, meter(pct, pct >= 100 ? "done" : ""), el("div", "label", pct >= 100 ? t("al día: siguen la punta de la cadena") : t("{pct} % descargado", { pct: Math.floor(pct) })), el("div", "choices", undefined));
+    box.append(filterProgress(f,c,view.peers?.vpn?.blocked), kv2, el("div", "choices", undefined));
     box.lastChild.append(off);
   }
 
@@ -5563,7 +5610,7 @@ function renderControls(cfg, encrypted) {
   desktopUI.encrypted = encrypted;
   if (reset) { desktopUI.last = Date.now(); scheduleGuard(); }
   $("guard-summary").textContent = encrypted && cfg.minutes ? cfg.minutes + " min" : "macOS";
-  $("update-version").textContent = "v" + (view.app?.version || "1.7.4");
+  $("update-version").textContent = "v" + (view.app?.version || "1.7.5");
   if (desktopUI.changing) return;
   $("pref-touch").disabled = !encrypted || (!cfg.touch_available && !cfg.touch);
   $("pref-autosleep").disabled = $("pref-minutes").disabled = $("lock-session").disabled = !encrypted;

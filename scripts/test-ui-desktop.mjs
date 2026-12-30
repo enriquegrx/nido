@@ -70,7 +70,7 @@ import { writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 const cases = [[1,1350,970,'wallets'],[2,1360,1080,'node'],[5,1280,820,'pending'],[5,1340,945,""],[5,1280,920,'expanded'],[5,390,844,'mobile'],[5,320,670,'en'],[5,1200,820,'private'],[6,1250,900,'transaction'],[6,390,850,'block'],[7,1300,950,''],[7,390,844,'mobile'],[8,1340,1430,''],[8,320,670,'en'],[8,1000,800,'light']];
 const fixtures = {
- version:'1.7.4',encrypted:true,controls:{minutes:5,touch:true,notifications:true,autosleep:true,touch_available:true,vpn:true,economy:true}, network:'signet', language:'es',locked:false, supervised:true, node_editable:true,encryptable:true,networks:['mainnet','signet','testnet4'],ports:{mainnet:8337,signet:38337,testnet4:48337}, switchable:true,
+ version:'1.7.5',encrypted:true,controls:{minutes:5,touch:true,notifications:true,autosleep:true,touch_available:true,vpn:true,economy:true}, network:'signet', language:'es',locked:false, supervised:true, node_editable:true,encryptable:true,networks:['mainnet','signet','testnet4'],ports:{mainnet:8337,signet:38337,testnet4:48337}, switchable:true,
  clients: {rpc_age_secs:8, electrum_sessions:1, electrum_pending:0, electrum_paired:true},
  electrum:{enabled:true,port:60607},tor:{ chosen:true, level:'all',enabled:true,state:'ready',transport:{source:'arti',state:'ready',active:{exit_countries:{DE:2,FR:1}}}}
 };
@@ -139,6 +139,15 @@ try {
     const r=await cmd('Runtime.evaluate',{expression:'JSON.stringify([...document.querySelectorAll("body,.desk.on,.desk.on .d-card,.desk.on .win,.desk.on .win>div,.top,.float.on .win,.setup section,.bar")].filter(e=>e.clientWidth>0&&e.scrollWidth>e.clientWidth+2).map(e=>[e.id||e.className,e.scrollWidth-e.clientWidth]))',returnByValue:true});
     const label='nido-'+tab+'-'+width+mode;
     if(r.result.value!=='[]')throw Error('overflow '+label+' '+r.result.value);
+    if(tab===2) await evaluate(`(()=>{
+      view.filters={available:true,enabled:true,from:0,start:1,tip:428000,filter_bytes:1478600000,
+        progress:{phase:"writing",height:428000,elapsed_secs:415,bytes_per_sec:3900000,idle_secs:1,retries:0}};
+      renderNido();
+      const f=$("setting-filters");
+      f.open=true;
+      f.scrollIntoView({block:"center"});
+      if(!f.textContent.includes("desde génesis")||!f.textContent.includes("MB/s"))throw Error("filter panel");
+    })()`);
     if(process.env.NIDO_SCREENSHOTS){
       const snap=await cmd("Page.captureScreenshot",{format:"png"});
       writeFileSync(join(process.env.NIDO_SCREENSHOTS,label+'.png'),Buffer.from(snap.data,'base64'));

@@ -71,7 +71,7 @@ for i in $(seq 1 20); do SRV / '{"id":1,"method":"getnetworkinfo","params":[]}' 
 TIP=$(BCLI getblockcount)
 for i in $(seq 1 60); do grep -q "almacén de filtros al día en la altura $TIP" "$TDIR/neutrino.log" && break; sleep 1; done
 grep -q "almacén de filtros al día en la altura $TIP" "$TDIR/neutrino.log" || fail "el almacén no llegó al tip $TIP"
-read -r S_START S_TIP < <(SRV / '{"id":1,"method":"getfilterstoreinfo","params":[]}' | python3 -I -c "import sys,json;r=json.load(sys.stdin)['result'];print(r['start'],r['tip'])")
+read -r S_START S_TIP < <(SRV / '{"id":1,"method":"getfilterstoreinfo","params":[]}' | python3 -I -c "import sys,json;r=json.load(sys.stdin)['result'];assert r['progress']['phase']=='synced' and r['progress']['height']==r['tip'] and r['filter_bytes']>0;print(r['start'],r['tip'])")
 [ "$S_START" = "1" ] && [ "$S_TIP" = "$TIP" ] || fail "getfilterstoreinfo: start=$S_START tip=$S_TIP, esperaba 1 y $TIP"
 import "$A_EXT" "$A_INT"
 for i in $(seq 1 40); do [ -n "$(listed receive)" ] && break; sleep 1; done

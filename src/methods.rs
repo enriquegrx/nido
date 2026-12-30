@@ -760,20 +760,7 @@ fn filter_store_info(state: &AppState) -> Value {
     let Some(control) = &state.filter_store else {
         return json!({ "enabled": false, "available": false });
     };
-    let Some(from) = control.from() else {
-        return json!({ "enabled": false, "available": true });
-    };
-    let store = control.store();
-    let guard = store.lock().unwrap();
-    match guard.as_ref() {
-        Some(s) => json!({
-            "enabled": true, "available": true, "from": from,
-            "start": s.start(), "tip": s.tip(), "filter_bytes": s.filter_bytes(),
-        }),
-        None => {
-            json!({ "enabled": true, "available": true, "from": from, "start": null, "tip": null, "filter_bytes": 0 })
-        }
-    }
+    control.snapshot()
 }
 
 /// A public support snapshot. Build it from typed status and explicit counters;

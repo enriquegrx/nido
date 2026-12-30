@@ -24,7 +24,7 @@ pub struct Traffic {
 }
 
 impl Traffic {
-    fn new(start: Instant) -> Self {
+    pub(crate) fn new(start: Instant) -> Self {
         Self {
             start,
             total: AtomicU64::new(0),

@@ -16,7 +16,7 @@
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
 use bdk_kyoto::HashCheckpoint;
@@ -57,7 +57,88 @@ pub struct Control {
     running: tokio::sync::Mutex<Option<Running>>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Phase {
+    WaitingHeaders,
+    Peers,
+    Headers,
+    FilterHeaders,
+    Writing,
+    Checking,
+    Synced,
+    Retry,
+}
+
+struct Progress {
+    started: Instant,
+    last: Instant,
+    phase: Phase,
+    height: Option<u32>,
+    retries: u64,
+    writes: crate::traffic::Traffic,
+}
+
+impl Progress {
+    fn new() -> Self {
+        let now = Instant::now();
+        Self {
+            started: now,
+            last: now,
+            phase: Phase::WaitingHeaders,
+            height: None,
+            retries: 0,
+            writes: crate::traffic::Traffic::new(now),
+        }
+    }
+
+    fn set(&mut self, phase: Phase, height: Option<u32>) {
+        if self.phase != phase || self.height != height {
+            self.last = Instant::now();
+            self.phase = phase;
+            self.height = height;
+        }
+    }
+
+    fn observe(&mut self, info: &bdk_kyoto::Info) {
+        use bdk_kyoto::Info;
+        // The info channel can lag behind indexed filters. A late batch must
+        // never turn a completed write back into an initial header download.
+        match (self.phase, info) {
+            (Phase::Peers | Phase::Headers, Info::NewChainHeight(h)) => {
+                self.set(Phase::Headers, Some(*h))
+            }
+            (Phase::Peers | Phase::Headers | Phase::FilterHeaders, Info::CFHeadersAdded(h)) => {
+                self.set(Phase::FilterHeaders, Some(*h))
+            }
+            _ => (),
+        }
+    }
+
+    fn written(&mut self, height: u32, bytes: u64) {
+        self.writes.add(bytes);
+        self.set(Phase::Writing, Some(height));
+    }
+
+    fn report(&self) -> serde_json::Value {
+        let phase = match self.phase {
+            Phase::WaitingHeaders => "waiting_headers",
+            Phase::Peers => "peers",
+            Phase::Headers => "headers",
+            Phase::FilterHeaders => "filter_headers",
+            Phase::Writing => "writing",
+            Phase::Checking => "checking",
+            Phase::Synced => "synced",
+            Phase::Retry => "retry",
+        };
+        serde_json::json!({"phase":phase,"height":self.height,"elapsed_secs":self.started.elapsed().as_secs(),
+            "idle_secs":self.last.elapsed().as_secs(),"bytes_per_sec":self.writes.read().1,"retries":self.retries})
+    }
+}
+
+type SharedProgress = Arc<Mutex<Progress>>;
+
 struct Running {
+    progress: SharedProgress,
     from: u32,
     stop: tokio::sync::watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
@@ -88,11 +169,28 @@ impl Control {
     }
 
     /// The height the store keeps filters from, while it is on.
+    #[cfg(test)]
     pub fn from(&self) -> Option<u32> {
         self.running
             .try_lock()
             .ok()
             .and_then(|r| r.as_ref().map(|r| r.from))
+    }
+
+    pub(crate) fn snapshot(&self) -> serde_json::Value {
+        use serde_json::json;
+        let Ok(running) = self.running.try_lock() else {
+            return json!({"available":true,"changing":true});
+        };
+        let Some(run) = running.as_ref() else {
+            return json!({"enabled":false,"available":true});
+        };
+        let store = self.store.lock().unwrap();
+        let data = store.as_ref();
+        let progress = run.progress.lock().unwrap().report();
+        json!({"available":true,"enabled":true,"from":run.from,"start":data.map(FilterStore::start),
+            "tip":data.and_then(FilterStore::tip),"filter_bytes":data.map_or(0,FilterStore::filter_bytes),
+            "progress":progress})
     }
 
     /// Keep the filters from `from` on: open what is stored, follow the chain from there, and
@@ -117,14 +215,21 @@ impl Control {
         };
         *self.store.lock().unwrap() = store;
         let (stop, stopped) = tokio::sync::watch::channel(false);
+        let progress = Arc::new(Mutex::new(Progress::new()));
         let task = tokio::spawn(follow(
+            progress.clone(),
             self.config.clone(),
             self.store.clone(),
             self.dir.clone(),
             from,
             stopped,
         ));
-        *running = Some(Running { from, stop, task });
+        *running = Some(Running {
+            from,
+            stop,
+            task,
+            progress,
+        });
         tracing::info!("almacén de filtros encendido desde la altura {from}");
         Ok(())
     }
@@ -425,6 +530,7 @@ impl FilterStore {
 /// which it checked against several peers: where the node starts, and at every tip. Ends,
 /// with its node stopped, once `stop` turns true.
 async fn follow(
+    progress: SharedProgress,
     config: NodeConfig,
     store: SharedStore,
     dir: PathBuf,
@@ -439,7 +545,12 @@ async fn follow(
             .unwrap()
             .as_ref()
             .map_or(from, |s| s.next_height());
-        if let Err(e) = follow_once(&config, &store, &dir, next, &mut stop).await {
+        if let Err(e) = follow_once(&config, &store, &dir, next, &mut stop, &progress).await {
+            let mut p = progress.lock().unwrap();
+            p.retries += 1;
+            if p.phase != Phase::WaitingHeaders {
+                p.set(Phase::Retry, None);
+            }
             tracing::warn!(target: crate::logs::SAFE, "almacén de filtros: {e}; vuelvo a arrancar su nodo en {} s", RETRY_AFTER.as_secs());
         }
         tokio::select! {
@@ -457,7 +568,9 @@ async fn follow_once(
     dir: &Path,
     next: u32,
     stop: &mut tokio::sync::watch::Receiver<bool>,
+    progress: &SharedProgress,
 ) -> Result<()> {
+    progress.lock().unwrap().set(Phase::WaitingHeaders, None);
     let headers = config
         .headers
         .as_ref()
@@ -473,15 +586,25 @@ async fn follow_once(
         .block_hash(start_at)
         .await
         .ok_or_else(|| anyhow!("cabeceras aún bajando"))?;
+    progress.lock().unwrap().set(Phase::Peers, None);
     let started = config
         .start(HashCheckpoint::new(start_at, hash), false, false)
         .await;
     let requester = started.requester.clone();
-    config.drain_info(started.info);
+    // Bound the observer to this attempt so a retry cannot inherit old events.
+    let mut info = started.info;
+    let observe = async {
+        while let Some(event) = info.recv().await {
+            progress.lock().unwrap().observe(&event);
+            config.record_store_info(event);
+        }
+        std::future::pending::<()>().await;
+    };
     tracing::info!(target: crate::logs::SAFE, "almacén de filtros: nodo desde la altura {next}");
     // Whatever ends the run, its node stops with it.
     let result = tokio::select! {
-        result = fill(store, dir, next, anchor, &started.requester, started.events) => result,
+        _ = observe => unreachable!(),
+        result = fill(store, dir, next, anchor, &started.requester, started.events,progress) => result,
         _ = stop.changed() => Ok(()),
     };
     let _ = requester.shutdown();
@@ -496,6 +619,7 @@ async fn fill(
     anchor: Option<FilterHeader>,
     requester: &bdk_kyoto::Requester,
     mut events: bip157::EventReceiver,
+    progress: &SharedProgress,
 ) -> Result<()> {
     let mut checked = false;
     loop {
@@ -536,6 +660,10 @@ async fn fill(
                 let contents = filter.into_contents();
                 crate::traffic::DOWNLOADED.add(contents.len() as u64);
                 s.append(height, &contents)?;
+                progress
+                    .lock()
+                    .unwrap()
+                    .written(height, contents.len() as u64);
                 if height % SYNC_EVERY == 0 {
                     s.sync()?;
                     tracing::info!(target: crate::logs::SAFE, "almacén de filtros en la altura {height}, {} MB", s.filter_bytes() / 1_000_000);
@@ -546,11 +674,13 @@ async fn fill(
                     && let Some(s) = store.lock().unwrap().as_mut()
                 {
                     s.truncate(lowest)?;
+                    progress.lock().unwrap().set(Phase::Checking, s.tip());
                 }
             }
             Event::ChainUpdate(_) => {}
             Event::FiltersSynced(update) => {
                 let tip = update.tip.height;
+                progress.lock().unwrap().set(Phase::Checking, Some(tip));
                 let theirs = requester.get_filter_header(tip).await?;
                 let mut guard = store.lock().unwrap();
                 let Some(s) = guard.as_mut() else { continue };
@@ -561,6 +691,9 @@ async fn fill(
                     break Err(anyhow!(
                         "la cabecera de filtro del tip {tip} no coincide con la del nodo; recorto a {back}"
                     ));
+                }
+                if s.tip() == Some(tip) && theirs.is_some() {
+                    progress.lock().unwrap().set(Phase::Synced, Some(tip));
                 }
                 tracing::info!(target: crate::logs::SAFE, "almacén de filtros al día en la altura {tip}, {} MB", s.filter_bytes() / 1_000_000);
             }
@@ -633,6 +766,24 @@ mod tests {
         let d = std::env::temp_dir().join(format!("nido-filtros-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
+    }
+
+    #[test]
+    fn header_events_do_not_count_as_written_filters() {
+        let mut p = Progress::new();
+        p.set(Phase::Peers, None);
+        p.observe(&bdk_kyoto::Info::NewChainHeight(840000));
+        assert_eq!(p.report()["phase"], "headers");
+        p.observe(&bdk_kyoto::Info::CFHeadersAdded(10000));
+        assert_eq!(p.report()["phase"], "filter_headers");
+        assert_eq!(p.report()["bytes_per_sec"], 0);
+        p.written(1, 10000);
+        p.observe(&bdk_kyoto::Info::CFHeadersAdded(12000));
+        assert_eq!(p.report()["phase"], "writing");
+        assert_eq!(p.report()["bytes_per_sec"], 1000);
+        p.set(Phase::Synced, Some(12));
+        p.observe(&bdk_kyoto::Info::NewChainHeight(13));
+        assert_eq!(p.report()["phase"], "synced");
     }
 
     fn filter(n: u8) -> Vec<u8> {

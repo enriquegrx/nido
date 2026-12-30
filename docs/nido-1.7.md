@@ -1,4 +1,4 @@
-# NIDO ++ 1.7.4 para macOS
+# NIDO ++ 1.7.5 para macOS
 
 NIDO ++ es un proyecto independiente de [enriquegrx](https://github.com/enriquegrx/nido) basado en [NIDO de Semilla Bitcoin](https://git.semillabitcoin.com/semillabitcoin/nido). Conserva la [licencia MIT](../LICENSE) y añade el bocadillo ++ al nido original. Semilla mantiene sus propias versiones.
 
@@ -86,3 +86,11 @@ La bienvenida, la ayuda y el bloqueo indican la versión, la fecha y hora UTC de
 En macOS, **Apagar NIDO ++** y **⌘Q** piden a Sparrow y Electrum que salgan normalmente. Guarda los cambios pendientes, incluso si abriste esas aplicaciones por separado. Tras cerrarse ambas, NIDO ++ solicita la salida normal de Cryptomator. Atiende sus avisos. Si una cartera no sale en 20 segundos o se detecta otra bóveda de Cryptomator en FSKit, se conserva Cryptomator y aparece una advertencia. Comprueba el bloqueo antes de abandonar el equipo. No se fuerza ningún cierre ni expulsión.
 
 El botón rojo oculta la ventana. El apagado de emergencia, el RPC stop y los reinicios internos no ejecutan el cierre de terceros.
+
+## Descarga de filtros en la 1.7.5
+
+Abre **Nodo → Filtros compactos**. El nodo del almacén sincroniza sus propias cabeceras y verifica las cabeceras de filtros antes de guardar el primer filtro. Verás la altura de cada fase cuando esté disponible. La opción génesis comienza en el primer filtro servido, el de la altura 1.
+
+La velocidad mide únicamente bytes de filtros guardados durante los últimos diez segundos. El tiempo de sesión cuenta desde que se activó el almacén o se inició la aplicación, incluidos los reintentos. Tras un minuto sin avance aparece un aviso. La pausa por VPN tiene su propio mensaje.
+
+El porcentaje cuenta filtros por altura, no gigabytes. Solo se muestra con una altura de referencia sincronizada. «Filtros al día» requiere que la altura guardada coincida con la cadena y que el nodo del almacén haya comprobado la cabecera de filtro final. El cambio no altera los archivos del almacén.
