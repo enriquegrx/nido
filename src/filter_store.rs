@@ -15,6 +15,7 @@
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -55,10 +56,14 @@ pub struct Control {
     config: NodeConfig,
     store: SharedStore,
     running: tokio::sync::Mutex<Option<Running>>,
+    /// The download is paused for this session: the stored filters stay as they are and
+    /// wallets keep reading them, but no node fills the store. Not remembered across starts.
+    paused: AtomicBool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Phase {
+    Paused,
     WaitingHeaders,
     Peers,
     Headers,
@@ -121,6 +126,7 @@ impl Progress {
 
     fn report(&self) -> serde_json::Value {
         let phase = match self.phase {
+            Phase::Paused => "paused",
             Phase::WaitingHeaders => "waiting_headers",
             Phase::Peers => "peers",
             Phase::Headers => "headers",
@@ -140,6 +146,11 @@ type SharedProgress = Arc<Mutex<Progress>>;
 struct Running {
     progress: SharedProgress,
     from: u32,
+    /// The node that fills the store; none while paused.
+    follower: Option<Follower>,
+}
+
+struct Follower {
     stop: tokio::sync::watch::Sender<bool>,
     task: tokio::task::JoinHandle<()>,
 }
@@ -152,7 +163,64 @@ impl Control {
             config,
             store: Arc::new(Mutex::new(None)),
             running: tokio::sync::Mutex::new(None),
+            paused: AtomicBool::new(false),
         })
+    }
+
+    /// Start the node that fills the store from `from` (or where the store got to).
+    fn spawn_follower(&self, progress: &SharedProgress, from: u32) -> Follower {
+        let (stop, stopped) = tokio::sync::watch::channel(false);
+        let task = tokio::spawn(follow(
+            progress.clone(),
+            self.config.clone(),
+            self.store.clone(),
+            self.dir.clone(),
+            from,
+            stopped,
+        ));
+        Follower { stop, task }
+    }
+
+    /// Whether the download is paused for this session.
+    pub fn paused(&self) -> bool {
+        self.paused.load(Ordering::SeqCst)
+    }
+
+    /// Pause (`true`) or resume (`false`) the download for this session. Pausing stops the
+    /// store's node between two filters and flushes what was written; nothing stored is
+    /// removed or rewritten, and wallets keep reading it. Resuming continues from the last
+    /// stored filter. Fails while the store is off.
+    pub async fn set_paused(&self, paused: bool) -> Result<()> {
+        let mut running = self.running.lock().await;
+        let Some(run) = running.as_mut() else {
+            bail!("el almacén de filtros está apagado");
+        };
+        self.paused.store(paused, Ordering::SeqCst);
+        match (paused, run.follower.take()) {
+            (true, Some(follower)) => {
+                follower.stop_and_wait().await;
+                if let Some(s) = self.store.lock().unwrap().as_ref()
+                    && let Err(e) = s.sync()
+                {
+                    tracing::warn!(target: crate::logs::SAFE, "almacén de filtros: no se pudo volcar a disco al pausar: {e}");
+                }
+                let tip = self
+                    .store
+                    .lock()
+                    .unwrap()
+                    .as_ref()
+                    .and_then(FilterStore::tip);
+                run.progress.lock().unwrap().set(Phase::Paused, tip);
+                tracing::info!(target: crate::logs::SAFE, "descarga de filtros pausada");
+            }
+            (true, None) => {}
+            (false, Some(follower)) => run.follower = Some(follower),
+            (false, None) => {
+                run.follower = Some(self.spawn_follower(&run.progress, run.from));
+                tracing::info!(target: crate::logs::SAFE, "descarga de filtros reanudada");
+            }
+        }
+        Ok(())
     }
 
     /// The height the store in `<data_dir>/filtros` was switched on from, if it is on.
@@ -179,18 +247,20 @@ impl Control {
 
     pub(crate) fn snapshot(&self) -> serde_json::Value {
         use serde_json::json;
+        let free = free_bytes(&self.dir);
+        let paused = self.paused();
         let Ok(running) = self.running.try_lock() else {
-            return json!({"available":true,"changing":true});
+            return json!({"available":true,"changing":true,"paused":paused,"free_bytes":free});
         };
         let Some(run) = running.as_ref() else {
-            return json!({"enabled":false,"available":true});
+            return json!({"enabled":false,"available":true,"paused":false,"free_bytes":free,"open_error":Self::saved_from(self.dir.parent().unwrap()).is_some()});
         };
         let store = self.store.lock().unwrap();
         let data = store.as_ref();
         let progress = run.progress.lock().unwrap().report();
-        json!({"available":true,"enabled":true,"from":run.from,"start":data.map(FilterStore::start),
-            "tip":data.and_then(FilterStore::tip),"filter_bytes":data.map_or(0,FilterStore::filter_bytes),
-            "progress":progress})
+        json!({"available":true,"enabled":true,"paused":paused,"free_bytes":free,"from":run.from,
+            "start":data.map(FilterStore::start),"tip":data.and_then(FilterStore::tip),
+            "filter_bytes":data.map_or(0,FilterStore::filter_bytes),"progress":progress})
     }
 
     /// Keep the filters from `from` on: open what is stored, follow the chain from there, and
@@ -204,42 +274,34 @@ impl Control {
             r.stop_and_wait().await;
         }
         std::fs::create_dir_all(&self.dir)?;
+        let store = FilterStore::open_from(&self.dir, from)?;
         std::fs::write(self.dir.join(SWITCH_FILE), from.to_string())?;
-        let store = match FilterStore::open_from(&self.dir, from) {
-            Ok(store) => store,
-            Err(e) => {
-                tracing::warn!(target: crate::logs::SAFE, "almacén de filtros en {:?} ilegible: {e}; empiezo uno nuevo", self.dir);
-                FilterStore::remove(&self.dir);
-                None
-            }
-        };
+        let tip = store.as_ref().and_then(FilterStore::tip);
         *self.store.lock().unwrap() = store;
-        let (stop, stopped) = tokio::sync::watch::channel(false);
         let progress = Arc::new(Mutex::new(Progress::new()));
-        let task = tokio::spawn(follow(
-            progress.clone(),
-            self.config.clone(),
-            self.store.clone(),
-            self.dir.clone(),
-            from,
-            stopped,
-        ));
+        // A pause asked for in this session holds until resumed.
+        let follower = if self.paused() {
+            progress.lock().unwrap().set(Phase::Paused, tip);
+            None
+        } else {
+            Some(self.spawn_follower(&progress, from))
+        };
         *running = Some(Running {
             from,
-            stop,
-            task,
+            follower,
             progress,
         });
         tracing::info!("almacén de filtros encendido desde la altura {from}");
         Ok(())
     }
 
-    /// Stop keeping filters and delete the ones stored.
+    /// Stop keeping filters and delete the ones stored. A pause ends with them.
     pub async fn disable(&self) {
         let mut running = self.running.lock().await;
         if let Some(r) = running.take() {
             r.stop_and_wait().await;
         }
+        self.paused.store(false, Ordering::SeqCst);
         *self.store.lock().unwrap() = None;
         FilterStore::remove(&self.dir);
         let _ = std::fs::remove_file(self.dir.join(SWITCH_FILE));
@@ -249,9 +311,43 @@ impl Control {
 
 impl Running {
     async fn stop_and_wait(self) {
+        if let Some(follower) = self.follower {
+            follower.stop_and_wait().await;
+        }
+    }
+}
+
+impl Follower {
+    async fn stop_and_wait(self) {
         let _ = self.stop.send(true);
         let _ = self.task.await;
     }
+}
+
+/// Bytes free for an unprivileged user on the disk that holds `dir`, or of its closest
+/// existing parent while it does not exist yet. None where it cannot be asked.
+pub fn free_bytes(dir: &Path) -> Option<u64> {
+    let existing = dir.ancestors().find(|p| p.exists())?;
+    disk_free(existing)
+}
+
+#[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+#[allow(clippy::unnecessary_cast)]
+fn disk_free(path: &Path) -> Option<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes()).ok()?;
+    // SAFETY: statfs contains only integer fields; the path is NUL-terminated and outlives
+    // the call, and `out` is a valid, writable statfs.
+    let mut out = unsafe { std::mem::zeroed::<libc::statfs>() };
+    if unsafe { libc::statfs(path.as_ptr(), &mut out) } != 0 {
+        return None;
+    }
+    Some((out.f_bavail as u64).saturating_mul(out.f_bsize as u64))
+}
+
+#[cfg(not(any(target_os = "macos", all(target_os = "linux", target_env = "gnu"))))]
+fn disk_free(_path: &Path) -> Option<u64> {
+    None
 }
 
 pub struct FilterStore {
@@ -279,9 +375,7 @@ impl FilterStore {
     pub fn open(dir: &Path, start: u32, anchor: FilterHeader) -> Result<FilterStore> {
         std::fs::create_dir_all(dir).with_context(|| format!("no se pudo crear {dir:?}"))?;
         let meta_path = dir.join("meta.json");
-        let existing = std::fs::read_to_string(&meta_path)
-            .ok()
-            .and_then(|json| parse_meta(&json));
+        let existing = Self::metadata(dir)?;
         let (start, anchor) = match existing {
             Some((s, a)) if s <= start => (s, a),
             _ => {
@@ -321,12 +415,25 @@ impl FilterStore {
         Ok(store)
     }
 
+    // A read error or a missing component must never look like a new store.
+    fn metadata(dir: &Path) -> Result<Option<(u32, FilterHeader)>> {
+        let files = ["filters.dat", "index.dat", "headers.dat"];
+        let metadata = match std::fs::read_to_string(dir.join("meta.json")) {
+            Ok(raw) => Some(parse_meta(&raw).context("metadatos de filtros dañados")?),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(e) => return Err(e.into()),
+        };
+        for file in files {
+            if dir.join(file).try_exists()? != metadata.is_some() {
+                bail!("almacén de filtros incompleto, se conservan los archivos");
+            }
+        }
+        Ok(metadata)
+    }
+
     /// Open the store in `dir` if one was started there.
     pub fn open_existing(dir: &Path) -> Result<Option<FilterStore>> {
-        let Some((start, anchor)) = std::fs::read_to_string(dir.join("meta.json"))
-            .ok()
-            .and_then(|json| parse_meta(&json))
-        else {
+        let Some((start, anchor)) = Self::metadata(dir)? else {
             return Ok(None);
         };
         Self::open(dir, start, anchor).map(Some)
@@ -823,6 +930,102 @@ mod tests {
         assert_eq!(Control::saved_from(&d), None);
         assert!(!d.join("filtros").join("filters.dat").exists());
         let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[tokio::test]
+    async fn damaged_metadata_never_replaces_downloads() {
+        let d = dir("metadata_guard");
+        let folder = d.join("filtros");
+        let mut store = FilterStore::open(&folder, 1, anchor()).unwrap();
+        store.append(1, &filter(1)).unwrap();
+        drop(store);
+        let before = std::fs::read(folder.join("filters.dat")).unwrap();
+        let c = control(&d);
+        std::fs::write(folder.join("meta.json"), "{").unwrap();
+        assert!(c.enable(0).await.is_err());
+        std::fs::remove_file(folder.join("meta.json")).unwrap();
+        assert!(c.enable(0).await.is_err());
+        assert_eq!(before, std::fs::read(folder.join("filters.dat")).unwrap());
+        std::fs::remove_dir_all(d).unwrap();
+    }
+
+    #[tokio::test]
+    async fn a_paused_download_keeps_the_stored_filters_and_resumes() {
+        use serde_json::json;
+        let d = dir("pause");
+        let c = control(&d);
+        assert!(
+            c.set_paused(true).await.is_err(),
+            "nothing to pause while off"
+        );
+        assert!(!c.paused());
+        c.enable(5).await.unwrap();
+        let mut store = FilterStore::open(&d.join("filtros"), 5, anchor()).unwrap();
+        store.append(5, &filter(1)).unwrap();
+        let h6 = store.append(6, &filter(2)).unwrap();
+        *c.store().lock().unwrap() = Some(store);
+        let files = |d: &Path| {
+            ["meta.json", "filters.dat", "index.dat", "headers.dat"]
+                .map(|n| std::fs::read(d.join("filtros").join(n)).unwrap())
+        };
+        let before = files(&d);
+
+        c.set_paused(true).await.unwrap();
+        assert!(c.paused());
+        assert!(c.running.lock().await.as_ref().unwrap().follower.is_none());
+        let info = c.snapshot();
+        assert_eq!(
+            (
+                &info["enabled"],
+                &info["paused"],
+                &info["tip"],
+                &info["progress"]["phase"]
+            ),
+            (&json!(true), &json!(true), &json!(6), &json!("paused"))
+        );
+        // Nothing stored changed, and wallets still read it.
+        assert_eq!(files(&d), before);
+        assert_eq!(
+            c.store().lock().unwrap().as_ref().unwrap().read(6).unwrap(),
+            filter(2)
+        );
+        c.set_paused(true).await.unwrap();
+        assert_eq!(files(&d), before, "pausing twice changes nothing");
+
+        // Switched on from another height that keeps the store: still paused, same data.
+        c.enable(10).await.unwrap();
+        assert!(c.paused());
+        assert!(c.running.lock().await.as_ref().unwrap().follower.is_none());
+        assert_eq!(c.snapshot()["progress"]["phase"], json!("paused"));
+        assert_eq!(files(&d), before);
+        assert_eq!(
+            c.store().lock().unwrap().as_ref().unwrap().header(6),
+            Some(h6)
+        );
+
+        // Resumed: a follower runs again from where the store got to.
+        c.set_paused(false).await.unwrap();
+        assert!(!c.paused());
+        assert!(c.running.lock().await.as_ref().unwrap().follower.is_some());
+        assert_eq!(c.snapshot()["paused"], json!(false));
+        c.set_paused(false).await.unwrap();
+        assert_eq!(c.store().lock().unwrap().as_ref().unwrap().tip(), Some(6));
+
+        // A pause does not outlive the store.
+        c.set_paused(true).await.unwrap();
+        c.disable().await;
+        assert!(!c.paused());
+        assert!(c.set_paused(false).await.is_err());
+        let _ = std::fs::remove_dir_all(&d);
+    }
+
+    #[cfg(any(target_os = "macos", all(target_os = "linux", target_env = "gnu")))]
+    #[test]
+    fn free_space_is_read_from_the_closest_existing_folder() {
+        let d = dir("free");
+        assert!(free_bytes(&d.join("aún/no/existe")).is_some_and(|n| n > 0));
+        let c = control(&d);
+        assert!(c.snapshot()["free_bytes"].as_u64().is_some_and(|n| n > 0));
     }
 
     #[test]

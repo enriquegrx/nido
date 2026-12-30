@@ -1,5 +1,6 @@
 // A native, non-activating panel. No web view, network access, credentials or
-// keyboard monitor. The only possible actions are the five fixed button tags.
+// keyboard monitor. The only possible actions are the fixed button tags.
+extern int nido_vault_count(void);
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
 
@@ -16,6 +17,9 @@ static NSDictionary *summary;
 @interface NidoMini : NSPanel
 @property(nonatomic) NSTimeInterval dismissed;
 @property(nonatomic, strong) NSArray<NSButton *> *actions;
+@property(nonatomic, strong) NSTextField *vaultInfo;
+@property(nonatomic, strong) NSTextField *storeInfo;
+@property(nonatomic, strong) NSProgressIndicator *meter;
 @property(nonatomic, strong) NSTextField *vpnNote;
 @property(nonatomic, strong) NSArray<NSTextField *> *fields;
 @property(nonatomic, strong) NSArray<NSBox *> *rules;
@@ -92,7 +96,7 @@ static NidoMini *mini;
     }
     self.fields = fields;
     NSMutableArray *buttons = [NSMutableArray new];
-    for (NSNumber *tag in @[@('O'), @('K'), @('S'), @('E'), @('V')]) {
+    for (NSNumber *tag in @[@('O'), @('K'), @('S'), @('E'), @('V'), @('P')]) {
         NSButton *b = [NSButton buttonWithTitle:@"" target:self action:@selector(performButton:)];
         b.tag = tag.intValue;
         b.bezelStyle = NSBezelStyleRounded;
@@ -107,6 +111,19 @@ static NidoMini *mini;
         [view addSubview:b];
     }
     self.actions = buttons;
+    self.vaultInfo = [NSTextField labelWithString:@""];
+    self.storeInfo = [NSTextField labelWithString:@""];
+    self.meter = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(18,344,217,8)];
+    self.meter.indeterminate = NO;
+    self.meter.maxValue = 1000;
+    self.meter.controlSize = NSControlSizeSmall;
+    self.vaultInfo.frame = NSMakeRect(18,291,314,22);
+    self.storeInfo.frame = NSMakeRect(18,320,219,21);
+    self.storeInfo.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightMedium];
+    self.storeInfo.lineBreakMode = NSLineBreakByTruncatingTail;
+    [view addSubview:self.vaultInfo];
+    [view addSubview:self.storeInfo];
+    [view addSubview:self.meter];
     self.vpnNote = [NSTextField labelWithString:@""];
     self.vpnNote.frame = NSMakeRect(18, 317, 314, 18);
     self.vpnNote.alignment = NSTextAlignmentCenter;
@@ -124,10 +141,30 @@ static NidoMini *mini;
     NSButton *quick = self.actions[4];
     quick.hidden = !showVPN;
     quick.title = showVPN ? vpn : @"";
-    quick.frame = NSMakeRect(14, 286, 322, 32);
+    self.fields[0].stringValue = [@"NIDO ++ " stringByAppendingString:summary[@"version"]];
+    self.fields[0].font = [NSFont systemFontOfSize:12 weight:NSFontWeightSemibold];
+    self.vaultInfo.hidden = !details;
+    int count = details ? nido_vault_count() : -1;
+    self.vaultInfo.stringValue = !details ? @"" : [NSString stringWithFormat:
+        english ? @"Cryptomator · FSKit mounts  %@" : @"Cryptomator · Bóvedas FSKit montadas  %@",
+        count < 0 ? @"—" : @(count).stringValue];
+    NSArray *store = summary[@"store"];
+    BOOL show = details && [store isKindOfClass:NSArray.class] && store.count == 3;
+    NSButton *pause = self.actions[5];
+    pause.hidden = self.storeInfo.hidden = !show;
+    self.storeInfo.stringValue = show ? store[0] : @"";
+    self.meter.hidden = !show || ![store[2] isKindOfClass:NSNumber.class];
+    if (!self.meter.hidden) self.meter.doubleValue = [store[2] doubleValue];
+    BOOL paused = show && [store[1] boolValue];
+    pause.tag = paused ? 'R' : 'P';
+    pause.title = paused ? (english ? @"Resume" : @"Reanudar") : (english ? @"Pause" : @"Pausar");
+    pause.frame = NSMakeRect(237,316,102,32);
+    CGFloat offset = show ? 76 : 28;
+    quick.frame = NSMakeRect(14, 286+offset, 322, 32);
+    self.vpnNote.frame = NSMakeRect(18,317+offset,314,18);
     self.vpnNote.stringValue = showVPN ? summary[@"vpn_note"] : @"";
     self.vpnNote.hidden = self.vpnNote.stringValue.length == 0;
-    CGFloat barY = details ? (showVPN ? (self.vpnNote.hidden ? 324 : 342) : 294) : 54;
+    CGFloat barY = details ? (showVPN ? (self.vpnNote.hidden ? 324 : 342) : 294)+offset : 54;
     NSRect frame = self.frame;
     CGFloat top = NSMaxY(frame);
     frame.size.height = barY + 78;
@@ -170,8 +207,8 @@ static NidoMini *mini;
                         : NSMakeRect(20, barY+36, 310, 23);
     }
     self.actions[1].enabled = [summary[@"can_lock"] boolValue];
-    self.actions[3].toolTip = english ? @"Hide NIDO ++ immediately and shut down safely"
-                                     : @"Ocultar NIDO ++ de inmediato y apagar de forma segura";
+    self.actions[3].toolTip = english ? @"Exit NIDO ++ only. Wallets and Cryptomator stay open."
+                                     : @"Salir solo de NIDO ++. Las carteras y Cryptomator siguen abiertos.";
 }
 @end
 

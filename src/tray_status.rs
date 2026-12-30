@@ -42,6 +42,7 @@ struct Alerts {
     scanning: Vec<Weak<crate::engine::Engine>>,
     update: Option<String>,
     ready_sent: bool,
+    filter_pending: bool,
 }
 
 impl Alerts {
@@ -241,10 +242,41 @@ async fn snapshot(state: &AppState, alerts: &mut Alerts) -> Value {
     if private() {
         return locked();
     }
+    let filters = state
+        .filter_store
+        .as_ref()
+        .map(|s| s.snapshot())
+        .unwrap_or_default();
+    let mut store = Value::Null;
+    if filters["enabled"] == true && filters["changing"] != true {
+        let start = filters["start"]
+            .as_u64()
+            .or_else(|| filters["from"].as_u64())
+            .unwrap_or(1)
+            .max(1);
+        let tip = filters["tip"].as_u64().unwrap_or(0);
+        let end = u64::from(height);
+        let valid = status == SyncState::Synced && end >= start && tip <= end;
+        let pct = valid.then(|| (tip + 1).saturating_sub(start) * 1000 / (end + 1 - start));
+        let done =
+            valid && tip == end && filters["progress"]["phase"] == "synced" && route != "blocked";
+        if done
+            && alerts.filter_pending
+            && state.controls.as_ref().is_some_and(|c| c.notifications())
+            && !private()
+        {
+            let _ = writeln!(std::io::stdout().lock(), "NIDO_NOTICE {language} filters");
+        }
+        alerts.filter_pending = !done && valid && tip < end;
+        store = json!({"paused":filters["paused"],"pct":pct,"bytes":filters["filter_bytes"],
+            "rate":filters["progress"]["bytes_per_sec"],"done":done});
+    } else {
+        alerts.filter_pending = false;
+    }
     let clients = methods::client_status(state);
     json!({
         "state": health, "discreet": false, "can_lock": can_lock,
-        "height":height, "flags":flags, "peer_count":peers, "resources":resources,
+        "store":store, "height":height, "flags":flags, "peer_count":peers, "resources":resources,
         "downloaded": downloaded, "rate":rate,
         "vpn_launch": crate::macos_vpn::quick::feedback(route=="connected"),
         "language": language, "vpn": route, "vpn_provider": crate::macos_vpn::provider(), "tor": tor,

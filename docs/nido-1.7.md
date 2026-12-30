@@ -1,4 +1,4 @@
-# NIDO ++ 1.7.5 para macOS
+# NIDO ++ 1.7.6 para macOS
 
 NIDO ++ es un proyecto independiente de [enriquegrx](https://github.com/enriquegrx/nido) basado en [NIDO de Semilla Bitcoin](https://git.semillabitcoin.com/semillabitcoin/nido). Conserva la [licencia MIT](../LICENSE) y añade el bocadillo ++ al nido original. Semilla mantiene sus propias versiones.
 
@@ -94,3 +94,13 @@ Abre **Nodo → Filtros compactos**. El nodo del almacén sincroniza sus propias
 La velocidad mide únicamente bytes de filtros guardados durante los últimos diez segundos. El tiempo de sesión cuenta desde que se activó el almacén o se inició la aplicación, incluidos los reintentos. Tras un minuto sin avance aparece un aviso. La pausa por VPN tiene su propio mensaje.
 
 El porcentaje cuenta filtros por altura, no gigabytes. Solo se muestra con una altura de referencia sincronizada. «Filtros al día» requiere que la altura guardada coincida con la cadena y que el nodo del almacén haya comprobado la cabecera de filtro final. El cambio no altera los archivos del almacén.
+
+## Descarga y cierre en la 1.7.6
+
+En **Nodo → Filtros compactos** y en el panel de la barra de menús puedes pausar la descarga de filtros durante esta sesión. Las carteras pueden seguir leyendo los filtros guardados y utilizando la red. Al reanudar o al volver a abrir la aplicación, el almacén continúa desde los datos existentes. **Eliminar datos de filtros** requiere una confirmación aparte.
+
+La interfaz muestra el espacio disponible y avisa por debajo de 2 GiB. La gráfica de escritura conserva hasta dos minutos de muestras en memoria. Si la descarga lleva un minuto sin avanzar, usa **Ver diagnóstico**. El porcentaje mide alturas. El aviso de filtros al día necesita las notificaciones activadas, una sesión visible y una transición observada de pendiente a verificada.
+
+Con la sesión desbloqueada y el modo discreto desactivado, el panel muestra cuántas bóvedas de Cryptomator aparecen montadas mediante FSKit para el usuario. Otros tipos de montaje quedan fuera de ese recuento. Comprueba el bloqueo directamente en Cryptomator.
+
+Al usar **Apagar NIDO ++** o ⌘Q, la ventana de cierre muestra primero Sparrow y Electrum y después Cryptomator. Cada fase espera hasta 20 segundos. Si una cartera sigue abierta, se conserva Cryptomator. La salida de emergencia solo apaga NIDO ++. NIDO ++ no recibe las contraseñas de las bóvedas.

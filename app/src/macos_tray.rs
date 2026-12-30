@@ -31,7 +31,7 @@ pub(super) fn redact() {
 extern "C" fn panel_action(action: u8) {
     let Some(app) = APP.get() else { return };
     match action {
-        b'V' => super::macos_events::event(b'V'),
+        b'V' | b'P' | b'R' => super::macos_events::event(action),
         b'O' => super::show_window(app),
         b'K' => super::macos_events::event(b'K'),
         b'S' => super::quit::begin(app),
@@ -136,6 +136,7 @@ pub(super) struct Report {
     rows: [String; 4],
     details: Option<[String; 4]>,
     can_lock: bool,
+    store: Option<(String, bool, Option<u64>)>,
     vpn_note: &'static str,
     vpn_action: Option<&'static str>,
     generation: usize,
@@ -148,6 +149,7 @@ impl Report {
             badge,
             generation: GENERATION.load(Ordering::SeqCst),
             can_lock: false,
+            store: None,
             vpn_note: "",
             vpn_action: None,
             details: None,
@@ -201,6 +203,32 @@ impl Report {
                 .filter(|n| (0.0..100_000.0).contains(n))
                 .map(|v| format!("{v:.1}%"))
                 .unwrap_or("—".into());
+            let store = &data["store"];
+            if let Some(paused) = store["paused"].as_bool() {
+                let pct = store["pct"].as_u64().filter(|v| *v <= 1000);
+                let label = if paused {
+                    text("Pausa", "Paused")
+                } else if data["vpn"] == "blocked" {
+                    "VPN"
+                } else if store["done"] == true {
+                    text("Al día", "Synced")
+                } else {
+                    text("Filtros", "Filters")
+                };
+                let progress = pct
+                    .map(|v| format!(" {:.1}%", v as f64 / 10.))
+                    .unwrap_or_default();
+                let speed = if paused || store["done"] == true || data["vpn"] == "blocked" {
+                    String::new()
+                } else {
+                    format!(" · {}/s", bytes(&store["rate"]))
+                };
+                report.store = Some((
+                    format!("{label}{progress} · {}{speed}", bytes(&store["bytes"])),
+                    paused,
+                    pct,
+                ));
+            }
             report.details = Some([
                 format!("{} · {height}", text("Bloque", "Block")),
                 format!("{peers} {}   {flags}", text("nodos", "peers")),
@@ -327,7 +355,7 @@ impl Report {
             .collect::<Vec<_>>();
         let data = serde_json::json!({
             "en": self.english, "can_lock": self.can_lock, "badge": badge,
-            "vpn_note":self.vpn_note, "vpn_action":self.vpn_action, "details": self.details.is_some(), "labels": labels,
+            "store":self.store,"version":env!("CARGO_PKG_VERSION"),"vpn_note":self.vpn_note, "vpn_action":self.vpn_action, "details": self.details.is_some(), "labels": labels,
         });
         if let Ok(json) = CString::new(data.to_string()) {
             // SAFETY: mini.m copies this JSON synchronously. No untrusted
@@ -491,6 +519,21 @@ impl Tray {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn filter_controls_require_visible_details() {
+        let mut sample = serde_json::json!({"state":"syncing","discreet":false,
+          "store":{"paused":true,"pct":752,"bytes":1000000,"rate":42}});
+        let report = Report::parse(&sample.to_string()).unwrap();
+        let (label, paused, pct) = report.store.unwrap();
+        assert!(paused && label.contains("75.2%") && !label.contains("/s"));
+        assert_eq!(pct, Some(752));
+        sample["discreet"] = true.into();
+        assert!(Report::parse(&sample.to_string()).unwrap().store.is_none());
+        sample["state"] = "locked".into();
+        sample["discreet"] = false.into();
+        assert!(Report::parse(&sample.to_string()).unwrap().store.is_none());
+    }
 
     #[test]
     fn small_panel_exposes_only_approved_data_and_respects_privacy() {

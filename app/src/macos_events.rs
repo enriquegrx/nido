@@ -56,6 +56,7 @@ fn alert(line: &str) -> Option<(u8, u8)> {
         "update" => 5,
         "receipt" => 6,
         "ready" => 7,
+        "filters" => 8,
         _ => return None,
     };
     Some((kind, language))

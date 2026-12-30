@@ -1599,6 +1599,27 @@ pub async fn dispatch(
             }
             Ok(filter_store_info(state))
         }
+        // Nido's own: pause (`true`) or resume (`false`) the filter download for this session,
+        // keeping every filter stored as it is. Without a parameter it pauses.
+        "setfilterpause" => {
+            let Some(control) = &state.filter_store else {
+                return Err(RpcError::new(
+                    -8,
+                    "Nido runs without --data-dir: there is no filter store",
+                ));
+            };
+            let paused = match params.get(0) {
+                None => true,
+                Some(v) => v
+                    .as_bool()
+                    .ok_or_else(|| RpcError::new(-8, "Expected true or false"))?,
+            };
+            control
+                .set_paused(paused)
+                .await
+                .map_err(|_| RpcError::new(-8, "The filter store is off"))?;
+            Ok(filter_store_info(state))
+        }
         "getwalletinfo" => {
             let w = require_wallet(state, wallet)?;
             let engs = engines(state).await;
@@ -6064,18 +6085,85 @@ mod tests {
         let off = dispatch(&s, None, "getfilterstoreinfo", &json!([]))
             .await
             .unwrap();
-        assert_eq!(off, json!({"enabled": false, "available": true}));
+        assert_eq!(
+            (&off["enabled"], &off["available"], &off["paused"]),
+            (&json!(false), &json!(true), &json!(false))
+        );
+        assert!(off.get("free_bytes").is_some());
         let on = dispatch(&s, None, "setfilterstore", &json!([true, 709_632]))
             .await
             .unwrap();
         assert_eq!(
-            (on["enabled"].clone(), on["from"].clone()),
-            (json!(true), json!(709_632))
+            (
+                on["enabled"].clone(),
+                on["from"].clone(),
+                on["paused"].clone()
+            ),
+            (json!(true), json!(709_632), json!(false))
         );
         let off = dispatch(&s, None, "setfilterstore", &json!([false]))
             .await
             .unwrap();
-        assert_eq!(off, json!({"enabled": false, "available": true}));
+        assert_eq!(
+            (&off["enabled"], &off["available"]),
+            (&json!(false), &json!(true))
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn the_filter_download_is_paused_and_resumed_over_rpc() {
+        let without = dispatch(&state(), None, "setfilterpause", &json!([true]))
+            .await
+            .unwrap_err();
+        assert_eq!(without.code, -8);
+
+        let dir = std::env::temp_dir().join(format!("nido-pausestore-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let mut s = state();
+        let config = crate::scanner::NodeConfig::new(
+            Network::Regtest,
+            s.peer_book.clone(),
+            None,
+            None,
+            None,
+        );
+        s.filter_store = Some(crate::filter_store::Control::new(&dir, config));
+        let off = dispatch(&s, None, "setfilterpause", &json!([true]))
+            .await
+            .unwrap_err();
+        assert_eq!(off.code, -8, "nothing to pause while the store is off");
+        let bad = dispatch(&s, None, "setfilterpause", &json!(["yes"]))
+            .await
+            .unwrap_err();
+        assert_eq!(bad.code, -8);
+
+        dispatch(&s, None, "setfilterstore", &json!([true, 100]))
+            .await
+            .unwrap();
+        let paused = dispatch(&s, None, "setfilterpause", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(
+            (&paused["enabled"], &paused["paused"], &paused["from"]),
+            (&json!(true), &json!(true), &json!(100))
+        );
+        assert_eq!(paused["progress"]["phase"], json!("paused"));
+        let info = dispatch(&s, None, "getfilterstoreinfo", &json!([]))
+            .await
+            .unwrap();
+        assert_eq!(info["paused"], json!(true));
+        assert!(info.get("free_bytes").is_some());
+        let resumed = dispatch(&s, None, "setfilterpause", &json!([false]))
+            .await
+            .unwrap();
+        assert_eq!(
+            (&resumed["enabled"], &resumed["paused"]),
+            (&json!(true), &json!(false))
+        );
+        dispatch(&s, None, "setfilterstore", &json!([false]))
+            .await
+            .unwrap();
         let _ = std::fs::remove_dir_all(&dir);
     }
 

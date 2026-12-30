@@ -205,6 +205,14 @@ button:disabled { cursor: default; }
 .peer-row .transport b { color: var(--fg-dim); font: 11px var(--mono); }
 .peer-role { color: var(--cyan); }
 .peer-overview { border-top: 1px solid var(--line); padding: 12px 0 0; color: var(--fg-dim); font-size: 13px; }
+ .trend176{display:flex;align-items:end;gap:2px;height:20px;overflow:hidden;margin-top:5px}
+.trend176 i{flex:1;background:var(--cyan);border-radius:2px;opacity:.73}
+.steps176{display:grid;grid-template-columns:repeat(3,1fr);gap:6px;margin:6px 0}
+.steps176 span{border-top:3px solid var(--line);padding-top:5px;font-size:12px}
+.steps176 .current{border-color:var(--accent);font-weight:650}
+.steps176 .ok{border-color:currentColor}
+@media(prefers-reduced-motion:no-preference){.d-metric,.filter-progress .meter i{transition:background .18s,width .35s}}
+@media(max-width:760px){.d-metric{padding:9px 10px}.d-metric b{font-size:17px}.trend176{height:12px}.steps176 span{font-size:11px}}
 .filter-progress { display:grid; gap:5px; margin:4px 0 14px; padding:12px; background:var(--bg-light); border-radius:10px; font-size:13px; font-variant-numeric:tabular-nums; }
 .filter-progress .meter { margin:4px 0; background:var(--line); }
 .peer-overview .meter { height: 4px; margin: 8px 0; }
@@ -4156,7 +4164,40 @@ function renderVpn(vpn = view.peers?.vpn) {
 }
 
 // The filter node has its own header chain. Never use global traffic as its rate.
+// Short, in-memory history. Never include wallet values or persist samples.
+const history176 = new Map();
+function trend176(parent, key, value, label) {
+  if (dim12() || !Number.isFinite(value)) { history176.delete(key); return; }
+  const data = history176.get(key) || [];
+  const now = Date.now();
+  if (!data.length || now-data.at(-1).time >= 2000) data.push({time:now,value});
+  while(data.length && data[0].time < now-120000) data.shift();
+  history176.set(key,data);
+  if(data.length < 2)return;
+  const values=data.map(p=>p.value);
+  const low=key===0?Math.min(...values):0, high=Math.max(...values);
+  const chart=el("div","trend176");
+  chart.setAttribute("role","img");
+  chart.setAttribute("aria-label",label);
+  chart.title=label;
+  for(const n of values){
+    const bar=el("i");
+    bar.style.height=Math.max(8,100*(n-low)/(high-low||1))+"%";
+    chart.append(bar);
+  }
+  parent.append(chart);
+}
+let pauseBusy176=false;
+async function pause176(paused){
+  if(pauseBusy176)return;
+  pauseBusy176=true;
+  try { await rpc("setfilterpause",[paused]); }
+  catch(e){toast(e.message,true);}
+  finally{pauseBusy176=false;refresh();}
+}
 function filterProgress(f, chain, blocked) {
+  const manual = !!f.paused;
+  blocked = blocked || manual;
   const p = f.progress || {};
   const height = p.height == null ? "" : " · " + num(p.height);
   const genesis = f.from === 0;
@@ -4176,11 +4217,17 @@ function filterProgress(f, chain, blocked) {
     retry: tx12("Reconectando el nodo de filtros","Reconnecting the filter node"),
     synced: tx12("Esperando confirmación de la altura actual","Waiting for current height confirmation"),
   };
-  const title = blocked ? tx12("En pausa · esperando la VPN","Paused · waiting for VPN")
+  const title = manual ? tx12("Descarga pausada · se reanudará al abrir NIDO ++","Download paused · resumes on next launch") : blocked ? tx12("En pausa · esperando la VPN","Paused · waiting for VPN")
     : synced ? tx12("Filtros al día","Filters up to date")
     : phases[p.phase] || tx12("Esperando información del nodo","Waiting for node status");
   const box = el("div", "filter-progress");
   box.append(el("strong", synced ? "ok" : blocked ? "warn" : "", title));
+  const steps=el("div","steps176");
+  const phase=synced?3:({headers:0,filter_headers:1,writing:2,checking:2,synced:2})[p.phase]??-1;
+  [tx12("Cabeceras","Headers"),tx12("Verificación","Verification"),tx12("Guardado","Storage")].forEach((name,i)=>{
+    steps.append(el("span",phase>i?"ok":phase===i?"current":"label",name));
+  });
+  box.append(steps);
   if (total && count && chain.header_status === "synced" && count <= total) {
     const pct = 100 * count / total;
     const label = pct < 0.1 ? "<0,1" : (Math.floor(pct * 10) / 10).toLocaleString(LOCALE);
@@ -4196,6 +4243,14 @@ function filterProgress(f, chain, blocked) {
     box.append(el("div","label",line.join("   ·   ")));
     if (!synced && !blocked && p.idle_secs >= 60)
       box.append(el("div","warn",tx12("Sin avance registrado desde hace ","No recorded progress for ") + duration(p.idle_secs)));
+  }
+  if(!blocked && !synced && p.phase==="writing")
+    trend176(box,"rate",p.bytes_per_sec,tx12("Velocidad de escritura · últimos 2 min","Write speed · last 2 min"));
+  if(!manual && !synced && (blocked || p.idle_secs>=60 || p.phase==="retry")){
+    const diag=el("button","key",tx12("Ver diagnóstico","View diagnostics"));
+    diag.onclick=()=>{setWorkspace(5);$("d-test").click();};
+    diag.disabled=!!dim12();
+    box.append(diag);
   }
   return box;
 }
@@ -4251,10 +4306,16 @@ function renderNido() {
 
   const f = view.filters;
   box = setting("filters", "filtros compactos", f?.enabled ? bytes(f.filter_bytes || 0) : "");
+  if(Number.isFinite(f?.free_bytes)){
+    const low=f.free_bytes<2*1024**3;
+    box.append(el("p",low?"warn":"label",(low?tx12("Poco espacio libre · ","Low disk space · "):tx12("Espacio libre · ","Free disk space · "))+bytes(f.free_bytes)));
+  }
   if (f?.changing) {
     box.append(el("div","label",tx12("Actualizando el almacén…","Updating filter store…")));
   } else if (!f?.available) {
     box.append(el("div", "label", t("Hace falta --data-dir para guardarlos.")));
+  } else if (f.open_error) {
+    box.append(el("p","warn",tx12("No se pudo abrir el almacén. Revisa los archivos y permisos antes de reiniciar.","Cannot open filter store. Check files and permissions before restarting.")));
   } else if (!f.enabled) {
     box.append(el("p", "label",
       t("Guardar los filtros en disco hace que una wallet nueva se escanee aquí mismo: solo se bajan sus bloques, no los filtros otra vez.")));
@@ -4278,8 +4339,14 @@ function renderNido() {
     off.onclick = () => {
       ask(t("Se borrarán {b} de filtros.", { b: bytes(f.filter_bytes || 0) }), t("borrarlos")).then((yes) => { if (yes) switchStore(false); });
     };
-    box.append(filterProgress(f,c,view.peers?.vpn?.blocked), kv2, el("div", "choices", undefined));
-    box.lastChild.append(off);
+    const pause=el("button","key",f.paused?tx12("Reanudar descarga","Resume download"):tx12("Pausar sin borrar","Pause without deleting"));
+    pause.disabled=pauseBusy176;
+    pause.onclick=()=>pause176(!f.paused);
+    const remove=el("details");
+    remove.id="filter-delete";
+    remove.open=!!$(remove.id)?.open;
+    remove.append(el("summary","warn",tx12("Eliminar datos de filtros","Delete filter data")),off);
+    box.append(filterProgress(f,c,view.peers?.vpn?.blocked),pause,kv2,el("div","hr"),remove);
   }
 
   const app = view.app;
@@ -5610,7 +5677,7 @@ function renderControls(cfg, encrypted) {
   desktopUI.encrypted = encrypted;
   if (reset) { desktopUI.last = Date.now(); scheduleGuard(); }
   $("guard-summary").textContent = encrypted && cfg.minutes ? cfg.minutes + " min" : "macOS";
-  $("update-version").textContent = "v" + (view.app?.version || "1.7.5");
+  $("update-version").textContent = "v" + (view.app?.version || "1.7.6");
   if (desktopUI.changing) return;
   $("pref-touch").disabled = !encrypted || (!cfg.touch_available && !cfg.touch);
   $("pref-autosleep").disabled = $("pref-minutes").disabled = $("lock-session").disabled = !encrypted;
@@ -5731,6 +5798,7 @@ const area12=()=>!dim12() && !!currentPeers();
 const worldPoints=world12[1];
 $("d-land").setAttribute("d",world12[0].map((row,y)=>row.map((x,i)=>i%2?"H"+(4*x)+"v4H"+(4*row[i-1])+"Z":"M"+(4*x)+" "+(4*y)).join("")).join(""));
 function clearSession12(){
+  history176.clear();
   if(view.app) delete view.app.electrum_close;
   renderClose171();
   pendingOnly16=false;$("pending16").hidden=true;$("reason16").textContent="";$("fill16").style.width="0%";
@@ -5996,6 +6064,7 @@ function renderOverview12(){
     let b=metrics.children[i];
     if(!b){b=el("button","d-metric");b.onclick=()=>setWorkspace(where);metrics.append(b);}
     b.replaceChildren(el("span","",label),el("b","",value),el("span","d-small",hint));
+    trend176(b,i,p?[view.chain.blocks,p.connected,synced,view.download?.bytes][i]:null,label+tx12(" · últimos 2 min"," · last 2 min"));
   });
   drawMap12(p,exit); route12(p,a,active);bottom12(p,h);healthReport12(p,h);
   $("d-test").disabled=!!dim12()||dash.busy;
@@ -6701,6 +6770,7 @@ function trails15(geo,p,frame,exit,hidden) {
   range.max=series.length;range.value=frame?series.indexOf(frame):series.length;range.disabled=series.length===0;
   $("live15").disabled=!frame;
   $("clock15").textContent=frame?new Date(frame.at).toLocaleTimeString(LOCALE):tx12("En vivo","Live");
+  $("time15").setAttribute("aria-valuetext",$("clock15").textContent);
   const vpn=frame?frame.vpn:p?.vpn?.state==="connected"&&!p?.vpn?.blocked;
   const x=385,y=320,all=[...geo.values()].reduce((s,c)=>s+c.peer+c.tor,0);
   for(const [code,row] of geo){

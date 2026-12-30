@@ -67,11 +67,11 @@ void nido_notice(uint8_t kind, uint8_t english) {
         NSArray<NSString *> *messages = english
             ? @[@"VPN connection lost.", @"VPN connection restored.", @"Tor is unavailable.",
                 @"No network peers connected.", @"Scan complete.", @"A verified update is ready.",
-                @"New confirmed receipt.", @"Your node is ready."]
+                @"New confirmed receipt.", @"Your node is ready.", @"Compact filters up to date."]
             : @[@"Se ha perdido la conexión VPN.", @"Se ha restablecido la conexión VPN.",
                 @"Tor no está disponible.", @"Se ha perdido la conexión con todos los nodos.",
                 @"Escaneo finalizado.", @"Hay una actualización verificada disponible.",
-                @"Nuevo ingreso confirmado.", @"Tu nodo está listo."];
+                @"Nuevo ingreso confirmado.", @"Tu nodo está listo.", @"Filtros compactos al día."];
         if (kind >= messages.count) return;
         UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
         content.title = @"NIDO ++";

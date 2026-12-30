@@ -288,6 +288,7 @@ pub(super) fn host_events(state: Weak<AppState>) -> std::sync::Arc<tokio::sync::
     if std::env::var_os("NIDO_MAC_EVENTS").is_none() {
         return wake;
     }
+    let runtime = tokio::runtime::Handle::current();
     operations::start(state.clone());
     let signal = wake.clone();
     std::thread::spawn(move || {
@@ -307,6 +308,20 @@ pub(super) fn host_events(state: Weak<AppState>) -> std::sync::Arc<tokio::sync::
                     }
                     if event == b'W' {
                         signal.notify_one();
+                    }
+                }
+                b'P' | b'R'
+                    if !state.locked()
+                        && !controls.window_locked(&state)
+                        && !crate::tray_status::discreet() =>
+                {
+                    if let Some(store) = &state.filter_store {
+                        let store = store.clone();
+                        let signal = signal.clone();
+                        runtime.spawn(async move {
+                            let _ = store.set_paused(event == b'P').await;
+                            signal.notify_one();
+                        });
                     }
                 }
                 b'V' if !state.locked()
