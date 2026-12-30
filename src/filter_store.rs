@@ -552,10 +552,13 @@ async fn follow(
                 p.set(Phase::Retry, None);
             }
             tracing::warn!(target: crate::logs::SAFE, "almacén de filtros: {e}; vuelvo a arrancar su nodo en {} s", RETRY_AFTER.as_secs());
+        } else {
+            // follow_once already consumed the stop signal. Only errors retry.
+            return;
         }
         tokio::select! {
             _ = tokio::time::sleep(RETRY_AFTER) => {}
-            _ = stop.changed() => {}
+            _ = stop.changed() => return,
         }
     }
 }
