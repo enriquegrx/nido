@@ -33,3 +33,7 @@ La [guía del canal firmado](actualizaciones-macos.md) explica cómo preparar la
 La ventana muestra una página local de NIDO ++ hasta que el servicio ha terminado de preparar la interfaz. La página de espera no recibe la clave ni el identificador de sesión. El formulario de desbloqueo aparece después de comprobar las cabeceras locales y preparar los servicios. Se conserva la validación del enlace y la prueba de trabajo de cada cabecera.
 
 Para medir exclusivamente la reapertura del índice con 100.000 cabeceras de regtest, ejecuta `cargo test --locked --bin neutrino measure_header_reload -- --ignored --nocapture`. La prueba genera un directorio temporal y no usa el perfil real.
+
+## NIDO ++ Connect en la 1.8.2
+
+[Instalación y prueba](../compat/electrum/CONNECT.md) del complemento opcional para cuentas de firma única de Electrum Qt 4.9.0. El código temporal caduca en 90 segundos. Comprueba la primera dirección antes de importar. Se mantienen los cambios de arranque de la 1.8.1.

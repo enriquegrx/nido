@@ -5,11 +5,13 @@
 <h1 align="center">NIDO ++</h1>
 
 <p align="center">
-  <strong>NIDO ++ 1.8.1 para Sparrow Wallet y Electrum</strong><br>
+  <strong>NIDO ++ 1.8.2 para Sparrow Wallet y Electrum</strong><br>
   Proyecto independiente basado en <a href="https://git.semillabitcoin.com/semillabitcoin/nido">NIDO</a> de <a href="https://semillabitcoin.com">Semilla Bitcoin</a> · <a href="README.en.md">English</a>
 </p>
 
 ---
+
+[NIDO ++ Connect para Electrum 4.9.0](compat/electrum/CONNECT.md) · Complemento opcional en pruebas para macOS. El emparejamiento manual sigue disponible.
 
 ## Versión de desarrollo para macOS
 

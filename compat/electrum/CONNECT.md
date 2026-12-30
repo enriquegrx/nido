@@ -1,6 +1,14 @@
-# NIDO ++ Connect 0.1.0 · Ensayo para macOS
+# NIDO ++ Connect 0.1.0 · Beta para macOS · NIDO ++ 1.8.2
 
-Complemento experimental de NIDO ++ (derivado de NIDO) para Electrum Qt 4.9.0. Es independiente del parche de regtest de esta carpeta. No se distribuye con la 1.8.1. Probado con Electrum Qt desde las fuentes oficiales en un perfil temporal de regtest. Usar solo cuentas ficticias.
+Complemento experimental de NIDO ++ (derivado de NIDO) para Electrum Qt 4.9.0. Es independiente del parche de regtest de esta carpeta. Se entrega por separado para NIDO ++ 1.8.2. Probado con Electrum Qt desde las fuentes oficiales en un perfil temporal de regtest. Usar solo cuentas ficticias.
+
+## Instalación en Electrum Qt 4.9.0
+
+Descarga el ZIP de Connect de la entrega de NIDO ++ y verifica su SHA-256 antes de instalarlo. Un complemento se ejecuta con acceso a la cartera. Revisa el código y utiliza únicamente el archivo de confianza.
+
+En Electrum abre Herramientas → Complementos → Añadir. La primera vez, Electrum puede solicitar crear una contraseña para autorizar complementos e instalar una clave pública con permisos de administrador. Hazlo desde Electrum, conserva esa contraseña por separado y vuelve a pulsar Añadir. Elige el ZIP de Connect sin descomprimir, revisa el nombre y la versión 0.1.0, autoriza la instalación y comprueba que esté activo. Si ya hay una clave configurada, utiliza su contraseña sin restablecerla.
+
+## Emparejamiento
 
 1. Activa el servidor Electrum y abre «Añadir cartera de Electrum» en NIDO ++. Selecciona «NIDO ++ Connect».
 2. En la ventana de la cuenta de Electrum, abre Herramientas → NIDO ++ Connect. Usa exclusivamente el código que acaba de mostrar tu propia aplicación. No lo compartas. Si usas el portapapeles, ten en cuenta su historial y sincronización.
