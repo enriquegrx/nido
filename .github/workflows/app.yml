@@ -44,22 +44,22 @@ jobs:
           lipo -create -output app/binaries/nido-universal-apple-darwin \
             target/aarch64-apple-darwin/release/neutrino \
             target/x86_64-apple-darwin/release/neutrino
-      - name: Build Nido.app and the .dmg
+      - name: Build NIDO ++.app and the .dmg
         working-directory: app
         run: npx --yes "$TAURI_CLI" build --ci --target universal-apple-darwin --bundles app,dmg -- --locked
       - name: Verify the Rust locks used for the desktop bundle
         run: git diff --exit-code HEAD -- Cargo.lock app/Cargo.lock
       - name: Open the app, quit it, open it again and shut Nido down from its RPC
         run: |
-          app=$(ls -d app/target/universal-apple-darwin/release/bundle/macos/Nido.app)
+          app=$(ls -d app/target/universal-apple-darwin/release/bundle/macos/"NIDO ++.app")
           codesign --verify --deep "$app"
           ls "$app/Contents/MacOS"
           # rpc <port> <method> [params]
           # A fresh install has its own random password, kept in the app's folder.
           case "$RUNNER_OS" in
-            macOS) clave="$HOME/Library/Application Support/Nido/clave" ;;
-            Windows) clave="$(cygpath "$LOCALAPPDATA")/Nido/clave" ;;
-            *) clave="${XDG_DATA_HOME:-$HOME/.local/share}/nido/clave" ;;
+            macOS) clave="$HOME/Library/Application Support/NIDO ++/clave" ;;
+            Windows) clave="$(cygpath "$LOCALAPPDATA")/NIDO ++/clave" ;;
+            *) clave="${XDG_DATA_HOME:-$HOME/.local/share}/nidoplusplus/clave" ;;
           esac
           rpc() {
             for i in $(seq 300); do [ -s "$clave" ] && break; sleep 0.2; done
@@ -74,56 +74,56 @@ jobs:
           }
           # Switching network restarts Nido on the other one, and the app stays.
           open "$app"
-          rpc 8335 getblockchaininfo | grep -q '"chain":"mainnet"'
-          rpc 8335 setnetwork '["signet"]'
-          rpc 38335 getblockchaininfo | grep -q '"chain":"signet"'
+          rpc 8337 getblockchaininfo | grep -q '"chain":"mainnet"'
+          rpc 8337 setnetwork '["signet"]'
+          rpc 38337 getblockchaininfo | grep -q '"chain":"signet"'
           pgrep -lx nido-app
-          rpc 38335 setnetwork '["mainnet"]'
-          rpc 8335 getblockchaininfo | grep -q '"chain":"mainnet"'
+          rpc 38337 setnetwork '["mainnet"]'
+          rpc 8337 getblockchaininfo | grep -q '"chain":"mainnet"'
           # Encrypted wallets: nothing of them stays plain, and switching network does not ask
           # for the password again.
-          data="$HOME/Library/Application Support/Nido"
+          data="$HOME/Library/Application Support/NIDO ++"
           # Without a password, the app's window offers one.
-          rpc 8335 getappinfo | grep -q '"offerpassword":true'
-          rpc 8335 createwallet '["cormorant"]'
-          rpc 8335 setwalletspassword '["secreta"]' | grep -q '"encrypted":true'
-          rpc 8335 setnetwork '["signet"]'
-          rpc 38335 getappinfo | grep -q '"locked":false'
-          rpc 38335 setnetwork '["mainnet"]'
-          rpc 8335 listwallets | grep -q cormorant
+          rpc 8337 getappinfo | grep -q '"offerpassword":true'
+          rpc 8337 createwallet '["cormorant"]'
+          rpc 8337 setwalletspassword '["secreta"]' | grep -q '"encrypted":true'
+          rpc 8337 setnetwork '["signet"]'
+          rpc 38337 getappinfo | grep -q '"locked":false'
+          rpc 38337 setnetwork '["mainnet"]'
+          rpc 8337 listwallets | grep -q cormorant
           if grep -rq cormorant "$data"; then echo "wallets left plain"; exit 1; fi
           # The log goes on, with nothing of the wallets (the grep above covers it too).
           grep -q "listwallets -> ok" "$data/mainnet/nido.log"
           # Quitting the app shuts Nido down.
-          osascript -e 'quit app "Nido"'
+          osascript -e 'quit app "NIDO ++"'
           gone
           # Opened again, it asks for the password; Sparrow is told it is locked.
           open "$app"
-          rpc 8335 getappinfo | grep -q '"locked":true'
-          rpc 8335 listwallets | grep -q '"code":-28'
-          rpc 8335 unlockwallets '["secreta"]' | grep -q '"result":true'
-          rpc 8335 listwallets | grep -q cormorant
+          rpc 8337 getappinfo | grep -q '"locked":true'
+          rpc 8337 listwallets | grep -q '"code":-28'
+          rpc 8337 unlockwallets '["secreta"]' | grep -q '"result":true'
+          rpc 8337 listwallets | grep -q cormorant
           # Closing the window (Cmd+W) leaves Nido running; it needs accessibility for keystrokes.
-          if osascript -e 'tell application "Nido" to activate' -e 'delay 1' \
+          if osascript -e 'tell application "NIDO ++" to activate' -e 'delay 1' \
               -e 'tell application "System Events" to keystroke "w" using command down'; then
             sleep 2
             pgrep -x nido-app
-            rpc 8335 getappinfo | grep -q '"network":"mainnet"'
-            osascript -e 'quit app "Nido"'
+            rpc 8337 getappinfo | grep -q '"network":"mainnet"'
+            osascript -e 'quit app "NIDO ++"'
             gone
             open "$app"
           else
             echo "::warning::Cmd+W not sent (no accessibility on this runner)"
           fi
           # Shutting Nido down (its interface's button) closes the app, locked too.
-          rpc 8335 getappinfo | grep -q '"network":"mainnet"'
-          rpc 8335 stop
+          rpc 8337 getappinfo | grep -q '"network":"mainnet"'
+          rpc 8337 stop
           gone
           ls -R "$data"
       - name: Verify live Tor with the macOS app sidecar
         timeout-minutes: 20
         env:
-          NEUTRINO_BIN: app/target/universal-apple-darwin/release/bundle/macos/Nido.app/Contents/MacOS/nido
+          NEUTRINO_BIN: app/target/universal-apple-darwin/release/bundle/macos/NIDO ++.app/Contents/MacOS/nido
         run: bash scripts/test-tor-live.sh
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
@@ -163,9 +163,9 @@ jobs:
           # rpc <port> <method> [params]
           # A fresh install has its own random password, kept in the app's folder.
           case "$RUNNER_OS" in
-            macOS) clave="$HOME/Library/Application Support/Nido/clave" ;;
-            Windows) clave="$(cygpath "$LOCALAPPDATA")/Nido/clave" ;;
-            *) clave="${XDG_DATA_HOME:-$HOME/.local/share}/nido/clave" ;;
+            macOS) clave="$HOME/Library/Application Support/NIDO ++/clave" ;;
+            Windows) clave="$(cygpath "$LOCALAPPDATA")/NIDO ++/clave" ;;
+            *) clave="${XDG_DATA_HOME:-$HOME/.local/share}/nidoplusplus/clave" ;;
           esac
           rpc() {
             for i in $(seq 300); do [ -s "$clave" ] && break; sleep 0.2; done
@@ -175,14 +175,14 @@ jobs:
               http://127.0.0.1:$1/
           }
           running() { tasklist //FI "IMAGENAME eq $1" | grep -qi "$1"; }
-          rpc 8335 getblockchaininfo | grep -q '"chain":"mainnet"'
+          rpc 8337 getblockchaininfo | grep -q '"chain":"mainnet"'
           running nido-app.exe
           # Switching network restarts Nido on the other one, and the app stays.
-          rpc 8335 setnetwork '["signet"]'
-          rpc 38335 getblockchaininfo | grep -q '"chain":"signet"'
+          rpc 8337 setnetwork '["signet"]'
+          rpc 38337 getblockchaininfo | grep -q '"chain":"signet"'
           running nido-app.exe
-          rpc 38335 setnetwork '["mainnet"]'
-          rpc 8335 getblockchaininfo | grep -q '"chain":"mainnet"'
+          rpc 38337 setnetwork '["mainnet"]'
+          rpc 8337 getblockchaininfo | grep -q '"chain":"mainnet"'
           gone() {
             for i in $(seq 30); do running nido.exe || running nido-app.exe || return 0; sleep 1; done
             tasklist; return 1
@@ -190,29 +190,29 @@ jobs:
           # Encrypted wallets: nothing of them stays plain, and switching network does not ask
           # for the password again.
           # Without a password, the app's window offers one.
-          rpc 8335 getappinfo | grep -q '"offerpassword":true'
-          rpc 8335 createwallet '["cormorant"]'
-          rpc 8335 setwalletspassword '["secreta"]' | grep -q '"encrypted":true'
-          rpc 8335 setnetwork '["signet"]'
-          rpc 38335 getappinfo | grep -q '"locked":false'
-          rpc 38335 setnetwork '["mainnet"]'
-          rpc 8335 listwallets | grep -q cormorant
-          if grep -rq cormorant "$LOCALAPPDATA/Nido"; then echo "wallets left plain"; exit 1; fi
+          rpc 8337 getappinfo | grep -q '"offerpassword":true'
+          rpc 8337 createwallet '["cormorant"]'
+          rpc 8337 setwalletspassword '["secreta"]' | grep -q '"encrypted":true'
+          rpc 8337 setnetwork '["signet"]'
+          rpc 38337 getappinfo | grep -q '"locked":false'
+          rpc 38337 setnetwork '["mainnet"]'
+          rpc 8337 listwallets | grep -q cormorant
+          if grep -rq cormorant "$LOCALAPPDATA/NIDO ++"; then echo "wallets left plain"; exit 1; fi
           # The log goes on, with nothing of the wallets (the grep above covers it too).
-          grep -q "listwallets -> ok" "$LOCALAPPDATA/Nido/mainnet/nido.log"
+          grep -q "listwallets -> ok" "$LOCALAPPDATA/NIDO ++/mainnet/nido.log"
           # Closing the window shuts Nido down.
           powershell -NoProfile -Command "(Get-Process nido-app).CloseMainWindow() | Out-Null"
           gone
           # Opened again, it asks for the password; Sparrow is told it is locked.
           app/target/release/nido-app.exe &
-          rpc 8335 getappinfo | grep -q '"locked":true'
-          rpc 8335 listwallets | grep -q '"code":-28'
-          rpc 8335 unlockwallets '["secreta"]' | grep -q '"result":true'
-          rpc 8335 listwallets | grep -q cormorant
+          rpc 8337 getappinfo | grep -q '"locked":true'
+          rpc 8337 listwallets | grep -q '"code":-28'
+          rpc 8337 unlockwallets '["secreta"]' | grep -q '"result":true'
+          rpc 8337 listwallets | grep -q cormorant
           # Shutting Nido down (its interface's button) closes the app.
-          rpc 8335 stop
+          rpc 8337 stop
           gone
-          ls -R "$LOCALAPPDATA/Nido"
+          ls -R "$LOCALAPPDATA/NIDO ++"
       - name: Verify live Tor with the Windows MSI sidecar
         shell: pwsh
         timeout-minutes: 20
@@ -279,7 +279,7 @@ jobs:
           sudo apt-get install -y "./$deb"
           ls -l /usr/bin/nido /usr/bin/nido-app
           entry=$(dpkg -L nido-desktop | grep '^/usr/share/applications/.*\.desktop$')
-          grep -q '^Name=Nido$' "$entry"
+          grep -q '^Name=NIDO ++$' "$entry"
           # The menu entry has its icon.
           icon=$(sed -n 's/^Icon=//p' "$entry")
           ls /usr/share/icons/hicolor/*/apps/"$icon".png
@@ -290,9 +290,9 @@ jobs:
           # rpc <port> <method> [params]
           # A fresh install has its own random password, kept in the app's folder.
           case "$RUNNER_OS" in
-            macOS) clave="$HOME/Library/Application Support/Nido/clave" ;;
-            Windows) clave="$(cygpath "$LOCALAPPDATA")/Nido/clave" ;;
-            *) clave="${XDG_DATA_HOME:-$HOME/.local/share}/nido/clave" ;;
+            macOS) clave="$HOME/Library/Application Support/NIDO ++/clave" ;;
+            Windows) clave="$(cygpath "$LOCALAPPDATA")/NIDO ++/clave" ;;
+            *) clave="${XDG_DATA_HOME:-$HOME/.local/share}/nidoplusplus/clave" ;;
           esac
           rpc() {
             for i in $(seq 300); do [ -s "$clave" ] && break; sleep 0.2; done
@@ -312,7 +312,7 @@ jobs:
           from Xlib import X, display, protocol
           d = display.Display()
           def find(w):
-              if w.get_wm_name() == "Nido" and "WM_DELETE_WINDOW" in [d.get_atom_name(a) for a in (w.get_wm_protocols() or [])]:
+              if w.get_wm_name() == "NIDO ++" and "WM_DELETE_WINDOW" in [d.get_atom_name(a) for a in (w.get_wm_protocols() or [])]:
                   return w
               for c in w.query_tree().children:
                   f = find(c)
@@ -330,32 +330,32 @@ jobs:
           d.flush()
           PY
           }
-          data="$HOME/.local/share/nido"
+          data="$HOME/.local/share/nidoplusplus"
           # The size of the interface, kept for every network: the window opens at it.
           mkdir -p "$data" && echo 1.5 > "$data/zoom"
           nido-app &
-          rpc 8335 getblockchaininfo | grep -q '"chain":"mainnet"'
+          rpc 8337 getblockchaininfo | grep -q '"chain":"mainnet"'
           pgrep -lx nido-app
-          rpc 8335 getappinfo | grep -q '"zoom":1.5'
+          rpc 8337 getappinfo | grep -q '"zoom":1.5'
           sleep 8
           import -window root zoom-150.png || true
-          rpc 8335 setzoom '[1]' | grep -q '"result":1'
+          rpc 8337 setzoom '[1]' | grep -q '"result":1'
           # Switching network restarts Nido on the other one, and the app stays.
-          rpc 8335 setnetwork '["signet"]'
-          rpc 38335 getblockchaininfo | grep -q '"chain":"signet"'
+          rpc 8337 setnetwork '["signet"]'
+          rpc 38337 getblockchaininfo | grep -q '"chain":"signet"'
           pgrep -lx nido-app
-          rpc 38335 setnetwork '["mainnet"]'
-          rpc 8335 getblockchaininfo | grep -q '"chain":"mainnet"'
+          rpc 38337 setnetwork '["mainnet"]'
+          rpc 8337 getblockchaininfo | grep -q '"chain":"mainnet"'
           # Encrypted wallets: nothing of them stays plain, and switching network does not ask
           # for the password again.
           # Without a password, the app's window offers one.
-          rpc 8335 getappinfo | grep -q '"offerpassword":true'
-          rpc 8335 createwallet '["cormorant"]'
-          rpc 8335 setwalletspassword '["secreta"]' | grep -q '"encrypted":true'
-          rpc 8335 setnetwork '["signet"]'
-          rpc 38335 getappinfo | grep -q '"locked":false'
-          rpc 38335 setnetwork '["mainnet"]'
-          rpc 8335 listwallets | grep -q cormorant
+          rpc 8337 getappinfo | grep -q '"offerpassword":true'
+          rpc 8337 createwallet '["cormorant"]'
+          rpc 8337 setwalletspassword '["secreta"]' | grep -q '"encrypted":true'
+          rpc 8337 setnetwork '["signet"]'
+          rpc 38337 getappinfo | grep -q '"locked":false'
+          rpc 38337 setnetwork '["mainnet"]'
+          rpc 8337 listwallets | grep -q cormorant
           if grep -rq cormorant "$data"; then echo "wallets left plain"; exit 1; fi
           # The log goes on, with nothing of the wallets (the grep above covers it too).
           grep -q "listwallets -> ok" "$data/mainnet/nido.log"
@@ -364,23 +364,23 @@ jobs:
           gone
           # Opened again, it asks for the password; Sparrow is told it is locked.
           nido-app &
-          rpc 8335 getappinfo | grep -q '"locked":true'
-          rpc 8335 listwallets | grep -q '"code":-28'
-          rpc 8335 unlockwallets '["secreta"]' | grep -q '"result":true'
-          rpc 8335 listwallets | grep -q cormorant
+          rpc 8337 getappinfo | grep -q '"locked":true'
+          rpc 8337 listwallets | grep -q '"code":-28'
+          rpc 8337 unlockwallets '["secreta"]' | grep -q '"result":true'
+          rpc 8337 listwallets | grep -q cormorant
           # Shutting Nido down (its interface's button) closes the app.
-          rpc 8335 stop
+          rpc 8337 stop
           gone
           # The AppImage runs the same app, on the same data.
           appimage=$(ls app/target/release/bundle/appimage/*.AppImage)
           chmod +x "$appimage"
           "$appimage" --appimage-extract-and-run &
-          rpc 8335 getappinfo | grep -q '"locked":true'
-          rpc 8335 stop
+          rpc 8337 getappinfo | grep -q '"locked":true'
+          rpc 8337 stop
           gone
           # Run as an AppImage, it added itself to the applications menu, with its icon.
-          grep -qF "Exec=\"$PWD/$appimage\"" ~/.local/share/applications/nido-appimage.desktop
-          test -s ~/.local/share/icons/hicolor/256x256/apps/nido-appimage.png
+          grep -qF "Exec=\"$PWD/$appimage\"" ~/.local/share/applications/nidoplusplus-appimage.desktop
+          test -s ~/.local/share/icons/hicolor/256x256/apps/nidoplusplus-appimage.png
           ls -R "$data"
       - name: Verify live Tor with the installed Linux deb sidecar
         timeout-minutes: 20

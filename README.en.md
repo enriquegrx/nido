@@ -2,54 +2,22 @@
   <img src="assets/nido-512.png" alt="Nido" width="160">
 </p>
 
-<h1 align="center">Nido</h1>
+<h1 align="center">NIDO ++</h1>
 
 <p align="center">
-  <strong>Nido 1.6.0 for Sparrow Wallet and Electrum.</strong><br>
-  A <a href="https://semillabitcoin.com">Semilla Bitcoin</a> project · <a href="README.md">Español</a>
+  <strong>NIDO ++ 1.7.0 for Sparrow Wallet and Electrum.</strong><br>
+  Independent fork based on <a href="https://git.semillabitcoin.com/semillabitcoin/nido">NIDO</a> by <a href="https://semillabitcoin.com">Semilla Bitcoin</a> · <a href="README.md">Español</a>
 </p>
 
 ---
 
-## Nido 1.6.0 · macOS contribution
+## macOS development preview
 
-Click the status to inspect pending wallets. Overview keeps the map and network path together. System links to VPN, clients and storage. Detailed traffic charts remain in Node.
+NIDO ++ connects Sparrow to a local Bitcoin light client. Select the network, copy the RPC settings from Connections to Sparrow and check the wallet scan in Overview. **Advanced** shows Explorer, Portfolio and System. Electrum pairing is optional.
 
-[1.5.1 changes](docs/nido-1.5.1.md) · Screenshots from 1.6.0.
+This build starts with a separate profile. Original NIDO releases and updates belong to Semilla Bitcoin. [Setup and compatibility in Spanish](docs/nido-1.7.md) · [Original MIT license](LICENSE)
 
-This development branch brings Sparrow and Electrum together on one Mac. The version identifies this contribution. Semilla Bitcoin publishes its own releases separately.
-
-![Nido overview with peer countries, Tor exits and client status](docs/imagenes/1.6/resumen.png)
-
-| View | Why it matters |
-|---|---|
-| **Overview · 5** | Distinguish client connectivity, header sync and wallet scans to investigate missing history. |
-| **Explorer · 6** | Inspect known transactions and block headers without sending a transaction ID to a public service. |
-| **Portfolio · 7** | Group accounts by device, count shared outputs once, browse the calendar and export CSV or Excel XML. |
-| **System · 8** | Check VPN and Tor, manage per-session protocol grants, check vaults and monitor resources. Fortress and protected startup are opt-in. |
-
-![Expanded peer and Tor exit map](docs/imagenes/1.6/mapa.png)
-
-*These images use simulated data. Routes are grouped by country and the origin is symbolic.*
-
-| Node · chain, traffic and peers | Wallets · balance and scan progress |
-| --- | --- |
-| [![Node and peer connections](docs/imagenes/1.6/nodo.png)](docs/imagenes/1.6/nodo.png) | [![Wallet history and scan status](docs/imagenes/1.6/wallets.png)](docs/imagenes/1.6/wallets.png) |
-
-[Seven screenshots, design rationale and testing instructions in Spanish](docs/nido-1.6.md)
-
-[Audit findings and changes on this branch (Spanish)](docs/revision-mejoras.md)
-
-Without a node of its own, Sparrow asks public servers and shows them your addresses and your
-transactions. Nido avoids that: it runs on your computer, Sparrow connects to it as if it were
-Bitcoin Core, and Nido finds your transactions on the Bitcoin network without telling anyone
-which ones are yours.
-
-Nido is not a full node: it neither downloads nor validates the whole chain. It is a bridge until
-you have your own, without giving up privacy.
-
-> **Beta.** Nido is under active development. Use it with small amounts and always keep your
-> seed: your keys live in Sparrow, not in Nido.
+![NIDO ++ overview with simulated data](docs/imagenes/1.7/resumen.png)
 
 ## How it works
 
@@ -80,32 +48,9 @@ you have your own, without giving up privacy.
 - Keep the filters on disk, so a new wallet is scanned without downloading them again.
 - Download an anonymous log to report bugs, without your wallets or your IP.
 
-## Install
+## Testing the desktop app
 
-Download the latest version from the
-[releases](https://git.semillabitcoin.com/semillabitcoin/nido/releases) page:
-
-| System | File |
-|---|---|
-| Linux | `.AppImage` (any distribution) or `.deb` (Debian, Ubuntu) |
-| Windows | `Nido_x.y.z_x64-setup.exe` |
-| macOS | `.dmg` (Apple Silicon and Intel) |
-
-The installers are not signed yet: Windows and macOS warn you the first time you open Nido. On
-macOS, open it with right-click → Open.
-
-Future GitHub release tags will include Rust inventories and a verifiable SHA-256 manifest. [Verify a distribution (Spanish)](docs/procedencia.md).
-
-### Debian service
-
-A fresh service installation listens on `127.0.0.1:8335` on mainnet. Wallet blocks
-and transaction broadcasts use built-in Tor. Headers and compact filters use direct
-connections. On upgrades with local settings, review `NIDO_LISTEN_PORT` and
-`NIDO_EXTRA_ARGS` in `/etc/default/nido`. Update Sparrow if you change the RPC port.
-
-Up to Semilla 0.1.3, the service used port 8332 without Tor. Upgrading replaces an unmodified
-`/etc/default/nido` with the new defaults. If you edited the file and choose to keep it when
-`dpkg` asks, compare it with `/etc/default/nido.dpkg-dist` before changing the port or enabling Tor.
+See [Build](#build). This is a source preview. Use simulated wallets on Signet. The legacy Debian service shares paths with NIDO and is outside this preview.
 
 ## Overview and diagnostics
 
@@ -140,9 +85,9 @@ Choose **Proton VPN** or **Mullvad VPN** and enable **Require selected VPN** to 
 
 | Network | Default port |
 |---|---|
-| mainnet | 8335 |
-| testnet4 | 48335 |
-| signet | 38335 |
+| mainnet | 8337 |
+| testnet4 | 48337 |
+| signet | 38337 |
 
 The ports differ from Bitcoin Core's, so both can run side by side.
 If another application or user session occupies the port, Nido Desktop picks an available one and remembers it for that network. In Sparrow, use the URL shown on the Connect screen.
@@ -160,7 +105,7 @@ the Bitcoin accounts you pair with Nido. Electrum holds the private keys and sig
 3. Select **Preview first address**. In Electrum’s **Addresses** tab, compare receiving address 0 of that account. If it matches, check the confirmation and select **Pair account and start scan**. Nido scans both the receiving and change branches. You can follow
    progress on desktop **1 → Wallets**. For an existing account, let the historical scan finish.
 4. In Electrum, open **Tools → Network → Server**, choose **Connect only to a single server**
-   and enter the address displayed by Nido, for example `127.0.0.1:50001:t` on mainnet.
+   and enter the address displayed by Nido, for example `127.0.0.1:50007:t` on mainnet.
    The `t` selects a local TCP connection. Sparrow uses a separate RPC port.
 
 The server supports deterministic single-signature Legacy, nested SegWit and native SegWit

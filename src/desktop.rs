@@ -1,5 +1,5 @@
 //! Nido as a desktop app: opening its interface in the default browser, and where it
-//! keeps its data when started from Nido.app or Nido.exe.
+//! keeps its data when started from NIDO ++.app or Nido.exe.
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -18,11 +18,11 @@ const CHOSEN_NETWORK: &str = "red";
 /// but never on it: someone trying Nido may have Core running on the same machine.
 pub fn default_port(network: &str) -> u16 {
     match network {
-        "mainnet" | "bitcoin" => 8335,
-        "testnet4" => 48335,
-        "signet" => 38335,
-        "testnet" | "testnet3" => 18335,
-        _ => 18445,
+        "mainnet" | "bitcoin" => 8337,
+        "testnet4" => 48337,
+        "signet" => 38337,
+        "testnet" | "testnet3" => 18337,
+        _ => 18447,
     }
 }
 
@@ -47,13 +47,13 @@ pub fn save_rpc_port(base: &Path, network: &str, port: u16) -> std::io::Result<(
 /// elsewhere. `env` reads an environment variable.
 pub fn base_dir(env: impl Fn(&str) -> Option<String>) -> Option<PathBuf> {
     Some(if cfg!(target_os = "macos") {
-        PathBuf::from(env("HOME")?).join("Library/Application Support/Nido")
+        PathBuf::from(env("HOME")?).join("Library/Application Support/NIDO ++")
     } else if cfg!(windows) {
-        PathBuf::from(env("LOCALAPPDATA")?).join("Nido")
+        PathBuf::from(env("LOCALAPPDATA")?).join("NIDO ++")
     } else {
         match env("XDG_DATA_HOME").filter(|d| !d.is_empty()) {
-            Some(d) => PathBuf::from(d).join("nido"),
-            None => PathBuf::from(env("HOME")?).join(".local/share/nido"),
+            Some(d) => PathBuf::from(d).join("nidoplusplus"),
+            None => PathBuf::from(env("HOME")?).join(".local/share/nidoplusplus"),
         }
     })
 }
@@ -204,7 +204,7 @@ pub fn persistent_base(root: &Path, env: impl Fn(&str) -> Option<String>) -> Opt
     if env("XDG_DATA_HOME").is_some_and(|d| !d.is_empty()) || !is_tails(root) {
         return None;
     }
-    let dir = persistent_folder(root, Path::new(&env("HOME")?))?.join("nido");
+    let dir = persistent_folder(root, Path::new(&env("HOME")?))?.join("nidoplusplus");
     dir.is_dir().then_some(dir)
 }
 
@@ -215,17 +215,17 @@ pub fn tails_storage(root: &Path, home: &Path, base: &Path) -> Option<TailsStora
     }
     let folder = persistent_folder(root, home);
     Some(match folder {
-        Some(f) if base == f.join("nido") => TailsStorage::Persistent,
+        Some(f) if base == f.join("nidoplusplus") => TailsStorage::Persistent,
         Some(f) => TailsStorage::Available(f),
         None => TailsStorage::Missing,
     })
 }
 
-/// Copy everything in `base` to `persistent`/nido. It is copied beside first and renamed at
+/// Copy everything in `base` to `persistent`/nidoplusplus. It is copied beside first and renamed at
 /// the end, so a copy cut halfway never becomes the folder the next start picks.
 pub fn move_into(base: &Path, persistent: &Path) -> std::io::Result<PathBuf> {
-    let target = persistent.join("nido");
-    let partial = persistent.join("nido.partial");
+    let target = persistent.join("nidoplusplus");
+    let partial = persistent.join("nidoplusplus.partial");
     let _ = std::fs::remove_dir_all(&partial);
     copy_tree(base, &partial)?;
     std::fs::rename(&partial, &target)?;
@@ -438,21 +438,24 @@ mod tests {
         if cfg!(target_os = "macos") {
             assert_eq!(
                 dir,
-                PathBuf::from("/home/ana/Library/Application Support/Nido/mainnet")
+                PathBuf::from("/home/ana/Library/Application Support/NIDO ++/mainnet")
             );
         } else if cfg!(windows) {
             assert_eq!(
                 dir,
                 PathBuf::from(r"C:\Users\ana\AppData\Local")
-                    .join("Nido")
+                    .join("NIDO ++")
                     .join("mainnet")
             );
         } else {
-            assert_eq!(dir, PathBuf::from("/home/ana/.local/share/nido/mainnet"));
+            assert_eq!(
+                dir,
+                PathBuf::from("/home/ana/.local/share/nidoplusplus/mainnet")
+            );
             let xdg = |k: &str| (k == "XDG_DATA_HOME").then(|| "/data".to_string());
             assert_eq!(
                 data_dir("signet", xdg).unwrap(),
-                PathBuf::from("/data/nido/signet")
+                PathBuf::from("/data/nidoplusplus/signet")
             );
         }
         assert_eq!(data_dir("mainnet", |_| None), None);
@@ -460,11 +463,11 @@ mod tests {
 
     #[test]
     fn each_network_has_its_own_port_never_one_of_cores() {
-        assert_eq!(default_port("mainnet"), 8335);
-        assert_eq!(default_port("testnet4"), 48335);
-        assert_eq!(default_port("signet"), 38335);
-        assert_eq!(default_port("testnet"), 18335);
-        assert_eq!(default_port("regtest"), 18445);
+        assert_eq!(default_port("mainnet"), 8337);
+        assert_eq!(default_port("testnet4"), 48337);
+        assert_eq!(default_port("signet"), 38337);
+        assert_eq!(default_port("testnet"), 18337);
+        assert_eq!(default_port("regtest"), 18447);
         let core = [
             8332, 48332, 38332, 18332, 18443, 8333, 48333, 38333, 18333, 18444,
         ];
@@ -584,7 +587,7 @@ mod tests {
     fn on_tails_the_persistent_folder_is_offered_and_used_once_nido_moved_there() {
         let (root, home) = tails_with("persist", true);
         let env = |k: &str| (k == "HOME").then(|| home.to_string_lossy().into_owned());
-        let ram = home.join(".local/share/nido");
+        let ram = home.join(".local/share/nidoplusplus");
         assert_eq!(persistent_base(&root, env), None, "not moved yet");
         assert_eq!(
             tails_storage(&root, &home, &ram),
@@ -603,10 +606,10 @@ mod tests {
             )
             .unwrap();
         }
-        std::fs::create_dir_all(home.join("Persistent/nido.partial/viejo")).unwrap();
+        std::fs::create_dir_all(home.join("Persistent/nidoplusplus.partial/viejo")).unwrap();
         let moved = move_into(&ram, &home.join("Persistent")).unwrap();
 
-        assert_eq!(moved, home.join("Persistent/nido"));
+        assert_eq!(moved, home.join("Persistent/nidoplusplus"));
         assert_eq!(
             std::fs::read_to_string(moved.join("rpc-password")).unwrap(),
             "secreto\n",
@@ -620,7 +623,7 @@ mod tests {
             !moved.join("viejo").exists(),
             "a copy cut halfway before is not mixed in"
         );
-        assert!(!home.join("Persistent/nido.partial").exists());
+        assert!(!home.join("Persistent/nidoplusplus.partial").exists());
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
@@ -652,11 +655,11 @@ mod tests {
     fn on_tails_without_a_persistent_folder_nido_says_its_data_goes_at_reboot() {
         let (root, home) = tails_with("ram", false);
         // A Persistent folder in memory, with the storage still locked, is not persistent.
-        std::fs::create_dir_all(home.join("Persistent/nido")).unwrap();
+        std::fs::create_dir_all(home.join("Persistent/nidoplusplus")).unwrap();
         let env = |k: &str| (k == "HOME").then(|| home.to_string_lossy().into_owned());
         assert_eq!(persistent_base(&root, env), None);
         assert_eq!(
-            tails_storage(&root, &home, &home.join(".local/share/nido")),
+            tails_storage(&root, &home, &home.join(".local/share/nidoplusplus")),
             Some(TailsStorage::Missing)
         );
         std::fs::remove_dir_all(&root).unwrap();
@@ -666,12 +669,12 @@ mod tests {
     fn outside_tails_nothing_changes_where_nido_keeps_its_data() {
         let root = root_with("no-tails", &[("etc/os-release", "ID=debian\n")]);
         let home = root.join("home/ana");
-        std::fs::create_dir_all(home.join("Persistent/nido")).unwrap();
+        std::fs::create_dir_all(home.join("Persistent/nidoplusplus")).unwrap();
         std::fs::create_dir_all(root.join("live/persistence/TailsData_unlocked")).unwrap();
         let env = |k: &str| (k == "HOME").then(|| home.to_string_lossy().into_owned());
         assert_eq!(persistent_base(&root, env), None);
         assert_eq!(
-            tails_storage(&root, &home, &home.join(".local/share/nido")),
+            tails_storage(&root, &home, &home.join(".local/share/nidoplusplus")),
             None
         );
         std::fs::remove_dir_all(&root).unwrap();

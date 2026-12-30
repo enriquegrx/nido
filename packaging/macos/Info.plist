@@ -3,11 +3,11 @@
 <plist version="1.0">
 <dict>
 	<key>CFBundleName</key>
-	<string>Nido</string>
+	<string>NIDO ++</string>
 	<key>CFBundleDisplayName</key>
-	<string>Nido</string>
+	<string>NIDO ++</string>
 	<key>CFBundleIdentifier</key>
-	<string>io.github.semillabitcoin.nido</string>
+	<string>io.github.enriquegrx.nidoplusplus</string>
 	<key>CFBundleExecutable</key>
 	<string>launch</string>
 	<key>CFBundleIconFile</key>

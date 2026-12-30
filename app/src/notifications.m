@@ -41,7 +41,7 @@ void nido_register_events(NidoEmit emit) {
         addObserverForName:@"com.apple.screenIsLocked" object:nil queue:nil
         usingBlock:^(__unused NSNotification *event) { emit('L'); }];
 
-    if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"io.github.semillabitcoin.nido"]) {
+    if ([NSBundle.mainBundle.bundleIdentifier isEqualToString:@"io.github.enriquegrx.nidoplusplus"]) {
         center = UNUserNotificationCenter.currentNotificationCenter;
         delegate = [[NidoAlertDelegate alloc] init];
         center.delegate = delegate;
@@ -74,7 +74,7 @@ void nido_notice(uint8_t kind, uint8_t english) {
                 @"Nuevo ingreso confirmado.", @"Tu nodo está listo."];
         if (kind >= messages.count) return;
         UNMutableNotificationContent *content = [[UNMutableNotificationContent alloc] init];
-        content.title = @"Nido";
+        content.title = @"NIDO ++";
         content.body = messages[kind];
         // Replace an earlier notice for the same topic. Never queue stale alerts.
         NSString *identifier = [NSString stringWithFormat:@"nido.%d", kind == 1 ? 0 : kind];

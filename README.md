@@ -2,54 +2,22 @@
   <img src="assets/nido-512.png" alt="Nido" width="160">
 </p>
 
-<h1 align="center">Nido</h1>
+<h1 align="center">NIDO ++</h1>
 
 <p align="center">
-  <strong>Nido 1.6.0 para Sparrow Wallet y Electrum</strong><br>
-  Un proyecto de <a href="https://semillabitcoin.com">Semilla Bitcoin</a> · <a href="README.en.md">English</a>
+  <strong>NIDO ++ 1.7.0 para Sparrow Wallet y Electrum</strong><br>
+  Proyecto independiente basado en <a href="https://git.semillabitcoin.com/semillabitcoin/nido">NIDO</a> de <a href="https://semillabitcoin.com">Semilla Bitcoin</a> · <a href="README.en.md">English</a>
 </p>
 
 ---
 
-## Nido 1.6.0 · Propuesta para macOS
+## Versión de desarrollo para macOS
 
-El estado abre las carteras pendientes. Resumen conserva el mapa y la ruta de red. Sistema enlaza a VPN, clientes y almacenamiento. El tráfico detallado queda en Nodo.
+NIDO ++ conecta Sparrow con un cliente ligero de Bitcoin en tu equipo. Elige la red, copia los datos RPC de Conexiones en Sparrow y comprueba el escaneo en Resumen. **Avanzado** añade Explorador, Patrimonio y Sistema. Electrum es opcional.
 
-[Cambios de la 1.5.1](docs/nido-1.5.1.md) · Capturas de la 1.6.0.
+Esta versión arranca con un perfil independiente. Semilla Bitcoin mantiene las publicaciones y actualizaciones de NIDO. [Primer inicio y compatibilidad](docs/nido-1.7.md) · [Licencia MIT original](LICENSE)
 
-Esta rama reúne mejoras para usar Sparrow y Electrum en el mismo Mac. La versión corresponde a esta propuesta de desarrollo. Las publicaciones oficiales de Semilla Bitcoin mantienen su propio calendario.
-
-![Panel de Nido con el mapa de peers, las salidas Tor y el estado de los clientes](docs/imagenes/1.6/resumen.png)
-
-| Vista | Qué resuelve |
-|---|---|
-| **Resumen · 5** | Distingue la conexión del cliente, la altura de la cadena y el escaneo de cada cuenta. Ayuda a identificar por qué falta historial. |
-| **Explorador · 6** | Consulta cabeceras y movimientos conocidos por el nodo sin enviar el TXID a un tercero. |
-| **Patrimonio · 7** | Agrupa cuentas por dispositivo y cuenta una sola vez cada salida compartida. Incluye calendario, avisos y exportación CSV o Excel XML. |
-| **Sistema · 8** | Reúne datos de la VPN, Tor, permisos por sesión, bóvedas y recursos. Fortaleza y el inicio protegido se activan expresamente. |
-
-![Mapa ampliado con países de los peers y salidas Tor](docs/imagenes/1.6/mapa.png)
-
-*Capturas con datos simulados. Las líneas representan agrupaciones por país. El origen es simbólico.*
-
-| Nodo · cadena, tráfico y peers | Carteras · saldo y escaneo por cartera |
-| --- | --- |
-| [![Red y conexiones del nodo](docs/imagenes/1.6/nodo.png)](docs/imagenes/1.6/nodo.png) | [![Historial y progreso de cada cartera](docs/imagenes/1.6/wallets.png)](docs/imagenes/1.6/wallets.png) |
-
-[Ver las siete capturas, el motivo de cada cambio y cómo probarlo](docs/nido-1.6.md)
-
-[Hallazgos y cambios de esta rama](docs/revision-mejoras.md)
-
-Sin un nodo propio, Sparrow consulta servidores públicos y les enseña tus direcciones y tus
-transacciones. Nido lo evita: corre en tu ordenador, Sparrow se conecta a él como si fuera un
-Bitcoin Core, y Nido busca tus transacciones en la red de Bitcoin sin decirle a nadie cuáles
-son tuyas.
-
-Nido no es un nodo completo: no descarga ni valida toda la cadena. Es un puente hasta que tengas
-el tuyo, sin sacrificar privacidad.
-
-> **Beta.** Nido está en desarrollo activo. Úsalo con cantidades pequeñas y guarda siempre tu
-> semilla: tus claves viven en Sparrow, no en Nido.
+![Resumen de NIDO ++ con datos simulados](docs/imagenes/1.7/resumen.png)
 
 ## Cómo funciona
 
@@ -80,34 +48,9 @@ el tuyo, sin sacrificar privacidad.
 - Guardar los filtros en disco para que una wallet nueva se escanee sin volver a descargarlos.
 - Descargar un registro anónimo para reportar fallos, sin tus wallets ni tu IP.
 
-## Instalar
+## Probar la aplicación
 
-Descarga la última versión desde la página de
-[versiones](https://git.semillabitcoin.com/semillabitcoin/nido/releases):
-
-| Sistema | Fichero |
-|---|---|
-| Linux | `.AppImage` (cualquier distribución) o `.deb` (Debian, Ubuntu) |
-| Windows | `Nido_x.y.z_x64-setup.exe` |
-| macOS | `.dmg` (Apple Silicon e Intel) |
-
-Los instaladores todavía no están firmados: Windows y macOS te avisarán la primera vez que lo
-abras. En macOS, abre Nido con clic derecho → Abrir.
-
-Los futuros tags de GitHub incluirán inventarios Rust y un manifiesto SHA-256 verificable. [Verificar una distribución](docs/procedencia.md).
-
-### Servicio Debian
-
-Una instalación nueva del paquete de servicio escucha en `127.0.0.1:8335` en mainnet.
-Usa Tor integrado para los bloques de las wallets y las transacciones. Las cabeceras y
-los filtros se descargan directamente. Si actualizas una instalación con ajustes propios,
-revisa `/etc/default/nido`, en particular `NIDO_LISTEN_PORT` y `NIDO_EXTRA_ARGS`.
-Si cambias el puerto, actualiza también la conexión de Sparrow.
-
-En las versiones de Semilla hasta la 0.1.3, el servicio usaba el puerto 8332 y funcionaba sin Tor.
-Si no has editado `/etc/default/nido`, al actualizar se aplican los valores nuevos. Si lo has
-modificado y eliges conservarlo cuando lo pregunte `dpkg`, puedes comparar tu configuración con
-`/etc/default/nido.dpkg-dist` antes de cambiar el puerto o activar Tor.
+Consulta [Compilar](#compilar). Esta entrega es de código fuente. Usa carteras simuladas en Signet. El servicio Debian heredado comparte rutas con NIDO y queda fuera de esta entrega.
 
 ## Resumen y diagnóstico
 
@@ -128,7 +71,7 @@ En **Conexiones → Configurar Electrum → Añadir otra cartera**, escribe un n
 
 En **Nodo → Ajustes de Nido → Inicio y seguridad** puedes configurar lo siguiente.
 
-- **Iniciar Nido oculto al entrar en macOS** registra un agente para tu sesión. Instala Nido en `/Applications/Nido.app`. La primera apertura de las carteras cifradas sigue pidiendo la contraseña. Revísalo en Ítems de inicio si macOS requiere autorización. Desactivar la opción conserva el proceso actual y retira el agente de los siguientes inicios.
+- **Iniciar Nido oculto al entrar en macOS** registra un agente para tu sesión. Instala Nido en `/Applications/NIDO ++.app`. La primera apertura de las carteras cifradas sigue pidiendo la contraseña. Revísalo en Ítems de inicio si macOS requiere autorización. Desactivar la opción conserva el proceso actual y retira el agente de los siguientes inicios.
 - **Bloquear por inactividad** protege la ventana tras 1, 3, 5, 10, 15 o 30 minutos, con 5 minutos por defecto si tienes contraseña. Puedes elegir Nunca o pulsar **Bloquear ahora**. Este bloqueo mantiene las carteras abiertas en el motor y permite las consultas de clientes autorizados. Para cerrar el motor elige **Apagar Nido** en la barra superior.
 - **Touch ID** sirve para reabrir la ventana durante esa sesión tras el primer desbloqueo con contraseña. La confirmación es local, voluntaria y explícita. No se guarda la contraseña. Si Touch ID no está disponible, utiliza la contraseña de las carteras.
 - **Ahorrar energía en segundo plano** reduce las consultas de la ventana oculta a una de estado cada 30 segundos. Una ventana bloqueada suspende las consultas. Los procesos de sincronización y el menú siguen en marcha.
@@ -150,7 +93,7 @@ El panel separa la actividad de los clientes del progreso de cada escaneo en **C
 
 En macOS, cerrar la ventana con la X deja Nido en la barra superior. El icono verde indica que está al día, el ámbar indica que está arrancando o sincronizando y el rojo señala una incidencia. El candado indica que Nido está bloqueado. Abre el menú para ver el motivo, volver a la ventana o elegir **Apagar Nido**. El servicio actualiza el menú cada seis segundos, incluso con la ventana oculta. Después de 24 segundos sin datos aparece «Sin respuesta».
 
-Para iniciar Nido en segundo plano al entrar en macOS, el agente de inicio del usuario puede ejecutar `/usr/bin/open -gj /Applications/Nido.app --args --start-hidden`. El icono permanece disponible. Si las carteras están cifradas, se mantienen bloqueadas hasta introducir la contraseña en la ventana de Nido. El inicio normal desde Finder sigue abriendo la ventana.
+Para iniciar Nido en segundo plano al entrar en macOS, el agente de inicio del usuario puede ejecutar `/usr/bin/open -gj "/Applications/NIDO ++.app" --args --start-hidden`. El icono permanece disponible. Si las carteras están cifradas, se mantienen bloqueadas hasta introducir la contraseña en la ventana de Nido. El inicio normal desde Finder sigue abriendo la ventana.
 
 **Nodo** muestra la altura y el estado de la cadena en la franja superior. La lista de conexiones incluye el país aproximado de cada IP cuando figura en la base local. Estos países también aparecen junto al número de peers en **Carteras → Estado de Nido**. Cambian al actualizarse las conexiones y se ocultan en la vista privada. Las banderas de Tor indican las salidas y se muestran por separado.
 
@@ -167,9 +110,9 @@ En el detalle de una cartera, **Reescanear todo** lleva la tecla **R** en un rec
 
 | Red | Puerto predeterminado |
 |---|---|
-| mainnet | 8335 |
-| testnet4 | 48335 |
-| signet | 38335 |
+| mainnet | 8337 |
+| testnet4 | 48337 |
+| signet | 38337 |
 
 Los puertos son distintos de los de Bitcoin Core para que los dos puedan convivir.
 Si otra aplicación o sesión de usuario ocupa el puerto, Nido de escritorio elige uno libre y lo recuerda para esa red. En Sparrow usa la URL que aparece en «Conexiones».
@@ -188,7 +131,7 @@ claves privadas y firma las transacciones.
 3. Pulsa **Verificar primera dirección**. En la pestaña **Direcciones** de Electrum, coteja la dirección de recepción del índice 0 de esa cuenta. Si coincide, marca la confirmación y pulsa **Emparejar cuenta e iniciar escaneo**. Nido escanea las ramas de recepción y cambio. Puedes consultar el
    progreso en el escritorio **1 → Carteras**. Para cuentas antiguas, espera a que termine el escaneo.
 4. En Electrum, abre **Herramientas → Red → Servidor**, selecciona **Conectar solo a un único
-   servidor** e introduce la dirección que muestra Nido, por ejemplo `127.0.0.1:50001:t` en
+   servidor** e introduce la dirección que muestra Nido, por ejemplo `127.0.0.1:50007:t` en
    mainnet. La `t` indica TCP local. El puerto es independiente del RPC de Sparrow.
 
 Se admiten cuentas deterministas de firma única Legacy, SegWit anidado y SegWit nativo. Las

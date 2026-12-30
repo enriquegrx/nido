@@ -37,11 +37,11 @@ pub struct Bridge {
 impl Bridge {
     pub fn new(network: Network, directory: Option<&Path>) -> Self {
         let port = match network {
-            Network::Bitcoin => 50001,
-            Network::Testnet => 51001,
-            Network::Testnet4 => 62001,
-            Network::Signet => 60601,
-            _ => 60001,
+            Network::Bitcoin => 50007,
+            Network::Testnet => 51007,
+            Network::Testnet4 => 62007,
+            Network::Signet => 60607,
+            _ => 60007,
         };
         Self {
             port,
@@ -350,23 +350,26 @@ impl<'a> Session<'a> {
             negotiate(args)?;
             self.negotiated = Some(Counted::new(&state.electrum.sessions));
             self.close = false;
-            return Ok(json!([concat!("Nido ", env!("CARGO_PKG_VERSION")), "1.4"]));
+            return Ok(json!([
+                concat!("NIDO ++ ", env!("CARGO_PKG_VERSION")),
+                "1.4"
+            ]));
         }
         if !args.is_array() {
             bail!("Expected positional parameters");
         }
         match method {
             "server.ping" => Ok(Value::Null),
-            "server.banner" => Ok(json!("Nido personal Electrum server")),
+            "server.banner" => Ok(json!("NIDO ++ · based on NIDO by Semilla Bitcoin")),
             "server.donation_address" => Ok(json!("")),
             "server.add_peer" => Ok(json!(false)),
             "server.peers.subscribe" | "mempool.get_fee_histogram" => Ok(json!([])),
             "server.features" => Ok(json!({
                 "genesis_hash": genesis_block(state.network_kind).block_hash(),
-                "nido_wait_v1":true,
+                "nido_wait_v1":state.network_kind == Network::Regtest,
                 "hosts": {"127.0.0.1":{"tcp_port":state.electrum.port}},
                 "protocol_min":"1.4", "protocol_max":"1.4", "hash_function":"sha256",
-                "server_version":concat!("Nido ",env!("CARGO_PKG_VERSION")), "pruning":Value::Null
+                "server_version":concat!("NIDO ++ ",env!("CARGO_PKG_VERSION")), "pruning":Value::Null
             })),
             "blockchain.relayfee" => Ok(json!(0.00001)),
             "blockchain.estimatefee" => {
@@ -512,7 +515,8 @@ impl<'a> Session<'a> {
                     self.pending.push(PendingSubscription {
                         hash: hash.to_owned(),
                         id: id.clone(),
-                        renewable: req["params"][1] == "nido_wait_v1",
+                        renewable: state.network_kind == Network::Regtest
+                            && req["params"][1] == "nido_wait_v1",
                         waiting: Some(Counted::new(&state.electrum.pending)),
                     });
                     return None;
@@ -559,10 +563,17 @@ impl<'a> Session<'a> {
                 Err(err) if err.is::<Waiting>() && self.scripts.is_empty() => return Ok(messages),
                 Err(err) => return Err(err),
             };
+            // Only reuse statuses refreshed in this session and this tick.
+            let mut waiting = std::collections::BTreeSet::new();
             for (hash, old) in &mut self.scripts {
                 let snapshot = match accounts.script(hash) {
                     Ok(snapshot) => snapshot,
-                    Err(err) if err.is::<Waiting>() => continue,
+                    Err(err) if err.is::<Waiting>() => {
+                        if !self.pending.is_empty() {
+                            waiting.insert(hash.clone());
+                        }
+                        continue;
+                    }
                     Err(err) => return Err(err),
                 };
                 let status = snapshot
@@ -574,6 +585,14 @@ impl<'a> Session<'a> {
                 }
             }
             for sub in std::mem::take(&mut self.pending) {
+                if waiting.contains(&sub.hash) {
+                    self.pending.push(sub);
+                    continue;
+                }
+                if let Some(status) = self.scripts.get(&sub.hash) {
+                    messages.push(json!({"jsonrpc":"2.0","id":sub.id,"result":status}));
+                    continue;
+                }
                 let result = accounts.subscription(&sub.hash).and_then(|s| {
                     s.query(&sub.hash, "blockchain.scripthash.subscribe")
                         .map_err(|e| anyhow!(e))
@@ -583,7 +602,10 @@ impl<'a> Session<'a> {
                         self.scripts.insert(sub.hash, status.clone());
                         messages.push(json!({"jsonrpc":"2.0","id":sub.id,"result":status}));
                     }
-                    Err(err) if err.is::<Waiting>() => self.pending.push(sub),
+                    Err(err) if err.is::<Waiting>() => {
+                        waiting.insert(sub.hash.clone());
+                        self.pending.push(sub);
+                    },
                     Err(err) => messages.push(json!({"jsonrpc":"2.0","id":sub.id,"error":{"code":1,"message":err.to_string()}})),
                 }
             }
@@ -744,6 +766,24 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn renewable_subscriptions_are_experimental_only() {
+        for network in ["mainnet", "signet", "testnet4"] {
+            let state = AppState::new(network, "nido", "test", vec![], None, None, None);
+            let mut session = Session::default();
+            let proofs = Proofs::default();
+            session
+                .call(&state, &proofs, "server.version", &json!(["test", "1.4"]))
+                .await
+                .unwrap();
+            let features = session
+                .call(&state, &proofs, "server.features", &json!([]))
+                .await
+                .unwrap();
+            assert_eq!(features["nido_wait_v1"], false);
+        }
+    }
+
+    #[tokio::test]
     async fn a_ready_wallet_stays_subscribed_while_another_wallet_recovers() {
         use crate::engine::{Engine, ScanLink, rbf_support};
         use crate::wallet_scan::DescriptorRange;
@@ -855,6 +895,14 @@ mod tests {
         assert_eq!(cancelled[0]["id"], 6);
         assert!(cancelled[0]["error"].is_object());
 
+        // Duplicate requests must each get a reply, even for empty history.
+        assert!(
+            session
+                .request(&state, &proofs, &subscribe(8, &b), true)
+                .await
+                .is_none()
+        );
+        assert_eq!(state.electrum.client_counts(), (1, 2));
         // The second account is recovering; a payment to the first still notifies.
         state.engines.write().await.push(second.clone());
         rbf_support::fund(&first, 7).await;
@@ -883,7 +931,10 @@ mod tests {
         let messages = session.notifications(&state, &proofs).await.unwrap();
         assert_eq!(
             messages,
-            vec![json!({"jsonrpc":"2.0","id":2,"result":null})]
+            vec![
+                json!({"jsonrpc":"2.0","id":2,"result":null}),
+                json!({"jsonrpc":"2.0","id":8,"result":null})
+            ]
         );
         assert!(session.scripts.contains_key(&b));
         assert!(session.pending.is_empty());

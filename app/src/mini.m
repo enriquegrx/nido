@@ -40,7 +40,7 @@ static NidoMini *mini;
         styleMask:NSWindowStyleMaskBorderless | NSWindowStyleMaskNonactivatingPanel
         backing:NSBackingStoreBuffered defer:NO];
     if (!self) return nil;
-    self.title = @"Mini Nido";
+    self.title = @"Mini NIDO ++";
     self.releasedWhenClosed = NO;
     self.level = NSPopUpMenuWindowLevel;
     self.collectionBehavior = NSWindowCollectionBehaviorTransient |
@@ -75,7 +75,7 @@ static NidoMini *mini;
     // Brand, status, header height, peers, traffic, process usage, four clients.
     CGFloat ys[] = {17, 18, 58, 84, 121, 145, 186, 210, 234, 258};
     for (NSInteger i = 0; i < 10; ++i) {
-        NSTextField *f = [NSTextField labelWithString:i ? @"" : @"Mini Nido"];
+        NSTextField *f = [NSTextField labelWithString:i ? @"" : @"Mini NIDO ++"];
         f.frame = NSMakeRect(i == 1 ? 140 : i == 0 ? 49 : 18, ys[i],
                              i == 1 ? 192 : (i ? 314 : 90), 24);
         f.lineBreakMode = NSLineBreakByTruncatingTail;
@@ -146,8 +146,8 @@ static NidoMini *mini;
                         NSColor.systemRedColor, NSColor.secondaryLabelColor];
     self.fields[1].textColor = colors[MIN(3, [summary[@"badge"] unsignedIntegerValue])];
     NSArray *titles = english
-        ? @[@"Open Nido", @"Lock", @"Shut down", @"Emergency exit"]
-        : @[@"Abrir Nido", @"Bloquear", @"Apagar", @"Salida de emergencia"];
+        ? @[@"Open NIDO ++", @"Lock", @"Shut down", @"Emergency exit"]
+        : @[@"Abrir NIDO ++", @"Bloquear", @"Apagar", @"Salida de emergencia"];
     for (NSInteger i = 0; i < 4; ++i) {
         NSButton *b = self.actions[i];
         b.title = titles[i];

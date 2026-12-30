@@ -33,8 +33,15 @@ async function testInBrowser() {
   }
   try {
     await update(route({ DE: 2 }));
+    const explorer = node('ws').querySelector('[data-ws="6"]');
+    assert(explorer.hidden && document.title.includes('NIDO ++'), 'basic mode or branding missing');
+    node('mode17').click();
+    assert(!explorer.hidden, 'advanced tools unavailable');
+    explorer.click();
+    node('mode17').click();
+    assert(explorer.hidden && node('screen-name').textContent === 'Resumen', 'return to basic failed');
     node('ws').querySelector('[data-ws="3"]').click();
-    assert(node('screen-name').textContent === 'Conexiones' && node('bar-version').textContent === 'v1.6.0',
+    assert(node('screen-name').textContent === 'Conexiones' && node('bar-version').textContent === 'v1.7.0',
       'sidebar title or application version missing');
     assert(node('status-rpc').textContent.includes('RPC reciente') && node('status-rpc').textContent.includes('7 s') &&
       node('status-bolt').textContent.includes('1 sesión') && node('status-tor').querySelector('.ok') &&
@@ -47,7 +54,10 @@ async function testInBrowser() {
       node('electrum-pair-title').textContent === 'Añadir otra cartera', 'wrong paired wallets or scan');
     node('electrum-pair').open = true;
     node('electrum-label').value = 'Viajes';
-    node('electrum-key').value = 'tpub' + '1'.repeat(107);
+    node('electrum-key').value = 'xpub' + '1'.repeat(107);
+    await node('electrum-form').onsubmit({ preventDefault() {} });
+    assert(node('electrum-result').textContent.includes('Revisa la red') && !node('electrum-first').textContent, 'wrong network accepted');
+    node('electrum-key').value = 'tpub'  + '1'.repeat(107);
     await node('electrum-form').onsubmit({ preventDefault() {} });
     assert(node('electrum-first').textContent === 'fixture-address' && node('electrum-import').disabled,
       'pairing enabled without confirmation');
@@ -198,7 +208,7 @@ const assets = new URL('../src/ui/', import.meta.url);
 const html = readFileSync(new URL('index.html', assets), 'utf8').replace('</body>',
   () => '<script>(' + testInBrowser.toString() + ')()</script></body>');
 const images = new Set(['/logo.png', '/logo-vacio.png', '/favicon.png', '/exit-flags.png']);
-const results = {
+const results = { gettransactionactivity: {events: []},
   getblockchaininfo: { chain: 'signet', blocks: 123, header_status: 'synced' }, getscanstatus: [], uptime: 4,
   getfilterstoreinfo: { available: false },
   getdiskusage: { bytes: 0 }, getdownloadinfo: { bytes: 0 }, getrpcauth: { user: 'test', password: 'test' },
@@ -261,7 +271,7 @@ const server = createServer(async (req, res) => {
     if (fixture.offline || (fixture.peerFailure && method === 'getpeerstatus')) { res.writeHead(503).end(); return; }
     const transport = fixture.transport;
     const value = method === 'getappinfo' ? {
-      version: '1.6.0', electrum: {enabled: !fixture.disabled, port: 50001},
+      version: '1.7.0', electrum: {enabled: !fixture.disabled, port: 60607},
       clients: {rpc_age_secs: 7, electrum_sessions: 1, electrum_pending: 0, electrum_paired: true, ...fixture.clients},
       network: 'signet', language: fixture.language || 'es', locked: !!fixture.locked,
       tor: { chosen: true, level: transport?.source === 'external_proxy' ? 'proxy' : 'all',

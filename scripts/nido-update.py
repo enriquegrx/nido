@@ -14,7 +14,7 @@ import tempfile
 import zipfile
 
 
-FORMAT = "nido-macos-zip-v1"
+FORMAT = "nidoplusplus-macos-zip-v1"
 LIMIT = 256 * 1024 * 1024
 # RFC 8410 SubjectPublicKeyInfo header for a 32-byte Ed25519 public key.
 SPKI = bytes.fromhex("302a300506032b6570032100")
@@ -51,7 +51,7 @@ def unique(pairs):
 
 
 def filename(release):
-    return f"Nido-{release['version']}-{release['arch']}.zip"
+    return f"nidoplusplus-{release['version']}-{release['arch']}.zip"
 
 
 def inspect_zip(path, expected):
@@ -62,22 +62,22 @@ def inspect_zip(path, expected):
         for item in archive.infolist():
             name = item.filename
             total += item.file_size
-            require(total <= 4 * LIMIT and name.startswith(("Nido.app/", "__MACOSX/"))
+            require(total <= 4 * LIMIT and name.startswith(("NIDO ++.app/", "__MACOSX/"))
                     and ".." not in name.split("/") and "\\" not in name
                     and not stat.S_ISLNK(item.external_attr >> 16)
                     and name.casefold() not in names, "Contenido ZIP no admitido")
             names.add(name.casefold())
         require(archive.testzip() is None, "El ZIP contiene archivos dañados")
-        plist = "Nido.app/Contents/Info.plist"
+        plist = "NIDO ++.app/Contents/Info.plist"
         require(archive.getinfo(plist).file_size <= 1024 * 1024, "Info.plist demasiado grande")
         info = plistlib.loads(archive.read(plist))
-        require(info["CFBundleIdentifier"] == "io.github.semillabitcoin.nido"
+        require(info["CFBundleIdentifier"] == "io.github.enriquegrx.nidoplusplus"
                 and info["CFBundleShortVersionString"] == expected
                 and info["CFBundleExecutable"] == "nido-app", "El ZIP no corresponde a Nido o a esa versión")
         targets = set()
         for exe in ("nido-app", "nido"):
             binary = Path(work) / exe
-            with archive.open("Nido.app/Contents/MacOS/" + exe) as src, binary.open("xb") as dst:
+            with archive.open("NIDO ++.app/Contents/MacOS/" + exe) as src, binary.open("xb") as dst:
                 shutil.copyfileobj(src, dst)
             arches = subprocess.check_output(["/usr/bin/lipo", "-archs", binary], text=True)
             targets.add(tuple(sorted(arches.split())))
@@ -147,8 +147,8 @@ def publish(args):
     pub = openssl("pkey", "-in", key, "-pubout", "-outform", "DER")
     require(pub.startswith(SPKI) and len(pub) == len(SPKI) + 32, "Se requiere una clave Ed25519")
     public_key = pub[len(SPKI):].hex()
-    require(os.getenv("NIDO_UPDATE_PUBLIC_KEY", public_key) == public_key,
-            "La clave privada no corresponde a NIDO_UPDATE_PUBLIC_KEY")
+    require(os.getenv("NIDOPLUSPLUS_UPDATE_PUBLIC_KEY", public_key) == public_key,
+            "La clave privada no corresponde a NIDOPLUSPLUS_UPDATE_PUBLIC_KEY")
     require(args.archive.is_file() and 0 < args.archive.stat().st_size <= LIMIT, "Tamaño de ZIP no válido")
     args.out.mkdir(mode=0o755, parents=True, exist_ok=True)
     require(not args.out.is_symlink() and not (args.out.stat().st_mode & 0o022),

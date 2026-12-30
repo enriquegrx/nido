@@ -333,8 +333,8 @@ impl Tray {
         let row = |index: usize| MenuItem::new(app, &current.rows[index], false, None::<&str>);
         let rows = [row(0)?, row(1)?, row(2)?, row(3)?];
         let separator = PredefinedMenuItem::separator(app)?;
-        let open = MenuItem::with_id(app, "tray-open", "Abrir Nido", true, None::<&str>)?;
-        let quit = MenuItem::with_id(app, "tray-quit", "Apagar Nido", true, None::<&str>)?;
+        let open = MenuItem::with_id(app, "tray-open", "Abrir NIDO ++", true, None::<&str>)?;
+        let quit = MenuItem::with_id(app, "tray-quit", "Apagar NIDO ++", true, None::<&str>)?;
         let menu = Menu::with_items(
             app,
             &[
@@ -436,9 +436,9 @@ impl Tray {
         }
         if self.current.english != report.english {
             let (open, quit) = if report.english {
-                ("Open Nido", "Shut Down Nido")
+                ("Open NIDO ++", "Shut Down NIDO ++")
             } else {
-                ("Abrir Nido", "Apagar Nido")
+                ("Abrir NIDO ++", "Apagar NIDO ++")
             };
             let _ = self.open.set_text(open);
             let _ = self.quit.set_text(quit);

@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Build Nido.app and its .dmg into dist/, on macOS, from an already built nido binary
+# Build NIDO ++.app and its .dmg into dist/, on macOS, from an already built nido binary
 # (universal, so it runs on Apple Silicon and Intel):
 #
 #   packaging/macos/build.sh path/to/nido
@@ -15,7 +15,7 @@ cd "$ROOT"
 VERSION=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
 SHORT_VERSION=${VERSION%%-*}
 
-APP=dist/Nido.app
+APP="dist/NIDO ++.app"
 rm -rf "$APP"
 mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
 install -m 0755 "$BIN" "$APP/Contents/MacOS/nido"
@@ -32,6 +32,6 @@ STAGE=$(mktemp -d)
 trap 'rm -rf "$STAGE"' EXIT
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
-OUT="dist/Nido-$VERSION.dmg"
-hdiutil create -quiet -volname Nido -srcfolder "$STAGE" -ov -format UDZO "$OUT"
+OUT="dist/nidoplusplus-$VERSION.dmg"
+hdiutil create -quiet -volname "NIDO ++" -srcfolder "$STAGE" -ov -format UDZO "$OUT"
 echo "$OUT"

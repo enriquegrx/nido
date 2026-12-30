@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>Nido</title>
+<title>NIDO ++ · NIDO de Semilla Bitcoin</title>
 <link rel="icon" type="image/png" href="/favicon.png">
 <style>
 :root, [data-theme="tokyo-night"] {
@@ -815,11 +815,14 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
 #jump16 h2 {margin-right:auto;font-size:14px}
 #all16 {margin:8px}
 @media(max-width:680px){#pending16{flex-wrap:wrap;gap:6px;padding:10px}#pending16 .track16{order:3;flex-basis:100%}#jump16 h2{width:100%}}
+#mode17[aria-pressed=true]{background:var(--accent);color:var(--bg)}
+#ws button[hidden]{display:none}
+.brand strong{white-space:nowrap}
 </style>
 </head>
 <body>
 <nav class="bar">
-  <div class="brand"><img id="bar-logo" src="/logo-vacio.png" alt="Nido"><strong aria-hidden="true">Nido</strong></div>
+  <div class="brand"><img id="bar-logo" src="/logo-vacio.png" alt="NIDO ++"><strong aria-hidden="true">NIDO ++</strong></div>
   <div class="ws" id="ws">
     <button data-ws="5" aria-controls="ws5" title="Resumen"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><rect x="3" y="3" width="7" height="9" rx="1.5"/><rect x="14" y="3" width="7" height="5" rx="1.5"/><rect x="3" y="16" width="7" height="5" rx="1.5"/><rect x="14" y="12" width="7" height="9" rx="1.5"/></svg><span class="n">5</span><span class="t">Resumen</span></button>
     <button data-ws="1" aria-controls="ws1" title="Carteras"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 8H5a2 2 0 0 1 0-4h13v4M3 6v12a2 2 0 0 0 2 2h15V8m0 4h-5a2 2 0 0 0 0 4h5"/></svg><span class="n">1</span><span class="t">Carteras</span></button>
@@ -831,6 +834,7 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
     <button data-ws="8" aria-controls="ws8" title="Sistema"><svg class="glyph" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 2 3 6v5c0 5 4 9 9 11 5-2 9-6 9-11V6Z M8 12l3 3 5-6"/></svg><span class="n">8</span><span class="t">Sistema</span></button>
   </div>
   <div class="rail-tools">
+    <button class="trayb" id="mode17" aria-pressed="false">Avanzado</button>
     <label id="theme-select">Tema <select id="theme" aria-label="Tema"></select></label>
     <button class="trayb" id="tray-lang" title="idioma · language"></button>
     <button class="trayb" id="help-open" aria-label="Abrir la ayuda" title="Abrir la ayuda" aria-haspopup="dialog">?</button>
@@ -1113,7 +1117,7 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
             <fieldset>
               <label>Nombre en Nido (opcional) <input id="electrum-label" type="text" autocomplete="off" spellcheck="false" maxlength="64" dir="auto"></label>
               <label>Clave pública maestra <input id="electrum-key" type="password" autocomplete="off" spellcheck="false" required maxlength="111" aria-describedby="electrum-key-help"></label>
-              <p id="electrum-key-help" class="label">La semilla y las claves privadas se quedan en Electrum.</p>
+              <p id="electrum-key-help" class="label">En Electrum abre Cartera → Información y copia la clave pública maestra. Nunca pegues la semilla ni claves privadas.</p>
               <label>Tipo de dirección
                 <select id="electrum-type">
                   <option value="">Según la clave pública</option>
@@ -1177,6 +1181,7 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
 <div class="float" id="help" role="dialog" aria-modal="true" aria-labelledby="help-title">
   <section class="win focus"><div class="title" id="help-title">Ayuda</div>
     <div>
+      <p class="credit"></p>
       <div class="section">Diagnóstico de integridad</div>
       <p>El JSON incluye la versión de Nido y del formato, la red, la altura y el estado de las cabeceras, las escrituras pendientes, el estado y la altura del almacén de filtros, los modos de conexión y Tor y el número de escaneos en cada estado.</p>
       <div class="choices">
@@ -1745,7 +1750,7 @@ const EN = {
   "Falta emparejar la cuenta. Comprueba la dirección y completa el paso 3.": "Pairing is pending. Check the address and complete step 3.",
   "No se ha podido derivar la primera dirección de recepción.": "Could not derive the first receiving address.",
   "Clave pública maestra": "Master public key",
-  "La semilla y las claves privadas se quedan en Electrum.": "Your seed and private keys stay in Electrum.",
+  "En Electrum abre Cartera → Información y copia la clave pública maestra. Nunca pegues la semilla ni claves privadas.": "In Electrum open Wallet → Information and copy the master public key. Never paste your seed or private keys.",
   "Las aplicaciones de este ordenador pueden consultar las cuentas emparejadas mientras el servidor está activo y Nido está desbloqueado.": "Applications on this computer can query your paired accounts while the server is enabled and Nido is unlocked.",
   "Tipo de dirección": "Address type",
   "Según la clave pública": "From the public key",
@@ -2033,7 +2038,7 @@ Object.assign(EN, {
   "No se pudo guardar la actualización.": "Unable to save the update.",
   "No se pudo mostrar el archivo en Finder.": "Unable to show the file in Finder.",
   "Firma o versión no válida. Se rechazó el paquete.": "Invalid signature or version. Package rejected.",
-  "Canal local firmado. Nido busca nuevas versiones cada hora en /Users/Shared/Nido-updates.": "Signed local channel. Hourly checks in /Users/Shared/Nido-updates when enabled.",
+  "Canal local firmado. Nido busca nuevas versiones cada hora en /Users/Shared/nidoplusplus-updates.": "Signed local channel. Hourly checks in /Users/Shared/nidoplusplus-updates when enabled.",
   "Canal HTTPS firmado. La instalación requiere tu confirmación.": "Signed HTTPS channel. Installation requires confirmation.",
   "Nido se reiniciará y exigirá el túnel de Proton VPN para las conexiones externas. Sin túnel, la sincronización quedará en pausa.": "Nido will restart and require the Proton VPN tunnel for external connections. Sync will pause without it.",
   "Nido se reiniciará y podrá conectarse sin Proton VPN.": "Nido will restart and may connect without Proton VPN.",
@@ -2112,6 +2117,7 @@ function applyLanguage(next) {
   document.documentElement.lang = lang;
   const label = lang === "en" ? "ES · <b>EN</b>" : "<b>ES</b> · EN";
   $("tray-lang").innerHTML = label;
+  renderMode17();
   $("welcome-lang").innerHTML = label;
   translateStatic(document.body);
   updateTitle();
@@ -2138,7 +2144,7 @@ function credit() {
   const logo = el("img");
   logo.src = "/logo.png";
   logo.alt = "Nido";
-  const by = el("div", "", `Nido · ${t("por")} `);
+  const by = el("div", "", lang === "en" ? "NIDO ++ · based on NIDO by " : "NIDO ++ · basado en NIDO de ");
   by.append(makerLink());
   return [logo, by];
 }
@@ -2146,7 +2152,7 @@ function credit() {
 // Chosen on desktop 2. The app keeps it for every network, a browser in its own storage.
 function setLanguage(next) {
   applyLanguage(next);
-  store.set("nido.lang", lang);
+  store.set("nidoplusplus.lang", lang);
   if (view.app?.switchable) rpc("setlanguage", [lang]).catch((e) => toast(e.message, true));
   renderWallets();
   renderNode();
@@ -2293,10 +2299,10 @@ function describe(w) {
 
 // --- view state ---
 const view = {
-  ws: Number(store.get("nido.ws")) || 1,
+  ws: Number(store.get("nidoplusplus.ws")) || 1,
   focus: { 1: "detail", 2: "peers", 3: "connect", 4: "activity" },
-  selected: store.get("nido.wallet"),
-  private: store.get("nido.hideAddress") === "1",
+  selected: store.get("nidoplusplus.wallet"),
+  private: store.get("nidoplusplus.hideAddress") === "1",
   wallets: [], chain: null, peers: null, filters: null, uptime: 0,
   editing: false,
   tour: null,
@@ -2315,7 +2321,7 @@ function togglePrivate() {
   }
   paintAuth(); renderOverview12();
   if(view.app) {renderOwnNode(); renderNido();}
-  store.set("nido.hideAddress", view.private ? "1" : "0");
+  store.set("nidoplusplus.hideAddress", view.private ? "1" : "0");
   renderTorRoutes();
   renderPeers();
   renderCoreFees();
@@ -2332,6 +2338,23 @@ function updateTitle() {
   $("screen-name").textContent = title?.textContent || "";
 }
 
+function renderMode17() {
+  const advanced = store.get("nidoplusplus.advanced") === "1" || view.ws >= 6;
+  const toggle = $("mode17");
+  toggle.textContent = lang === "en" ? "Advanced" : "Avanzado";
+  toggle.setAttribute("aria-pressed", String(advanced));
+  toggle.title = lang === "en" ? "Show explorer, portfolio and system" : "Mostrar Explorador, Patrimonio y Sistema";
+  for (const b of document.querySelectorAll("#ws button")) {
+    const n = Number(b.dataset.ws);
+    if (n >= 6) b.hidden = !advanced || (n >= 7 && !view.app?.client_policy);
+  }
+}
+$("mode17").onclick = () => {
+  const advanced = $("mode17").getAttribute("aria-pressed") !== "true";
+  store.set("nidoplusplus.advanced", advanced ? "1" : "0");
+  if (!advanced && view.ws >= 6) setWorkspace(5);
+  renderMode17();
+};
 function setWorkspace(n) {
   if(n!==1 && pendingOnly16){pendingOnly16=false;renderList();}
   const changed = view.ws !== n;
@@ -2343,7 +2366,9 @@ function setWorkspace(n) {
     if(view.ws===8){extra15.epoch++;extra15.checking=false;extra15.hint="";$("s-body").replaceChildren();$("s-flow").replaceChildren();}
   }
   view.ws = n;
-  store.set("nido.ws", String(n));
+  if (n >= 6) store.set("nidoplusplus.advanced", "1");
+  renderMode17();
+  store.set("nidoplusplus.ws", String(n));
   document.querySelectorAll(".desk").forEach((d) => d.classList.toggle("on", d.id === `ws${n}`));
   document.querySelectorAll("#ws button").forEach((b) => {
     const active = b.dataset.ws === String(n);
@@ -2374,7 +2399,7 @@ function paintFocus() {
 function setTheme(name, announce) {
   document.documentElement.dataset.theme = name;
   $("theme").value = name;
-  store.set("nido.theme", name);
+  store.set("nidoplusplus.theme", name);
   if (announce) toast(t("tema: {name}", { name }));
 }
 
@@ -2715,7 +2740,7 @@ function selectedWallet() {
 
 function select(id) {
   view.selected = id;
-  store.set("nido.wallet", id);
+  store.set("nidoplusplus.wallet", id);
   renderWallets();
 }
 
@@ -3387,6 +3412,11 @@ $("electrum-form").onsubmit = async (event) => {
   if (!candidate) return;
   if (!/^(xpub|ypub|zpub|tpub|upub|vpub)[1-9A-HJ-NP-Za-km-z]{107}$/.test(candidate.key)) {
     $("electrum-result").textContent = t("Usa una clave pública maestra de una cuenta Electrum de firma única.");
+    $("electrum-key").focus();
+    return;
+  }
+  if (/^[xyz]pub/.test(candidate.key) !== (candidate.network === "mainnet")) {
+    $("electrum-result").textContent = lang === "en" ? "Check the network. The public key belongs to a different network." : "Revisa la red. La clave pública pertenece a otra red.";
     $("electrum-key").focus();
     return;
   }
@@ -4494,7 +4524,7 @@ function showProtect(app) {
   view.protecting = on || tails;
   // The first time, a welcome comes before it; it comes back while no choice was made, unless
   // the privacy choice just restarted Nido.
-  const welcome = on && !view.welcomed && store.get("nido.privacy") !== "1";
+  const welcome = on && !view.welcomed && store.get("nidoplusplus.privacy") !== "1";
   // Then, once, where the blocks go: until a Tor level was chosen.
   const privacy = on && !app.node && app.tor?.chosen === false && !view.privacyChosen;
   const shown = tails ? "tails" : welcome ? "welcome" : privacy ? "privacy" : on ? "protect" : null;
@@ -4560,7 +4590,7 @@ async function choosePrivacy(level) {
     refresh();
     return;
   }
-  store.set("nido.privacy", "1");
+  store.set("nidoplusplus.privacy", "1");
   showProtect({});
   showRestarting();
 }
@@ -4587,7 +4617,7 @@ async function protect() {
     return;
   }
   $("protect-input").value = $("protect-again").value = "";
-  store.set("nido.privacy", "0");
+  store.set("nidoplusplus.privacy", "0");
   toast(t("Wallets cifradas"));
   showProtect({});
   tour(0);
@@ -4602,7 +4632,7 @@ async function skipProtect() {
     return;
   }
   $("protect-input").value = $("protect-again").value = "";
-  store.set("nido.privacy", "0");
+  store.set("nidoplusplus.privacy", "0");
   showProtect({});
   tour(0);
   refresh();
@@ -5105,7 +5135,7 @@ async function refresh() {
     renderControls(app.controls, !!app.encrypted);
     extra15.eco=!!(app.low_power&&app.controls?.battery);
     document.documentElement.classList.toggle("eco15",extra15.eco);
-    for(const button of document.querySelectorAll('#ws button[data-ws="7"],#ws button[data-ws="8"]'))button.hidden=!app.client_policy;
+    renderMode17();
     if(!app.client_policy&&!app.locked&&[7,8].includes(view.ws))setWorkspace(5);
     // Hidden windows still detect a newly locked service. All other RPCs,
     // chart updates and wallet redraws wait until the window is visible.
@@ -5142,7 +5172,7 @@ async function refresh() {
     // The language the app keeps wins over this window's own storage.
     if (app.language && app.language !== lang) {
       applyLanguage(app.language);
-      store.set("nido.lang", lang);
+      store.set("nidoplusplus.lang", lang);
     }
     Object.assign(view, { chain, wallets, uptime, peers, filters, disk, download, app });
     connectionSample(true);
@@ -5409,7 +5439,7 @@ function renderControls(cfg, encrypted) {
   desktopUI.encrypted = encrypted;
   if (reset) { desktopUI.last = Date.now(); scheduleGuard(); }
   $("guard-summary").textContent = encrypted && cfg.minutes ? cfg.minutes + " min" : "macOS";
-  $("update-version").textContent = "v" + (view.app?.version || "1.6.0");
+  $("update-version").textContent = "v" + (view.app?.version || "1.7.0");
   if (desktopUI.changing) return;
   $("pref-touch").disabled = !encrypted || (!cfg.touch_available && !cfg.touch);
   $("pref-autosleep").disabled = $("pref-minutes").disabled = $("lock-session").disabled = !encrypted;
@@ -5457,7 +5487,7 @@ function showUpdates(info) {
   $("update-detail").className = ready ? "ok" : state === "error" ? "bad" : "";
   $("update-detail").textContent = t(errors[info.error] || labels[state] || labels.error, { version:info.version || "" });
   if (ready && info.install_on_quit && info.install_available) $("update-detail").textContent = t("Se instalará la versión {version} al apagar Nido.", {version:info.version});
-  $("update-channel").textContent = info.channel === "local" ? t("Canal local firmado. Nido busca nuevas versiones cada hora en /Users/Shared/Nido-updates.") :
+  $("update-channel").textContent = info.channel === "local" ? t("Canal local firmado. Nido busca nuevas versiones cada hora en /Users/Shared/nidoplusplus-updates.") :
     info.channel === "https" ? t("Canal HTTPS firmado. La instalación requiere tu confirmación.") : "";
   $("pref-automatic").disabled = $("update-check").disabled = state === "unconfigured" || state === "checking";
   if (state === "checking" && $("signed-settings").open && !desktopUI.locked) {
@@ -6496,8 +6526,8 @@ for (const theme of THEMES) {
   $("theme").add(new Option(theme.split("-").map(word => word[0].toUpperCase() + word.slice(1)).join(" "), theme));
 }
 $("theme").onchange = () => setTheme($("theme").value, true);
-setTheme(THEMES.includes(store.get("nido.theme")) ? store.get("nido.theme") : THEMES[0]);
-applyLanguage(store.get("nido.lang"));
+setTheme(THEMES.includes(store.get("nidoplusplus.theme")) ? store.get("nidoplusplus.theme") : THEMES[0]);
+applyLanguage(store.get("nidoplusplus.lang"));
 // Each workspace has a bookmarkable URL fragment.
 const fromHash = () => Number(location.hash.slice(1));
 window.addEventListener("hashchange", () => { if ([1, 2, 3, 4, 5, 6, 7, 8].includes(fromHash())) setWorkspace(fromHash()); });

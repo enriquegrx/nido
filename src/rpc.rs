@@ -264,7 +264,7 @@ fn same_origin(headers: &HeaderMap) -> bool {
 }
 
 /// The cookie that carries the desktop app's session (see `AppState::ui_token`).
-pub const SESSION_COOKIE: &str = "nido_ui";
+pub const SESSION_COOKIE: &str = "nidoplusplus_ui";
 
 /// The configured app token, when there is one: an empty one opens nothing.
 pub fn ui_token(state: &AppState) -> Option<&str> {
@@ -315,12 +315,12 @@ mod tests {
     use super::*;
     #[test]
     fn accepts_listener_addresses_and_configured_proxy() {
-        let bind = "[::1]:8335".parse().unwrap();
+        let bind = "[::1]:8337".parse().unwrap();
         let allowed = ["nido.example:443".parse().unwrap()];
-        for h in ["[::1]:8335", "localhost:8335", "nido.example:443"] {
+        for h in ["[::1]:8337", "localhost:8337", "nido.example:443"] {
             assert!(accepts_host(&h.parse().unwrap(), bind, "::1", &allowed));
         }
-        for h in ["localhost:8332", "other.example:8335", "nido.example:8000"] {
+        for h in ["localhost:8332", "other.example:8337", "nido.example:8000"] {
             assert!(!accepts_host(&h.parse().unwrap(), bind, "::1", &allowed));
         }
     }
@@ -362,11 +362,14 @@ mod tests {
         state.ui_token = Some("session-test".into());
         let state = Arc::new(state);
         state.clients.set(&dir, "client_lock", true).unwrap();
-        let fake = headers(&[("cookie", "nido_ui=fake"), ("user-agent", "Sparrow")]);
+        let fake = headers(&[
+            ("cookie", "nidoplusplus_ui=fake"),
+            ("user-agent", "Sparrow"),
+        ]);
         assert!(!authorized(&state, &fake));
         assert!(authorized(
             &state,
-            &headers(&[("cookie", "nido_ui=session-test")])
+            &headers(&[("cookie", "nidoplusplus_ui=session-test")])
         ));
         state.clients.set(&dir, "allow_rpc", true).unwrap();
         let r = handle_root(
@@ -409,7 +412,7 @@ mod tests {
                 let mut h = headers(&[]);
                 if desktop {
                     h.remove("authorization");
-                    h.insert("cookie", "nido_ui=session-test".parse().unwrap());
+                    h.insert("cookie", "nidoplusplus_ui=session-test".parse().unwrap());
                 }
                 let body =
                     Bytes::from(json!({"method":method, "id":1, "params":params}).to_string());
@@ -467,7 +470,7 @@ mod tests {
         let mut s = AppState::new("regtest", "u", "p", vec![], None, None, None);
         s.ui_token = Some("t0k3n".to_string());
         let mut h = HeaderMap::new();
-        h.insert("cookie", "nido_ui=t0k3n".parse().unwrap());
+        h.insert("cookie", "nidoplusplus_ui=t0k3n".parse().unwrap());
         let body = Bytes::from_static(br#"{"id":1,"method":"uptime","params":[]}"#);
         let s = Arc::new(s);
         let r = handle_root(State(s.clone()), h, body).await;

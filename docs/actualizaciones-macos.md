@@ -1,4 +1,6 @@
-# Actualizaciones firmadas de Nido para macOS
+# Actualizaciones firmadas de NIDO ++ para macOS
+
+Proyecto independiente basado en NIDO de Semilla Bitcoin. Genera una clave propia para NIDO ++ y conserva los canales anteriores separados.
 
 La app de escritorio busca una versión posterior, verifica la firma Ed25519 del
 manifiesto y copia el ZIP a una carpeta privada. Al pedir que lo muestre en Finder,
@@ -8,12 +10,12 @@ aplicación por su cuenta ni solicita privilegios de administrador.
 
 ## Canales
 
-- **Local.** Con una clave pública incorporada y sin `NIDO_UPDATE_FEED`, la app
-  consulta `/Users/Shared/Nido-updates/manifest.json` al arrancar y cada hora.
+- **Local.** Con una clave pública incorporada y sin `NIDOPLUSPLUS_UPDATE_FEED`, la app
+  consulta `/Users/Shared/nidoplusplus-updates/manifest.json` al arrancar y cada hora.
   La comprobación automática se puede desactivar. El canal funciona sin Internet.
   Una carpeta vacía indica que aún no hay un anuncio, salvo que haya una versión
   verificada pendiente en la caché.
-- **HTTPS opcional.** Para otra compilación se puede fijar `NIDO_UPDATE_FEED`
+- **HTTPS opcional.** Para otra compilación se puede fijar `NIDOPLUSPLUS_UPDATE_FEED`
   a una URL base HTTPS sin credenciales, consulta, fragmento ni barra final. La
   comprobación automática está desactivada inicialmente. Si se activa, se ejecuta
   al arrancar y cada doce horas. La conexión es directa, fuera de Tor, y el
@@ -23,13 +25,13 @@ aplicación por su cuenta ni solicita privilegios de administrador.
 Las variables de configuración se leen al compilar el servicio Rust. Una
 compilación sin clave pública queda desactivada y no hace solicitudes. La
 preferencia de comprobación se guarda por canal en
-`~/Library/Application Support/Nido/Updates/`. Desactivarla evita las consultas
+`~/Library/Application Support/NIDO ++/Updates/`. Desactivarla evita las consultas
 automáticas futuras. También se puede comprobar manualmente.
 
 ## Instalar al salir
 
 Es una opción independiente y desactivada de inicio. Solo aparece como disponible si
-la app se ejecuta desde `/Applications/Nido.app` o `~/Applications/Nido.app`,
+la app se ejecuta desde `/Applications/NIDO ++.app` o `~/Applications/NIDO ++.app`,
 pertenece al usuario y este puede escribir en la carpeta contenedora. Una cuenta
 estándar que usa la app de mantenimiento puede descargar el ZIP y mostrarlo en
 Finder. La sustitución de esa instalación corresponde a mantenimiento.
@@ -46,7 +48,7 @@ el servicio y su ventana, cancela el intento. Es una comprobación puntual que n
 impide que otra sesión intente arrancar justo en ese instante.
 
 El intercambio es atómico. La versión anterior queda en una carpeta oculta
-`.Nido-anterior-<versión>-<id>/Nido.app` junto a la instalación. Abre Nido
+`.nidoplusplus-anterior-<versión>-<id>/NIDO ++.app` junto a la instalación. Abre Nido
 manualmente para usar la nueva versión. Si una comprobación falla o el volumen
 no permite el intercambio, se conserva la app instalada y el ZIP queda disponible
 para la comprobación manual. Una salida forzada durante la preparación puede
@@ -69,15 +71,15 @@ equipo de firma.
 ```sh
 set -eo pipefail
 export OPENSSL=/opt/homebrew/opt/openssl@3/bin/openssl
-unset NIDO_UPDATE_FEED
-NIDO_UPDATE_PUBLIC_KEY=$("$OPENSSL" pkey -in "$KEY" -pubout -outform DER | tail -c 32 | xxd -p -c 64)
-test "${#NIDO_UPDATE_PUBLIC_KEY}" -eq 64
-export NIDO_UPDATE_PUBLIC_KEY
+unset NIDOPLUSPLUS_UPDATE_FEED
+NIDOPLUSPLUS_UPDATE_PUBLIC_KEY=$("$OPENSSL" pkey -in "$KEY" -pubout -outform DER | tail -c 32 | xxd -p -c 64)
+test "${#NIDOPLUSPLUS_UPDATE_PUBLIC_KEY}" -eq 64
+export NIDOPLUSPLUS_UPDATE_PUBLIC_KEY
 ```
 
 Para compilar en otro equipo, transfiere únicamente el valor público por un canal
 autenticado. Comprueba que coincidan las versiones del servicio y de la app.
-Después de compilar, indica en `APP` la ruta de `Nido.app`, en `ZIP` una ruta
+Después de compilar, indica en `APP` la ruta de `NIDO ++.app`, en `ZIP` una ruta
 nueva y en `OUT` una carpeta de preparación bajo control del responsable.
 
 ```sh
@@ -85,19 +87,19 @@ VERSION=$(/usr/libexec/PlistBuddy -c 'Print CFBundleShortVersionString' "$APP/Co
 /usr/bin/codesign --verify --deep --strict "$APP"
 /usr/bin/ditto -c -k --sequesterRsrc --keepParent "$APP" "$ZIP"
 python3 scripts/nido-update.py publish --key "$KEY" --version "$VERSION" --archive "$ZIP" --out "$OUT"
-python3 scripts/nido-update.py verify --public-key "$NIDO_UPDATE_PUBLIC_KEY" --dir "$OUT"
+python3 scripts/nido-update.py verify --public-key "$NIDOPLUSPLUS_UPDATE_PUBLIC_KEY" --dir "$OUT"
 ```
 
 `publish` solo prepara archivos en disco. Comprueba el identificador de Nido, la
 versión de la app y las arquitecturas de ambos ejecutables. Genera un ZIP
-`Nido-<versión>-<arquitectura>.zip` y `manifest.json`. Para confirmar que sea una
+`nidoplusplus-<versión>-<arquitectura>.zip` y `manifest.json`. Para confirmar que sea una
 actualización frente a una instalación concreta, añade `--current 1.1.0` a
 `verify`, sustituyendo el ejemplo por la versión instalada.
 
 ## Distribución e instalación
 
 1. La cuenta de mantenimiento conserva el control de
-   `/Users/Shared/Nido-updates`. La cuenta estándar necesita lectura y acceso
+   `/Users/Shared/nidoplusplus-updates`. La cuenta estándar necesita lectura y acceso
    a la carpeta. Los permisos habituales son `0755` para el directorio y `0644`
    para los archivos. No uses enlaces simbólicos.
 2. Transfiere el ZIP y después el manifiesto por el canal de administración
@@ -113,7 +115,7 @@ actualización frente a una instalación concreta, añade `--current 1.1.0` a
 ## Qué se verifica
 
 El sobre de hasta 4096 bytes contiene `message` y `signature`. La firma cubre los
-bytes UTF-8 exactos de `message`, un JSON con `format` igual a `nido-macos-zip-v1`,
+bytes UTF-8 exactos de `message`, un JSON con `format` igual a `nidoplusplus-macos-zip-v1`,
 `version` estable de tres componentes, `arch`, `size` y `sha256`. El tamaño máximo
 del ZIP es 256 MiB. Se admite la arquitectura del servicio o `universal`.
 

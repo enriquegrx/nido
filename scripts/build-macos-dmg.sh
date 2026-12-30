@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# Builds Nido.app and its .dmg on a Mac:
+# Builds NIDO ++.app and its .dmg on a Mac:
 # nido for both architectures, joined into a universal sidecar, then the Tauri bundle.
 # Needs rustup, Node.js (npx) and the Xcode command line tools. The .dmg is unsigned.
 #

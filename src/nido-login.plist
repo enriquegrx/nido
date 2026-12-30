@@ -5,14 +5,14 @@
 	<key>KeepAlive</key>
 	<false/>
 	<key>Label</key>
-	<string>io.github.semillabitcoin.nido.login</string>
+	<string>io.github.enriquegrx.nidoplusplus.login</string>
 	<key>LimitLoadToSessionType</key>
 	<string>Aqua</string>
 	<key>ProgramArguments</key>
 	<array>
 		<string>/usr/bin/open</string>
 		<string>-gj</string>
-		<string>/Applications/Nido.app</string>
+		<string>/Applications/NIDO ++.app</string>
 		<string>--args</string>
 		<string>--start-hidden</string>
 	</array>

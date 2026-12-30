@@ -8,7 +8,7 @@ use std::os::unix::fs::{DirBuilderExt, MetadataExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const APP_ID: &str = "io.github.semillabitcoin.nido";
+const APP_ID: &str = "io.github.enriquegrx.nidoplusplus";
 const SERVICE: &str = "Contents/MacOS/nido";
 const HOST: &str = "Contents/MacOS/nido-app";
 
@@ -29,8 +29,8 @@ fn target() -> Option<Target> {
     let parent = bundle.parent()?;
     let home = PathBuf::from(std::env::var_os("HOME")?);
     if !home.is_absolute()
-        || (bundle != Path::new("/Applications/Nido.app")
-            && bundle != home.join("Applications/Nido.app"))
+        || (bundle != Path::new("/Applications/NIDO ++.app")
+            && bundle != home.join("Applications/NIDO ++.app"))
         || exe != bundle.join(SERVICE)
         || exe.canonicalize().ok()? != exe
     {
@@ -191,7 +191,7 @@ fn prepare(work: &Path, source: &Path, release: &Release) -> Result<PathBuf> {
     release.verify_zip(&zip)?;
     command("/usr/bin/ditto", &["-x", "-k"], &[&zip, work])?;
     fs::remove_file(zip).map_err(|_| "storage")?;
-    let app = work.join("Nido.app");
+    let app = work.join("NIDO ++.app");
     verify_bundle(&app, &release.version)?;
     Ok(app)
 }
@@ -216,7 +216,7 @@ pub(super) fn apply(config: &Config, release: &Release) -> Result<()> {
     let mut nonce = [0; 16];
     getrandom::fill(&mut nonce).map_err(|_| "storage")?;
     let backup = format!(
-        ".Nido-anterior-{}-{:032x}",
+        ".nidoplusplus-anterior-{}-{:032x}",
         super::CURRENT,
         u128::from_be_bytes(nonce)
     );
@@ -243,7 +243,7 @@ mod tests {
 
     #[test]
     fn only_the_shutting_down_pair_can_occupy_the_bundle() {
-        let app = Path::new("/Users/Test Name/Applications/Nido.app");
+        let app = Path::new("/Users/Test Name/Applications/NIDO ++.app");
         let list = format!(
             "1 /sbin/launchd\n 40 {}/{}\n 41 {}/{}\n",
             app.display(),
@@ -254,7 +254,7 @@ mod tests {
         assert!(only_this_pair(&list, app, 41, 40));
         assert!(!only_this_pair(&list, app, 41, 45));
         assert!(!only_this_pair(
-            &format!("{list}99 /Applications/Nido.app/{SERVICE}"),
+            &format!("{list}99 /Applications/NIDO ++.app/{SERVICE}"),
             app,
             41,
             40
@@ -267,8 +267,8 @@ mod tests {
     fn swap_preserves_the_original_and_never_removes_it_on_failure() {
         let root = std::env::temp_dir().join(format!("nido-swap-{}", std::process::id()));
         fs::DirBuilder::new().mode(0o700).create(&root).unwrap();
-        let old = root.join("Nido.app");
-        let new = root.join(".previous/Nido.app");
+        let old = root.join("NIDO ++.app");
+        let new = root.join(".previous/NIDO ++.app");
         fs::create_dir(&old).unwrap();
         fs::write(old.join("marker"), "old").unwrap();
         assert!(swap(&old, &new).is_err());

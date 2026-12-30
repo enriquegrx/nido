@@ -20,7 +20,7 @@ pub(crate) fn flush(state: &AppState) {
     operations::flush(state);
 }
 
-const LABEL: &str = "io.github.semillabitcoin.nido.login";
+const LABEL: &str = "io.github.enriquegrx.nidoplusplus.login";
 const AGENT: &[u8] = include_bytes!("nido-login.plist");
 const MINUTES: [u64; 7] = [0, 1, 3, 5, 10, 15, 30];
 
@@ -270,7 +270,7 @@ fn agent_path() -> io::Result<PathBuf> {
 
 fn installed() -> bool {
     std::env::current_exe()
-        .is_ok_and(|p| p == Path::new("/Applications/Nido.app/Contents/MacOS/nido"))
+        .is_ok_and(|p| p == Path::new("/Applications/NIDO ++.app/Contents/MacOS/nido"))
 }
 fn owns_agent(path: &Path) -> io::Result<bool> {
     match fs::symlink_metadata(path) {

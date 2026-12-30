@@ -3,7 +3,7 @@
 //! that opens it with that secret: the window has no login prompt of its own.
 //!
 //! Closing the window shuts Nido down except on macOS, where it hides the window and
-//! keeps Nido running in the menu bar. Quitting the app or using "Apagar Nido" shuts it
+//! keeps Nido running in the menu bar. Quitting the app or using "Apagar NIDO ++" shuts it
 //! down. If Nido is shut down from its interface the app quits with it. When the interface
 //! switches network, Nido exits asking to be started again, and the window follows it.
 //!
@@ -149,14 +149,14 @@ fn sidecar_url(announcement: &str) -> Option<Url> {
 #[cfg(test)]
 #[test]
 fn only_a_loopback_listener_can_receive_the_window_token() {
-    for url in ["http://127.0.0.1:38335/", "http://[::1]:49152/"] {
+    for url in ["http://127.0.0.1:38337/", "http://[::1]:49152/"] {
         assert!(sidecar_url(url).is_some(), "{url}");
     }
     for url in [
-        "http://example.org:38335/",
-        "http://127.0.0.1.example.org:38335/",
-        "http://user@127.0.0.1:38335/",
-        "http://127.0.0.1:38335/other",
+        "http://example.org:38337/",
+        "http://127.0.0.1.example.org:38337/",
+        "http://user@127.0.0.1:38337/",
+        "http://127.0.0.1:38337/other",
         RECOVERY_PAGE,
     ] {
         assert!(sidecar_url(url).is_none(), "{url}");
@@ -200,7 +200,7 @@ fn ask_to_stop(nido: &Nido) {
     let _ = stream.set_read_timeout(Some(Duration::from_secs(5)));
     let body = r#"{"jsonrpc":"1.0","id":"app","method":"stop","params":[]}"#;
     let request = format!(
-        "POST / HTTP/1.1\r\nHost: {addr}\r\nCookie: nido_ui={}\r\n\
+        "POST / HTTP/1.1\r\nHost: {addr}\r\nCookie: nidoplusplus_ui={}\r\n\
          Content-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
         nido.token,
         body.len()
@@ -272,7 +272,7 @@ fn point_window(app: &AppHandle, url: Url, retry: &mpsc::SyncSender<()>) {
             builder
         };
         let _ = builder
-            .title("Nido")
+            .title("NIDO ++")
             .inner_size(1280.0, 820.0)
             .min_inner_size(720.0, 480.0)
             .on_navigation(move |url| {
@@ -406,11 +406,11 @@ fn main() {
 /// The tray icon's menu: open the window, or shut Nido down.
 #[cfg(not(any(target_os = "linux", target_os = "macos")))]
 fn tray(app: &tauri::App) -> tauri::Result<()> {
-    let open = MenuItem::with_id(app, "open", "Abrir Nido", true, None::<&str>)?;
-    let quit = MenuItem::with_id(app, "quit", "Apagar Nido", true, None::<&str>)?;
+    let open = MenuItem::with_id(app, "open", "Abrir NIDO ++", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Apagar NIDO ++", true, None::<&str>)?;
     let menu = Menu::with_items(app, &[&open, &quit])?;
     let mut tray = TrayIconBuilder::new()
-        .tooltip("Nido")
+        .tooltip("NIDO ++")
         .menu(&menu)
         .on_menu_event(|app, event| match event.id.as_ref() {
             "open" => show_window(app),

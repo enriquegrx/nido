@@ -107,7 +107,7 @@ fn rpc(port: u16, token: &str, method: &str, params: Value) -> Value {
     let body = json!({"jsonrpc":"2.0", "id":1, "method":method, "params":params}).to_string();
     let origin = format!("127.0.0.1:{port}");
     let request = format!(
-        "POST / HTTP/1.0\r\nHost: {origin}\r\nOrigin: http://{origin}\r\nContent-Type: application/json\r\nCookie: nido_ui={token}\r\nContent-Length: {}\r\n\r\n{body}",
+        "POST / HTTP/1.0\r\nHost: {origin}\r\nOrigin: http://{origin}\r\nContent-Type: application/json\r\nCookie: nidoplusplus_ui={token}\r\nContent-Length: {}\r\n\r\n{body}",
         body.len()
     );
     let response = http(port, &request);
@@ -122,7 +122,7 @@ fn rpc(port: u16, token: &str, method: &str, params: Value) -> Value {
 
 #[test]
 fn supervised_port_conflict_preserves_controls_and_network_preferences() {
-    let busy = [occupy(48335), occupy(38335)];
+    let busy = [occupy(48337), occupy(38337)];
     let mut random = [0u8; 16];
     getrandom::fill(&mut random).unwrap();
     let token: String = random.iter().map(|v| format!("{v:02x}")).collect();
@@ -130,11 +130,11 @@ fn supervised_port_conflict_preserves_controls_and_network_preferences() {
         std::env::temp_dir().join(format!("nido-supervisor-{:x}", getrandom::u64().unwrap())),
     );
     let base = if cfg!(target_os = "macos") {
-        profile.0.join("Library/Application Support/Nido")
+        profile.0.join("Library/Application Support/NIDO ++")
     } else if cfg!(windows) {
-        profile.0.join("Nido")
+        profile.0.join("NIDO ++")
     } else {
-        profile.0.join("nido")
+        profile.0.join("nidoplusplus")
     };
     std::fs::create_dir_all(&base).unwrap();
     std::fs::write(base.join("red"), "testnet4\n").unwrap();
@@ -145,9 +145,9 @@ fn supervised_port_conflict_preserves_controls_and_network_preferences() {
         .port();
     let mut first_port = 0;
     for (round, (network, standard, next)) in [
-        ("testnet4", 48335, "signet"),
-        ("signet", 38335, "testnet4"),
-        ("testnet4", 48335, "testnet4"),
+        ("testnet4", 48337, "signet"),
+        ("signet", 38337, "testnet4"),
+        ("testnet4", 48337, "testnet4"),
     ]
     .into_iter()
     .enumerate()
@@ -165,7 +165,7 @@ fn supervised_port_conflict_preserves_controls_and_network_preferences() {
         assert!(
             session
                 .to_ascii_lowercase()
-                .contains(&format!("set-cookie: nido_ui={token};"))
+                .contains(&format!("set-cookie: nidoplusplus_ui={token};"))
         );
         let info = rpc(port, &token, "getappinfo", json!([]));
         assert_eq!(info["switchable"], true);

@@ -158,7 +158,7 @@ mod tests {
         assert!(
             std::str::from_utf8(&body)
                 .unwrap()
-                .contains("<title>Nido</title>")
+                .contains("<title>NIDO ++ · NIDO de Semilla Bitcoin</title>")
         );
     }
 
@@ -186,13 +186,13 @@ mod tests {
         assert_eq!(r.headers()[header::LOCATION], "/");
         assert_eq!(
             r.headers()[header::SET_COOKIE],
-            "nido_ui=t0k3n; HttpOnly; SameSite=Strict; Path=/"
+            "nidoplusplus_ui=t0k3n; HttpOnly; SameSite=Strict; Path=/"
         );
 
         let page = index(
             State(with_token("t0k3n")),
             RawQuery(None),
-            cookie("theme=x; nido_ui=t0k3n"),
+            cookie("theme=x; nidoplusplus_ui=t0k3n"),
         )
         .await;
         assert_eq!(page.status(), StatusCode::OK);
@@ -210,9 +210,9 @@ mod tests {
             assert!(r.headers().get(header::SET_COOKIE).is_none());
         }
         for (state, value) in [
-            (state(), "nido_ui="),
-            (with_token(""), "nido_ui="),
-            (with_token("t0k3n"), "nido_ui=wrong"),
+            (state(), "nidoplusplus_ui="),
+            (with_token(""), "nidoplusplus_ui="),
+            (with_token("t0k3n"), "nidoplusplus_ui=wrong"),
         ] {
             let r = index(State(state), RawQuery(None), cookie(value)).await;
             assert_eq!(r.status(), StatusCode::UNAUTHORIZED, "{value}");

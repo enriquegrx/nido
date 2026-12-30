@@ -5,6 +5,6 @@ Comment={{comment}}
 {{/if}}
 Exec={{exec}}
 Icon={{icon}}
-Name=Nido
+Name=NIDO ++
 Terminal=false
 Type=Application

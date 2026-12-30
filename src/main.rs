@@ -85,8 +85,8 @@ struct Args {
     #[arg(long)]
     rpc_host: Vec<axum::http::uri::Authority>,
     /// Default: Nido's own port for the network, never one of Bitcoin Core's, so both can
-    /// run on one machine: 8335 mainnet, 48335 testnet4, 38335 signet, 18335 testnet,
-    /// 18445 regtest.
+    /// run on one machine: 8337 mainnet, 48337 testnet4, 38337 signet, 18337 testnet,
+    /// 18447 regtest.
     #[arg(long)]
     listen_port: Option<u16>,
     /// Enable the local Electrum server on this TCP port for this run. The desktop
@@ -103,7 +103,7 @@ struct Args {
     /// a terminal or with --app, never as a service.
     #[arg(long)]
     no_browser: bool,
-    /// Run as the desktop app (what Nido.app and Nido.exe do): open the interface in the
+    /// Run as the desktop app (what NIDO ++.app and Nido.exe do): open the interface in the
     /// browser, keep the data and the log (nido.log) in the user's folder unless
     /// --data-dir says otherwise, and if Nido is already running just open its tab. Without
     /// --network and --listen-port it runs on the network chosen in its interface (mainnet
@@ -752,7 +752,7 @@ async fn main() {
         // The app with its own window starts it again and points its window there.
         std::process::exit(RESTART_CODE);
     }
-    // On its own (Nido.app, Nido.exe): start again the same way, on the chosen network.
+    // On its own (NIDO ++.app, Nido.exe): start again the same way, on the chosen network.
     // The interface moves its tab to the new address itself.
     // A child may run immediately. Keep the locks until exit and let only this handover
     // wait briefly for its predecessor, without allowing concurrent writers.
@@ -850,14 +850,14 @@ mod tests {
         let first = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
         assert_eq!(
             (first.network(), first.port(), first.switchable),
-            ("mainnet", 8335, true)
+            ("mainnet", 8337, true)
         );
 
         desktop::save_network(&base, "signet").unwrap();
         let args = with_app_defaults(Args::try_parse_from(["nido", "--app"]).unwrap(), env);
         assert_eq!(
             (args.network(), args.port(), args.switchable),
-            ("signet", 38335, true)
+            ("signet", 38337, true)
         );
         assert_eq!(args.data_dir, Some(base.join("signet")));
 
@@ -1090,10 +1090,10 @@ mod tests {
     fn a_plain_start_listens_on_nidos_port_for_its_network() {
         let port =
             |argv: &[&str]| with_app_defaults(Args::try_parse_from(argv).unwrap(), |_| None).port();
-        assert_eq!(port(&["nido"]), 18445, "regtest");
-        assert_eq!(port(&["nido", "--network", "mainnet"]), 8335);
-        assert_eq!(port(&["nido", "--network", "signet"]), 38335);
-        assert_eq!(port(&["nido", "--network", "testnet4"]), 48335);
+        assert_eq!(port(&["nido"]), 18447, "regtest");
+        assert_eq!(port(&["nido", "--network", "mainnet"]), 8337);
+        assert_eq!(port(&["nido", "--network", "signet"]), 38337);
+        assert_eq!(port(&["nido", "--network", "testnet4"]), 48337);
         assert_eq!(
             port(&["nido", "--network", "signet", "--listen-port", "8332"]),
             8332

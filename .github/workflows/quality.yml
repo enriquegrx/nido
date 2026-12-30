@@ -7,6 +7,17 @@ on:
 permissions:
   contents: read
 jobs:
+  interface:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Test the basic and advanced views with synthetic wallets
+        run: |
+          node --version
+          node scripts/test-ui-peers.mjs
+          node scripts/test-ui-tor-routes.mjs
+          node scripts/test-ui-desktop.mjs
   service:
     runs-on: ubuntu-latest
     timeout-minutes: 40

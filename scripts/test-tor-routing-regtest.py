@@ -200,9 +200,9 @@ def run(root, binary, bitcoind, mode, service_args=None, tor=None):
                XDG_CACHE_HOME=str(profile / "cache"), XDG_CONFIG_HOME=str(profile / "config"),
                LOCALAPPDATA=str(profile), APPDATA=str(profile), NIDO_RPC_PASSWORD=secret)
     if sys.platform == "darwin":
-        base = profile / "Library/Application Support/Nido"
+        base = profile / "Library/Application Support/NIDO ++"
     else:
-        base = profile / ("Nido" if os.name == "nt" else "nido")
+        base = profile / ("NIDO ++" if os.name == "nt" else "nidoplusplus")
     base.mkdir(parents=True)
     data = root / "nido"
     data.mkdir()

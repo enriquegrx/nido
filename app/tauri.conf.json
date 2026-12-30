@@ -1,8 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "Nido",
-  "version": "1.6.0",
-  "identifier": "io.github.semillabitcoin.nido",
+  "productName": "NIDO ++",
+  "version": "1.7.0",
+  "identifier": "io.github.enriquegrx.nidoplusplus",
   "build": {
     "frontendDist": "ui"
   },

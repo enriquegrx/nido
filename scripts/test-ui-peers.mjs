@@ -45,7 +45,7 @@ async function exercise() {
     app.controls={minutes:5,autosleep:true,notifications:false,provider:"mullvad",vpn:true};
     app.tor={level:"all",transport:{state:"ready",source:"arti",active:{exit_countries:{CA:2}}}};
     app.clients={rpc_age_secs:8,electrum_sessions:1,electrum_paired:true};
-    app.electrum={enabled:true,port:50001};
+    app.electrum={enabled:true,port:60607};
     app.encrypted=true;
     peers.vpn={provider:"mullvad",state:"connected",required:true,vpn_dns:true,outside:0,unknown:0,tunnel:2};
     fixtureData.nidohealth={apps:{rpc:["Client01"],electrum:["Test02"]},vaults:{sparrow:true,electrum:false},

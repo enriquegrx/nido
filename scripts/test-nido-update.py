@@ -24,7 +24,7 @@ def exercise(app, work):
     key = work / "ephemeral.pem"
     run(openssl, "genpkey", "-algorithm", "ED25519", "-out", key)
     public = run(openssl, "pkey", "-in", key, "-pubout", "-outform", "DER")[-32:].hex()
-    env = dict(os.environ, NIDO_UPDATE_PUBLIC_KEY=public, OPENSSL=openssl)
+    env = dict(os.environ, NIDOPLUSPLUS_UPDATE_PUBLIC_KEY=public, OPENSSL=openssl)
     version = plistlib.loads((app / "Contents/Info.plist").read_bytes())["CFBundleShortVersionString"]
     archive = work / "build.zip"
     run("/usr/bin/ditto", "-c", "-k", "--sequesterRsrc", "--keepParent", app, archive)
@@ -56,7 +56,7 @@ def exercise(app, work):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("app", type=Path, help="Ruta a Nido.app")
+    parser.add_argument("app", type=Path, help="Ruta a NIDO ++.app")
     with tempfile.TemporaryDirectory() as root:
         exercise(parser.parse_args().app, Path(root))
     print("OK. Versión, firma, integridad, retrocesos y enlaces comprobados.")

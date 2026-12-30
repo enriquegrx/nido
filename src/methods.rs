@@ -4910,7 +4910,7 @@ mod tests {
         assert_eq!(info["switchable"], json!(true));
         assert_eq!(info["supervised"], json!(true));
         assert_eq!(info["networks"], json!(["mainnet", "testnet4", "signet"]));
-        assert_eq!(info["ports"]["signet"], json!(38335));
+        assert_eq!(info["ports"]["signet"], json!(38337));
 
         let unknown = dispatch(&s, None, "setnetwork", &json!(["regtest"]))
             .await
@@ -4927,7 +4927,7 @@ mod tests {
             .unwrap();
         assert_eq!(
             reply,
-            json!({"network": "signet", "port": 38335, "restarting": true})
+            json!({"network": "signet", "port": 38337, "restarting": true})
         );
         assert_eq!(
             crate::desktop::saved_network(&base).as_deref(),

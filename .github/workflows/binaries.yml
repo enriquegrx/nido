@@ -1,7 +1,7 @@
 name: binaries
 
 # Nido for macOS and Windows: the plain binary (macOS universal: Apple Silicon and Intel)
-# and the desktop app (Nido.app in a .dmg, Nido.exe). Each is tested, started and stopped
+# and the desktop app (NIDO ++.app in a .dmg, Nido.exe). Each is tested, started and stopped
 # before it is uploaded.
 on:
   workflow_dispatch:
@@ -36,30 +36,30 @@ jobs:
             target/aarch64-apple-darwin/release/neutrino \
             target/x86_64-apple-darwin/release/neutrino
           lipo -info dist/nido
-      - name: Build Nido.app and the .dmg
+      - name: Build NIDO ++.app and the .dmg
         id: dmg
         run: echo "dmg=$(packaging/macos/build.sh dist/nido | tail -1)" >> "$GITHUB_OUTPUT"
       - name: Open the app from the .dmg, again, and stop it
         run: |
           hdiutil attach -quiet -mountpoint /tmp/nido-dmg "${{ steps.dmg.outputs.dmg }}"
-          app=/tmp/nido-dmg/Nido.app
+          app="/tmp/nido-dmg/NIDO ++.app"
           codesign --verify "$app"
           "$app/Contents/MacOS/launch"
           # A fresh install has its own random password, kept in the app's folder.
           case "$RUNNER_OS" in
-            macOS) clave="$HOME/Library/Application Support/Nido/clave" ;;
-            Windows) clave="$(cygpath "$LOCALAPPDATA")/Nido/clave" ;;
-            *) clave="${XDG_DATA_HOME:-$HOME/.local/share}/nido/clave" ;;
+            macOS) clave="$HOME/Library/Application Support/NIDO ++/clave" ;;
+            Windows) clave="$(cygpath "$LOCALAPPDATA")/NIDO ++/clave" ;;
+            *) clave="${XDG_DATA_HOME:-$HOME/.local/share}/nidoplusplus/clave" ;;
           esac
           rpc() {
             for i in $(seq 300); do [ -s "$clave" ] && break; sleep 0.2; done
             curl -fsS --retry 20 --retry-connrefused --retry-delay 1 -u "nido:$(cat "$clave")" \
               -H 'Content-Type: application/json' \
               -d "{\"jsonrpc\":\"1.0\",\"id\":\"ci\",\"method\":\"$1\",\"params\":[]}" \
-              http://127.0.0.1:8335/
+              http://127.0.0.1:8337/
           }
           rpc getblockchaininfo | grep -q '"chain":"mainnet"'
-          log="$HOME/Library/Application Support/Nido/mainnet/nido.log"
+          log="$HOME/Library/Application Support/NIDO ++/mainnet/nido.log"
           # A second launch must leave the original server answering on the same PID.
           original=$(pgrep -x nido)
           "$app/Contents/MacOS/launch"
@@ -120,19 +120,19 @@ jobs:
           dist/app/Nido.exe &
           # A fresh install has its own random password, kept in the app's folder.
           case "$RUNNER_OS" in
-            macOS) clave="$HOME/Library/Application Support/Nido/clave" ;;
-            Windows) clave="$(cygpath "$LOCALAPPDATA")/Nido/clave" ;;
-            *) clave="${XDG_DATA_HOME:-$HOME/.local/share}/nido/clave" ;;
+            macOS) clave="$HOME/Library/Application Support/NIDO ++/clave" ;;
+            Windows) clave="$(cygpath "$LOCALAPPDATA")/NIDO ++/clave" ;;
+            *) clave="${XDG_DATA_HOME:-$HOME/.local/share}/nidoplusplus/clave" ;;
           esac
           rpc() {
             for i in $(seq 300); do [ -s "$clave" ] && break; sleep 0.2; done
             curl -fsS --retry 20 --retry-connrefused --retry-delay 1 -u "nido:$(cat "$clave")" \
               -H 'Content-Type: application/json' \
               -d "{\"jsonrpc\":\"1.0\",\"id\":\"ci\",\"method\":\"$1\",\"params\":[]}" \
-              http://127.0.0.1:8335/
+              http://127.0.0.1:8337/
           }
           rpc getblockchaininfo | grep -q '"chain":"mainnet"'
-          log="$LOCALAPPDATA/Nido/mainnet/nido.log"
+          log="$LOCALAPPDATA/NIDO ++/mainnet/nido.log"
           # Opened again: it only opens the tab of the one already running, and exits.
           timeout 20 dist/app/Nido.exe 2>"$RUNNER_TEMP/nido-second-launch.log"
           grep -q "ya está en marcha" "$RUNNER_TEMP/nido-second-launch.log"

@@ -13,7 +13,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::Duration;
 
 const CURRENT: &str = env!("CARGO_PKG_VERSION");
-const LOCAL: &str = "/Users/Shared/Nido-updates";
+const LOCAL: &str = "/Users/Shared/nidoplusplus-updates";
 const MANIFEST: &str = "manifest.json";
 const MAX_MANIFEST: u64 = 4096;
 const MAX_ZIP: u64 = 256 * 1024 * 1024;
@@ -88,7 +88,7 @@ impl Release {
             )
             .map_err(|_| "invalid")?;
         let release: Self = serde_json::from_str(&envelope.message).map_err(|_| "invalid")?;
-        if release.format != "nido-macos-zip-v1"
+        if release.format != "nidoplusplus-macos-zip-v1"
             || !(release.arch == ARCH || release.arch == "universal")
             || !(1..=MAX_ZIP).contains(&release.size)
         {
@@ -100,7 +100,7 @@ impl Release {
     }
 
     fn filename(&self) -> String {
-        format!("Nido-{}-{}.zip", self.version, self.arch)
+        format!("nidoplusplus-{}-{}.zip", self.version, self.arch)
     }
 
     fn verify_zip(&self, path: &Path) -> Result<()> {
@@ -263,8 +263,8 @@ struct Config {
 
 impl Config {
     fn load() -> Result<Self> {
-        let key = pinned_key(option_env!("NIDO_UPDATE_PUBLIC_KEY"))?;
-        let source = Source::configured(option_env!("NIDO_UPDATE_FEED"))?;
+        let key = pinned_key(option_env!("NIDOPLUSPLUS_UPDATE_PUBLIC_KEY"))?;
+        let source = Source::configured(option_env!("NIDOPLUSPLUS_UPDATE_FEED"))?;
         let base = crate::desktop::base_dir(|k| std::env::var(k).ok()).ok_or("storage")?;
         if !base.is_absolute() {
             return Err("storage");
@@ -564,7 +564,7 @@ mod tests {
 
     fn message(version: &str, data: &[u8]) -> Value {
         json!({
-            "format": "nido-macos-zip-v1", "version": version, "arch": ARCH, "size": data.len(),
+            "format": "nidoplusplus-macos-zip-v1", "version": version, "arch": ARCH, "size": data.len(),
             "sha256": encode(digest::digest(&digest::SHA256, data).as_ref())
         })
     }
@@ -584,7 +584,7 @@ mod tests {
         let bytes = sign(&pair, release.clone());
         assert_eq!(
             Release::verify(&key, &bytes).unwrap().filename(),
-            format!("Nido-1.2.3-{ARCH}.zip")
+            format!("nidoplusplus-1.2.3-{ARCH}.zip")
         );
         assert!(Release::verify(&key, &sign(&keypair(), release)).is_err());
         let changed = String::from_utf8(bytes).unwrap().replace("1.2.3", "1.2.4");
@@ -675,7 +675,7 @@ mod tests {
 
         let v = format!("{}.0.0", version(CURRENT).unwrap()[0] + 1);
         publish(&v, b"good");
-        let name = format!("Nido-{v}-{ARCH}.zip");
+        let name = format!("nidoplusplus-{v}-{ARCH}.zip");
         fs::write(source.join(&name), b"evil").unwrap();
         assert!(matches!(cfg.check(), Err("invalid")));
         assert!(!cache.join(&name).exists());

@@ -6,7 +6,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// The name of the menu entry and its icon: apart from the .deb's `nido-app`.
-const NAME: &str = "nido-appimage";
+const NAME: &str = "nidoplusplus-appimage";
 const ICON: &[u8] = include_bytes!("../icons/128x128@2x.png");
 
 /// Where the user's menu entries live: `$XDG_DATA_HOME`, else `~/.local/share`.
@@ -46,7 +46,7 @@ fn desktop_entry(appimage: &Path) -> io::Result<String> {
         )
     })?;
     Ok(format!(
-        "[Desktop Entry]\nType=Application\nName=Nido\nComment=El RPC de Bitcoin Core para Sparrow sobre filtros compactos\nExec={}\nIcon={NAME}\nCategories=Finance;\nTerminal=false\n",
+        "[Desktop Entry]\nType=Application\nName=NIDO ++\nComment=El RPC de Bitcoin Core para Sparrow sobre filtros compactos\nExec={}\nIcon={NAME}\nCategories=Finance;\nTerminal=false\n",
         exec_arg(path)
     ))
 }
@@ -75,7 +75,10 @@ mod tests {
     use super::*;
 
     fn scratch(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("nido-appimage-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!(
+            "nidoplusplus-appimage-{name}-{}",
+            std::process::id()
+        ));
         let _ = std::fs::remove_dir_all(&dir);
         dir
     }
@@ -89,9 +92,10 @@ mod tests {
             "first run writes the entry"
         );
         let entry =
-            std::fs::read_to_string(home.join("applications/nido-appimage.desktop")).unwrap();
+            std::fs::read_to_string(home.join("applications/nidoplusplus-appimage.desktop"))
+                .unwrap();
         assert!(
-            entry.contains("\nName=Nido\n") && entry.contains("\nIcon=nido-appimage\n"),
+            entry.contains("\nName=NIDO ++\n") && entry.contains("\nIcon=nidoplusplus-appimage\n"),
             "{entry}"
         );
         assert!(
@@ -99,7 +103,8 @@ mod tests {
             "{entry}"
         );
         assert_eq!(
-            std::fs::read(home.join("icons/hicolor/256x256/apps/nido-appimage.png")).unwrap(),
+            std::fs::read(home.join("icons/hicolor/256x256/apps/nidoplusplus-appimage.png"))
+                .unwrap(),
             ICON
         );
         assert!(
@@ -113,7 +118,8 @@ mod tests {
             "moved: the entry follows it"
         );
         let entry =
-            std::fs::read_to_string(home.join("applications/nido-appimage.desktop")).unwrap();
+            std::fs::read_to_string(home.join("applications/nidoplusplus-appimage.desktop"))
+                .unwrap();
         assert!(entry.contains("\nExec=\"/opt/Nido.AppImage\"\n"), "{entry}");
         std::fs::remove_dir_all(&home).unwrap();
     }
