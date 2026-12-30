@@ -162,3 +162,94 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+#[tokio::test]
+#[ignore = "requires isolated Electrum 4.9 Qt, plugin ZIP and regtest port"]
+async fn real_electrum_qt() {
+    use std::{
+        io::{BufRead, BufReader, Write},
+        process::{Command, Stdio},
+        sync::Arc,
+    };
+    let dir = std::env::temp_dir().join(format!("connect-qt-{}", std::process::id()));
+    std::fs::create_dir(&dir).unwrap();
+    let mut state = AppState::new("regtest", "u", "p", vec![], None, None, None);
+    state.controls = Some(super::Controls::new(&dir));
+    let state = Arc::new(state);
+    state.electrum.startup(&state, true).await.unwrap();
+    let call = |method: &'static str, params: Value| {
+        let state = state.clone();
+        async move {
+            super::dispatch(&state, None, method, &params)
+                .await
+                .unwrap()
+        }
+    };
+    call("nidodiscreet", json!([true])).await;
+    assert!(
+        super::dispatch(&state, None, "nidoconnect", &json!(["begin"]))
+            .await
+            .is_err()
+    );
+    call("nidodiscreet", json!([false])).await;
+    let cancelled = call("nidoconnect", json!(["begin"])).await;
+    call("nidoconnect", json!(["cancel", cancelled[0]])).await;
+    assert!(
+        super::dispatch(&state, None, "nidoconnect", &json!(["poll", cancelled[0]]))
+            .await
+            .is_err()
+    );
+    let mut child = Command::new(std::env::var("ELECTRUM_PYTHON").unwrap())
+        .args(["-Bu", "compat/electrum/real_connect.py"])
+        .arg(std::env::var("CONNECT_ZIP").unwrap())
+        .env("QT_QPA_PLATFORM", "offscreen")
+        .env("PYTHONPATH", std::env::var("ELECTRUM_SRC").unwrap())
+        .env("HOME", &dir)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut lines = BufReader::new(child.stdout.take().unwrap()).lines();
+    let mut expect = |s: &str| assert!(lines.next().unwrap().unwrap() == s);
+    expect("ZIP OK");
+    for kind in ["p2wpkh", "p2pkh"] {
+        expect("MENU OK");
+        let session = call("nidoconnect", json!(["begin"])).await;
+        writeln!(
+            child.stdin.as_mut().unwrap(),
+            "{}",
+            session[1].as_str().unwrap()
+        )
+        .unwrap();
+        expect("SENT");
+        let params = tokio::time::timeout(Duration::from_secs(5), async {
+            loop {
+                let p = call("nidoconnect", json!(["poll", session[0]])).await;
+                if !p.is_null() {
+                    break p;
+                }
+                tokio::time::sleep(Duration::from_millis(25)).await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(
+            super::dispatch(&state, None, "nidoconnect", &json!(["poll", session[0]]))
+                .await
+                .is_err()
+        );
+        assert!(params[1] == kind);
+        assert!(call("previewelectrumaccount", params.clone()).await["type"] == kind);
+        for duplicate in [false, true] {
+            assert_eq!(
+                call("importelectrumaccount", params.clone()).await["already_paired"],
+                duplicate
+            );
+        }
+        println!("{kind} verified, imported and duplicate detected");
+    }
+    assert!(child.wait().unwrap().success());
+    state.electrum.set_enabled(false, false).await.unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}

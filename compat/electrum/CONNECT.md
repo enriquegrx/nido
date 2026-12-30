@@ -1,6 +1,6 @@
 # NIDO ++ Connect 0.1.0 · Ensayo para macOS
 
-Complemento experimental de NIDO ++ (derivado de NIDO) para Electrum Qt 4.9.0. Es independiente del parche de regtest de esta carpeta. No se distribuye con la 1.8.1. Pendiente de prueba en una instalación aislada de Electrum. Usar solo cuentas ficticias.
+Complemento experimental de NIDO ++ (derivado de NIDO) para Electrum Qt 4.9.0. Es independiente del parche de regtest de esta carpeta. No se distribuye con la 1.8.1. Probado con Electrum Qt desde las fuentes oficiales en un perfil temporal de regtest. Usar solo cuentas ficticias.
 
 1. Activa el servidor Electrum y abre «Añadir cartera de Electrum» en NIDO ++. Selecciona «NIDO ++ Connect».
 2. En la ventana de la cuenta de Electrum, abre Herramientas → NIDO ++ Connect. Usa exclusivamente el código que acaba de mostrar tu propia aplicación. No lo compartas. Si usas el portapapeles, ten en cuenta su historial y sincronización.
@@ -21,4 +21,16 @@ node scripts/test-ui-tor-routes.mjs
 python3 -B compat/electrum/test_connect_zip.py "$ELECTRUM_SRC/electrum/zip_importer.py" "$OUT/connect.zip"
 ```
 
-La última comprobación carga el ZIP con el importador de Electrum y simula Qt. Falta verificar la autorización del ZIP, el menú y la comparación de direcciones con una cuenta de prueba en Electrum real.
+La última comprobación carga el ZIP con el importador de Electrum y simula Qt.
+
+## Integración con Electrum Qt real
+
+Usa un intérprete aislado con las dependencias de Electrum 4.9.0, PyQt6 y su biblioteca nativa. Exporta ELECTRUM_SRC y ELECTRUM_PYTHON con las rutas absolutas al árbol verificado y al intérprete. La prueba necesita el puerto local de regtest libre. Ejecútala por separado.
+
+```sh
+CONNECT_ZIP="$OUT/connect.zip" cargo test --locked --bin neutrino real_electrum_qt -- --ignored --nocapture
+```
+
+El ensayo crea dos carteras cifradas temporales, SegWit y Legacy, sin red Bitcoin. Activa el complemento con la primera abierta y después abre la segunda. Automatiza la cancelación y la aceptación del diálogo real de Qt sin pantalla. El servicio de NIDO ++ comprueba la dirección, importa ambas cuentas en memoria y reconoce duplicados. También se comprueban el modo discreto, la cancelación de sesión y el consumo único.
+
+El ensayo sustituye únicamente la fuente de la clave pública de autorización por una clave efímera para firmar y verificar el ZIP sin escribir en /etc. Las notificaciones finales se capturan en memoria. La confirmación de NIDO ++ se automatiza mediante llamadas internas del servicio. Quedan fuera del ensayo la instalación del paquete firmado de macOS, la autorización de sistema y la sincronización con una cadena real.
