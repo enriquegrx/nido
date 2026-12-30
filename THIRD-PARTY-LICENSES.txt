@@ -2510,7 +2510,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- neutrino 1.7.1
+- neutrino 1.7.2
 
 Circle Flags · local exit country icons
 https://github.com/HatScripts/circle-flags/tree/379588b5da95482d6bbf10bd45644a35b0609ea6
@@ -5547,7 +5547,7 @@ DEALINGS IN THE SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- neutrino 1.7.1
+- neutrino 1.7.2
 - ssh-key-fork-arti 0.6.7 <https://github.com/RustCrypto/SSH/tree/master/ssh-key>
 
 Copyright (c) 2021-2024 The RustCrypto Project Developers
@@ -6343,9 +6343,9 @@ THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLI
 MIT License (MIT)
 
 Used by:
-- neutrino 1.7.1
-- neutrino 1.7.1
-- neutrino 1.7.1
+- neutrino 1.7.2
+- neutrino 1.7.2
+- neutrino 1.7.2
 - tor-dirmgr 0.48.0 <https://gitlab.torproject.org/tpo/core/arti.git/>
 - tor-key-forge 0.48.0 <https://gitlab.torproject.org/tpo/core/arti.git/>
 - tor-llcrypto 0.48.0 <https://gitlab.torproject.org/tpo/core/arti.git/>
@@ -7273,7 +7273,7 @@ SOFTWARE.
 MIT License (MIT)
 
 Used by:
-- neutrino 1.7.1
+- neutrino 1.7.2
 
 MIT License
 

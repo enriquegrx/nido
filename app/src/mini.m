@@ -155,8 +155,8 @@ static NidoMini *mini;
                         : NSMakeRect(20, barY+36, 310, 23);
     }
     self.actions[1].enabled = [summary[@"can_lock"] boolValue];
-    self.actions[3].toolTip = english ? @"Hide Nido immediately and shut down safely"
-                                     : @"Ocultar Nido de inmediato y apagar de forma segura";
+    self.actions[3].toolTip = english ? @"Hide NIDO ++ immediately and shut down safely"
+                                     : @"Ocultar NIDO ++ de inmediato y apagar de forma segura";
 }
 @end
 

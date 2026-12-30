@@ -34,14 +34,16 @@ async function testInBrowser() {
   try {
     await update(route({ DE: 2 }));
     const explorer = node('ws').querySelector('[data-ws="6"]');
-    assert(explorer.hidden && document.title.includes('NIDO ++'), 'basic mode or branding missing');
+    assert(!explorer.hidden && document.title.includes('NIDO ++'), 'Explorer missing by default');
+    node('mode17').click();
+    assert(explorer.hidden, 'explicit basic preference ignored');
     node('mode17').click();
     assert(!explorer.hidden, 'advanced tools unavailable');
     explorer.click();
     node('mode17').click();
     assert(explorer.hidden && node('screen-name').textContent === 'Resumen', 'return to basic failed');
     node('ws').querySelector('[data-ws="3"]').click();
-    assert(node('screen-name').textContent === 'Conexiones' && node('bar-version').textContent === 'v1.7.1',
+    assert(node('screen-name').textContent === 'Conexiones' && node('bar-version').textContent === 'v1.7.2',
       'sidebar title or application version missing');
     assert(node('status-rpc').textContent.includes('RPC reciente') && node('status-rpc').textContent.includes('7 s') &&
       node('status-bolt').textContent.includes('1 sesión') && node('status-tor').querySelector('.ok') &&
@@ -74,6 +76,10 @@ async function testInBrowser() {
     await node('electrum-form').onsubmit({ preventDefault() {} });
     assert(node('electrum-first').textContent === 'fixture-address' && node('electrum-import').disabled,
       'pairing enabled without confirmation');
+    window.refresh.lastSample = Date.now()-16000;
+    window.dispatchEvent(new Event('focus'));
+    assert(node('electrum-first').textContent === 'fixture-address','focus lost pairing preview');
+    await window.refresh();
     node('electrum-match').click();
     assert(!node('electrum-import').disabled, 'confirmation did not enable enrollment');
     await node('electrum-import').onclick();
@@ -98,6 +104,12 @@ async function testInBrowser() {
       node('status-rpc').textContent.includes('RPC inactivo'), 'paused session or stale activity shown as current');
     await update(route({ DE: 2 }), { multiple: true, complete: true, clients: { electrum_pending: 30 } });
     assert(node('status-bolt').textContent.includes('cuentas emparejadas y sus rangos'), 'missing coverage warning');
+    pendingSince = performance.now()-31000;
+    renderElectrum();
+    assert(node('status-bolt').textContent.includes('30') && node('status-bolt').textContent.includes('agotó el plazo'), 'extended wait missing');
+    window.togglePrivate();
+    assert(pendingSince === null && !node('status-bolt').textContent.includes('agotó el plazo'), 'pending duration leaked');
+    window.togglePrivate();
     await update(route({ DE: 2 }), { multiple: true, clients: { electrum_pending: 30 } });
     assert(!node('status-bolt').textContent.includes('sus rangos'), 'normal scan misreported as unpaired');
     await update(route({ DE: 2 }), { clients: { rpc_age_secs: null, electrum_paired: false } });
@@ -139,7 +151,7 @@ async function testInBrowser() {
     assert(count('wallet-tor') === 1 && count('tray-tor') === 1 && status().includes('Alemania') &&
       trayLabel().includes('Alemania'), 'two streams in Germany should show one named flag');
     assert(node('node-vpn').textContent.includes('Proton VPN conectado') &&
-      node('node-vpn').textContent.includes('Tor activo y tráfico TCP de Nido por Proton VPN') &&
+      node('node-vpn').textContent.includes('Tor activo y tráfico TCP de NIDO ++ por Proton VPN') &&
       node('peers').textContent.includes('por Proton VPN'), 'verified Proton routes were not shown');
     await update(route({ DE: 2 }), { vpn: { state: 'connected', tunnel: 1, outside: 1, unknown: 0 } });
     assert(node('status-vpn').querySelector('.bad'), 'traffic outside tunnel did not raise an alert');
@@ -216,6 +228,21 @@ async function testInBrowser() {
     const until = performance.now() + 2500;
     while (!peerFlags() && performance.now()<until) await new Promise(resolve=>setTimeout(resolve,50));
     assertPeerCountry('Francia');
+    const box = document.createElement('div');
+    view.app.switchable = view.app.supervised = true;
+    node('config-save').open = true;
+    offerDisplayImport(box, 'bad', 99, backupTicket12);
+    assert(!box.childElementCount,'invalid preferences offered');
+    offerDisplayImport(box, 'en', 1.2, backupTicket12);
+    const buttons = box.querySelectorAll('button');
+    assert(buttons.length === 2, 'missing display choices');
+    const original = window.rpc, calls = [];
+    window.rpc = async (method,params) => { calls.push([method,...params]); };
+    await buttons[1].onclick();
+    clearBackup12();
+    await buttons[0].onclick();
+    window.rpc = original;
+    assert(JSON.stringify(calls) === '[["setzoom",1.2]]', 'stale or unrequested preference applied');
     navigator.sendBeacon('/result', 'PASS');
   } catch (err) {
     navigator.sendBeacon('/result', String(err.message || err) + '\n' + (err.stack || ''));
@@ -289,7 +316,7 @@ const server = createServer(async (req, res) => {
     if (fixture.offline || (fixture.peerFailure && method === 'getpeerstatus')) { res.writeHead(503).end(); return; }
     const transport = fixture.transport;
     const value = method === 'getappinfo' ? {
-      version: '1.7.1', electrum_close: fixture.close, electrum: {enabled: !fixture.disabled, port: 60607},
+      version: '1.7.2', electrum_close: fixture.close, electrum: {enabled: !fixture.disabled, port: 60607},
       clients: {rpc_age_secs: 7, electrum_sessions: 1, electrum_pending: 0, electrum_paired: true, ...fixture.clients},
       network: 'signet', language: fixture.language || 'es', locked: !!fixture.locked,
       tor: { chosen: true, level: transport?.source === 'external_proxy' ? 'proxy' : 'all',

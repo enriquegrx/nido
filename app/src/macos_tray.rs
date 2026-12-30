@@ -146,7 +146,7 @@ impl Report {
             generation: GENERATION.load(Ordering::SeqCst),
             can_lock: false,
             details: None,
-            title: format!("Nido · {}", if english { en } else { es }),
+            title: format!("NIDO ++ · {}", if english { en } else { es }),
             rows: ["RPC", "Electrum", "Tor", "VPN"].map(|name| format!("{name} · —")),
         }
     }
@@ -174,7 +174,7 @@ impl Report {
         }
         report.can_lock = data["can_lock"] == true;
         if data["discreet"] == true {
-            report.title = format!("Nido · {}", text("Modo discreto", "Discreet mode"));
+            report.title = format!("NIDO ++ · {}", text("Modo discreto", "Discreet mode"));
             return Some(report);
         }
         if data["discreet"] == false {
@@ -293,7 +293,7 @@ impl Report {
             Badge::Alert => 2,
             Badge::Locked => 3,
         };
-        let labels = std::iter::once(self.title.trim_start_matches("Nido · "))
+        let labels = std::iter::once(self.title.trim_start_matches("NIDO ++ · "))
             .chain(detail.iter().chain(&self.rows).map(String::as_str))
             .collect::<Vec<_>>();
         let data = serde_json::json!({
@@ -520,7 +520,7 @@ mod tests {
         sample["state"] = json!("locked");
         let locked = Report::parse(&sample.to_string()).unwrap();
         assert_eq!(locked.badge, Badge::Locked);
-        assert_eq!(locked.tooltip(), "Nido · Locked");
+        assert_eq!(locked.tooltip(), "NIDO ++ · Locked");
         assert!(locked.rows.iter().all(|row| row.ends_with('—')));
     }
 

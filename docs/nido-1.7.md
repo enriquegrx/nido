@@ -1,4 +1,4 @@
-# NIDO ++ 1.7.1 para macOS
+# NIDO ++ 1.7.2 para macOS
 
 NIDO ++ es un proyecto independiente de [enriquegrx](https://github.com/enriquegrx/nido) basado en [NIDO de Semilla Bitcoin](https://git.semillabitcoin.com/semillabitcoin/nido). Conserva la [licencia MIT](../LICENSE) y añade el bocadillo ++ al nido original. Semilla mantiene sus propias versiones.
 
@@ -58,3 +58,12 @@ node scripts/test-ui-desktop.mjs
 ```
 
 Comprueba también la coexistencia con perfiles temporales, la reanudación tras reposo y las conexiones a VPN y bóvedas en el Mac de destino. La integración con futuras revisiones de Semilla requiere comparar catálogo, RBF con descendientes, estado tras un error de escaneo y dependencias con la revisión publicada.
+
+## Cambios de la 1.7.2
+
+- Al volver de Electrum con la ventana visible se conserva la dirección de verificación si siguen coincidiendo cuenta, tipo y red. Ocultar la página, bloquear, cambiar de cuenta o despertar el equipo invalida la vista previa.
+- Conexiones avisa al observar consultas pendientes de forma continua durante 30 segundos. Indica el total actual y el tiempo observado, sin atribuirlo a una petición concreta. El modo privado descarta ese contador. Se mantiene el protocolo de Electrum oficial.
+- El Explorador está visible también en navegador al primer inicio. La elección explícita del modo básico sigue teniendo prioridad.
+- Tras un minuto sin avance del escaneo se muestra un aviso genérico en modo privado o sin una muestra de red actual.
+- En Nodo, abre Copia cifrada de ajustes y verifica una copia de NIDO 1.6 o NIDO ++. Puedes aplicar idioma y zoom individualmente. No se importan carteras, permisos, destinos de red ni puertos.
+- El modo Tor habitual usa Tor para bloques de las carteras y envíos. Las cabeceras y filtros pueden viajar directamente. Comprueba el estado de Tor en Conexiones antes de interpretar el avance de las cabeceras.
