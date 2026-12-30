@@ -1135,6 +1135,14 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
         <p id="electrum-close" class="notice" hidden></p>
         <details id="electrum-pair" hidden open>
           <summary id="electrum-pair-title">Añadir cartera de Electrum</summary>
+          <div id="connect-box" hidden>
+            <button type="button" id="connect-start">NIDO ++ Connect · Beta</button>
+            <div id="connect-help" hidden>
+              <p id="connect-instructions"></p>
+              <input id="connect-code" readonly autocomplete="off" spellcheck="false" aria-label="NIDO ++ Connect">
+              <button type="button" id="connect-cancel">Cancelar</button>
+            </div>
+          </div>
           <p>1. En Electrum, abre Cartera → Información y copia la clave pública maestra. Pégala aquí para iniciar el emparejamiento.</p>
           <form id="electrum-form">
             <fieldset>
@@ -3153,6 +3161,7 @@ function renderWallets() {
 }
 
 let pairingContext = null;
+let connectSession = null;
 let electrumCandidate = null;
 let electrumPreviewRequest = null;
 
@@ -3167,7 +3176,19 @@ function sameElectrumAccount(candidate) {
   return !!current && !!candidate && current.network === candidate.network && current.key === candidate.key && current.type === candidate.type;
 }
 
+function stopConnect() {
+  const session = connectSession;
+  connectSession = null;
+  if (!session) return;
+  clearTimeout(session.timer);
+  $("connect-code").value = "";
+  $("connect-help").hidden = true;
+  $("connect-start").disabled = false;
+  if (session.port) void rpc("nidoconnect", ["cancel", session.port]).catch(() => {});
+}
+
 function clearElectrumPreview() {
+  stopConnect();
   electrumPreviewRequest?.abort();
   electrumPreviewRequest = null;
   electrumCandidate = null;
@@ -3435,6 +3456,7 @@ function renderElectrum() {
   $("electrum-toggle").setAttribute("aria-pressed", String(bridge.enabled));
   $("electrum-details").hidden = !bridge.enabled;
   $("electrum-pair").hidden = !bridge.enabled;
+  $("connect-box").hidden = !view.app.controls || view.private;
   const paired = !!view.app.clients?.electrum_paired;
   const context = view.app.network + "/" + paired;
   if (pairingContext !== context) {
@@ -3464,6 +3486,49 @@ function electrumAccountError(error) {
   return Object.hasOwn(messages, error.message) ? t(messages[error.message]) : error.message;
 }
 
+$("connect-cancel").onclick = stopConnect;
+$("connect-code").onclick = () => $("connect-code").select();
+$("electrum-pair").addEventListener("toggle", () => { if (!$("electrum-pair").open) stopConnect(); });
+$("connect-start").onclick = async () => {
+  const account = currentElectrumAccount();
+  if (!account || connectSession) return;
+  clearElectrumPreview();
+  const session = connectSession = {};
+  $("connect-start").disabled = true;
+  const fail = () => {
+    if (session !== connectSession) return;
+    stopConnect();
+    $("electrum-result").textContent = lang === "en" ? "Request expired or invalid. Try a new code." : "Solicitud caducada o no válida. Genera otro código.";
+  };
+  const poll = async () => {
+    if (session !== connectSession) return;
+    if (!sameElectrumAccount(account)) return stopConnect();
+    try {
+      const offer = await rpc("nidoconnect", ["poll", session.port]);
+      if (session !== connectSession) return;
+      if (!sameElectrumAccount(account)) return stopConnect();
+      if (!offer) { session.timer = setTimeout(poll, 800); return; }
+      session.port = null;
+      stopConnect();
+      $("electrum-key").value = offer[0];
+      $("electrum-type").value = offer[1];
+      await previewElectrum();
+    } catch { fail(); }
+  };
+  try {
+    const [port, code] = await rpc("nidoconnect", ["begin"]);
+    if (session !== connectSession) return void rpc("nidoconnect", ["cancel", port]).catch(() => {});
+    session.port = port;
+    $("connect-instructions").textContent = lang === "en" ?
+      "Paste this code in Electrum → Tools → NIDO ++ Connect within 90 seconds. Keep it private." :
+      "Pega este código en Electrum → Herramientas → NIDO ++ Connect en 90 segundos. No lo compartas.";
+    $("connect-cancel").textContent = lang === "en" ? "Cancel" : "Cancelar";
+    $("connect-help").hidden = false;
+    $("connect-code").value = code;
+    $("connect-code").select();
+    await poll();
+  } catch { fail(); }
+};
 $("electrum-copy").onclick = () => copy($("electrum-address").textContent);
 $("electrum-toggle").onclick = async () => {
   const toggle = $("electrum-toggle");
@@ -3489,8 +3554,11 @@ new MutationObserver(() => { if (view.ws !== 3) clearElectrumPreview(); })
 document.addEventListener("visibilitychange", () => { if (document.hidden) clearElectrumPreview(); });
 window.addEventListener("pagehide", clearElectrumPreview);
 
-$("electrum-form").onsubmit = async (event) => {
+$("electrum-form").onsubmit = (event) => {
   event.preventDefault();
+  return previewElectrum();
+};
+async function previewElectrum() {
   clearElectrumPreview();
   const candidate = currentElectrumAccount();
   if (!candidate) return;
@@ -5584,6 +5652,7 @@ window.nidoLowPower = () => extra15.eco || (desktopUI.cfg?.economy ?? true);
 window.nidoScreenLocked = () => !!(desktopUI.locked || desktopUI.locking);
 
 function screenCover(cfg) {
+  stopConnect();
   if (desktopUI.locked) { if (cfg) $("cover-touch").hidden = !cfg.touch; return; }
   desktopUI.locked = true;
   clearSession12();

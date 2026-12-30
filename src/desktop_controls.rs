@@ -171,7 +171,9 @@ impl Screen {
     }
 }
 
+mod connect;
 pub struct Controls {
+    connect: Mutex<Option<connect::Session>>,
     screen: Mutex<Screen>,
     prompts: tokio::sync::Mutex<()>,
     settings_epoch: std::sync::atomic::AtomicU64,
@@ -218,6 +220,7 @@ impl Controls {
             .unwrap_or_default();
         Self {
             prefs_file,
+            connect: Mutex::new(None),
             screen: Mutex::new(Screen {
                 prefs,
                 activity: Instant::now(),
@@ -544,6 +547,9 @@ pub async fn dispatch(
         writeln!(io::stdout().lock(), "NIDO_QUIT_CLIENTS").map_err(|_| error("settings"))?;
         return Ok(json!(true));
     }
+    if locked || state.locked() {
+        controls.connect.lock().unwrap().take();
+    }
     if locked {
         match method {
             "getappinfo" | "screenactivity" | "lockscreen" => {
@@ -602,6 +608,13 @@ pub async fn dispatch(
         screen.expired(encrypted) || screen.lock_epoch != epoch
     };
     match method {
+        "nidoconnect" => {
+            let result = connect::dispatch(state, params, epoch).await?;
+            if stale() {
+                return Err(error("locked"));
+            }
+            Ok(result)
+        }
         "nidodiscreet" => {
             let mode = flag(&params[0])?;
             let mut s = controls.screen.lock().unwrap();
@@ -609,6 +622,9 @@ pub async fn dispatch(
                 return Err(error("locked"));
             }
             s.recent.visibility(!mode);
+            if mode {
+                controls.connect.lock().unwrap().take();
+            }
             crate::tray_status::set_discreet(mode);
             Ok(json!(true))
         }

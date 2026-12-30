@@ -83,6 +83,9 @@ async function testInBrowser() {
     await node('electrum-form').onsubmit({ preventDefault() {} });
     assert(node('electrum-result').textContent.includes('ya está emparejada') && node('electrum-import').disabled && !node('electrum-key').value,'duplicate pairing');
     await update(route({ DE: 2 }), { multiple: true });
+    await node('connect-start').onclick();
+    assert(node('electrum-first').textContent === 'fixture-address' && node('electrum-import').disabled &&
+      !node('connect-code').value && node('connect-help').hidden, 'Connect must clear the code and require confirmation');
     node('electrum-label').value = 'Viajes';
     node('electrum-key').value = 'xpub' + '1'.repeat(107);
     await node('electrum-form').onsubmit({ preventDefault() {} });
@@ -319,6 +322,11 @@ const server = createServer(async (req, res) => {
         ];
         if (fixture.added) result.push({ ...row, wallet: 'third', name: fixture.added });
         res.end(JSON.stringify({ id, result }));
+        return;
+      }
+      if (method === 'nidoconnect') {
+        const result = params[0] === 'begin' ? [55555, 'synthetic'] : ['tpub' + '1'.repeat(107), 'p2pkh'];
+        res.end(JSON.stringify({id, result}));
         return;
       }
       if (method === 'previewelectrumaccount') {
