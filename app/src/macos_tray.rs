@@ -90,14 +90,14 @@ enum Badge {
 
 impl Badge {
     fn icon(self) -> Image<'static> {
-        // AppKit scales the artwork down to 22 pt. Keep the bird visible and
+        // AppKit scales the artwork down to 22 pt. Keep the bird and the upper-right ++ visible and
         // outline the badge for contrast on both light and dark menu bars.
         let nest = tauri::include_image!("./icons/128x128.png");
         let mut pixels = nest.rgba().to_vec();
         let ink = [26, 33, 43, 255];
         let white = [255, 255, 255, 255];
         for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
-            let x = (i % 128) as i32 - 99;
+            let x = (i % 128) as i32 - 29;
             let y = (i / 128) as i32 - 31;
             let distance = x * x + y * y;
             let color = match distance {

@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="assets/nido-512.png" alt="Nido" width="160">
+  <img src="assets/nidoplusplus.png" alt="NIDO ++" width="160">
 </p>
 
 <h1 align="center">NIDO ++</h1>
