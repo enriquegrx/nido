@@ -53,18 +53,22 @@ impl Server {
         let stdout = server.0.stdout.take().unwrap();
         let (send, recv) = mpsc::channel();
         std::thread::spawn(move || {
+            let mut announced = None;
             for line in BufReader::new(stdout).lines().map_while(Result::ok) {
                 if let Some(port) = line
                     .strip_prefix("NIDO_URL http://127.0.0.1:")
                     .and_then(|s| s.strip_suffix('/'))
                 {
-                    let _ = send.send(port.parse::<u16>().unwrap());
+                    assert!(announced.is_none());
+                    announced = Some(port.parse::<u16>().unwrap());
+                } else if line == "NIDO_HTTP_READY" {
+                    let _ = send.send(announced.take().expect("URL before readiness"));
                 }
             }
         });
         let port = recv
             .recv_timeout(TIMEOUT)
-            .expect("sidecar should announce its own URL");
+            .expect("sidecar should announce its own URL and finish initialization");
         (server, port)
     }
 

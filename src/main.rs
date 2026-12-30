@@ -713,6 +713,11 @@ async fn main() {
         tokio::spawn(tray_status::publish(Arc::downgrade(&state)));
     }
     let stopping = state.clone();
+    if args.app && supervised {
+        // Only the bundled supervisor uses this readiness signal. No URL or
+        // session secret is sent to the splash page.
+        println!("NIDO_HTTP_READY");
+    }
     axum::serve(listener, app)
         .with_graceful_shutdown(async move { stopping.shutdown.notified().await })
         .await

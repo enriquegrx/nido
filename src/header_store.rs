@@ -67,6 +67,10 @@ impl HeaderStore {
             .open(path)?;
         let file_len = file.metadata()?.len();
         let mut store = HeaderStore::new(Records::File(file.try_clone()?), network);
+        // Limit the initial reservation even if the file is sparse or damaged.
+        store
+            .by_hash
+            .reserve((file_len / RECORD).min(1_000_000) as usize);
         let mut reader = BufReader::new(file);
         let mut prev = store.genesis.block_hash();
         let mut buf = [0u8; RECORD as usize];
@@ -74,10 +78,14 @@ impl HeaderStore {
             let Ok(header) = consensus::deserialize::<Header>(&buf) else {
                 break;
             };
-            if header.prev_blockhash != prev || header.validate_pow(header.target()).is_err() {
+            if header.prev_blockhash != prev {
                 break;
             }
-            prev = header.block_hash();
+            // validate_pow already returns the hash of the verified header.
+            let Ok(hash) = header.validate_pow(header.target()) else {
+                break;
+            };
+            prev = hash;
             store.tip += 1;
             store.by_hash.insert(key(&prev), store.tip);
         }
@@ -462,6 +470,27 @@ mod tests {
         expected.extend(heights_and_hashes(&branch));
         assert_eq!(stored(&s), expected);
         assert_eq!(stored(&open(&path)), expected);
+    }
+
+    #[test]
+    #[ignore = "local startup benchmark on synthetic regtest data"]
+    fn measure_header_reload() {
+        let scratch = Scratch::new("reload-time");
+        let path = scratch.path();
+        let count = 100_000;
+        let chain = chain_from(genesis_hash(), 1, count, 7);
+        let mut file = std::io::BufWriter::new(File::create(&path).unwrap());
+        for item in &chain {
+            use bdk_wallet::bitcoin::consensus::Encodable;
+            item.header.consensus_encode(&mut file).unwrap();
+        }
+        drop(file);
+        for _ in 0..3 {
+            let start = std::time::Instant::now();
+            let store = open(&path);
+            assert_eq!(store.tip(), count);
+            eprintln!("Reloaded {count} headers in {:?}", start.elapsed());
+        }
     }
 
     #[test]

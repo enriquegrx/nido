@@ -27,3 +27,9 @@ La pausa afecta al almacenamiento de filtros. Otros servicios y carteras pueden 
 ## Distribución
 
 La [guía del canal firmado](actualizaciones-macos.md) explica cómo preparar la entrega de GitHub. Las compilaciones locales sin canal siguen funcionando sin consultar GitHub. No instales una segunda copia sobre una instancia en ejecución.
+
+## Inicio en la 1.8.1
+
+La ventana muestra una página local de NIDO ++ hasta que el servicio ha terminado de preparar la interfaz. La página de espera no recibe la clave ni el identificador de sesión. El formulario de desbloqueo aparece después de comprobar las cabeceras locales y preparar los servicios. Se conserva la validación del enlace y la prueba de trabajo de cada cabecera.
+
+Para medir exclusivamente la reapertura del índice con 100.000 cabeceras de regtest, ejecuta `cargo test --locked --bin neutrino measure_header_reload -- --ignored --nocapture`. La prueba genera un directorio temporal y no usa el perfil real.

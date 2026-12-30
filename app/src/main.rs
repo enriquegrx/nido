@@ -116,8 +116,10 @@ fn start(
             if line.starts_with("NIDO_") {
                 macos_events::handle(&app, &line);
             }
-            if let Some(url) = line.strip_prefix("NIDO_URL ") {
-                let _ = tx.send(url.trim().to_string());
+            if line == "NIDO_HTTP_READY" {
+                let _ = tx.send(None);
+            } else if let Some(url) = line.strip_prefix("NIDO_URL ") {
+                let _ = tx.send(Some(url.trim().to_string()));
             } else if line == "NIDO_CONFIRMATION_NOTICE" {
                 if let Some(window) = app.get_webview_window(WINDOW) {
                     if !window.is_focused().unwrap_or(true) {
@@ -128,12 +130,21 @@ fn start(
             }
         }
     });
-    let start = Instant::now();
-    while start.elapsed() < Duration::from_secs(30) {
-        if let Ok(url) = rx.recv_timeout(Duration::from_millis(250)) {
-            let url = sidecar_url(&url)?;
-            *nido.url.lock().unwrap() = Some(url.clone());
-            return Some(url);
+    // Keep the address for clean shutdown, but never navigate while the
+    // service is still verifying the local header chain.
+    let mut deadline = Instant::now() + Duration::from_secs(30);
+    let mut announced = None;
+    while Instant::now() < deadline {
+        match rx.recv_timeout(Duration::from_millis(250)) {
+            Ok(Some(raw)) if announced.is_none() => {
+                let url = sidecar_url(&raw)?;
+                *nido.url.lock().unwrap() = Some(url.clone());
+                announced = Some(url);
+                deadline = Instant::now() + Duration::from_secs(120);
+            }
+            Ok(None) => return announced,
+            Err(mpsc::RecvTimeoutError::Timeout) => (),
+            _ => return None,
         }
         if exit_code(nido).is_some() {
             return None;
@@ -283,6 +294,7 @@ fn point_window(app: &AppHandle, url: Url, retry: &mpsc::SyncSender<()>) {
         };
         let _ = builder
             .title("NIDO ++")
+            .background_color(tauri::window::Color(14, 17, 23, 255))
             .inner_size(1280.0, 820.0)
             .min_inner_size(720.0, 480.0)
             .on_navigation(move |url| {
@@ -310,6 +322,11 @@ fn run_nido(
 ) {
     let (retry, requested) = mpsc::sync_channel(0);
     loop {
+        let splash = Url::parse(RECOVERY_PAGE)
+            .unwrap()
+            .join("loading.html")
+            .unwrap();
+        point_window(&app, splash, &retry);
         // A fresh channel per child prevents a late report from a previous network.
         #[cfg(target_os = "macos")]
         let (status, reports) = tray.starting();
