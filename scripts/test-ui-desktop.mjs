@@ -70,7 +70,7 @@ import { writeFileSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 const cases = [[1,1350,970,'wallets'],[2,1360,1080,'node'],[5,1280,820,'pending'],[5,1340,945,""],[5,1280,920,'expanded'],[5,390,844,'mobile'],[5,320,670,'en'],[5,1200,820,'private'],[6,1250,900,'transaction'],[6,390,850,'block'],[7,1300,950,''],[7,390,844,'mobile'],[8,1340,1430,''],[8,320,670,'en'],[8,1000,800,'light']];
 const fixtures = {
- version:'1.7.0',encrypted:true,controls:{minutes:5,touch:true,notifications:true,autosleep:true,touch_available:true,vpn:true,economy:true}, network:'signet', language:'es',locked:false, supervised:true, node_editable:true,encryptable:true,networks:['mainnet','signet','testnet4'],ports:{mainnet:8337,signet:38337,testnet4:48337}, switchable:true,
+ version:'1.7.1',encrypted:true,controls:{minutes:5,touch:true,notifications:true,autosleep:true,touch_available:true,vpn:true,economy:true}, network:'signet', language:'es',locked:false, supervised:true, node_editable:true,encryptable:true,networks:['mainnet','signet','testnet4'],ports:{mainnet:8337,signet:38337,testnet4:48337}, switchable:true,
  clients: {rpc_age_secs:8, electrum_sessions:1, electrum_pending:0, electrum_paired:true},
  electrum:{enabled:true,port:60607},tor:{ chosen:true, level:'all',enabled:true,state:'ready',transport:{source:'arti',state:'ready',active:{exit_countries:{DE:2,FR:1}}}}
 };
@@ -165,9 +165,20 @@ try {
     if(tab===8&&await evaluate('!!Array.from($("s-body").querySelectorAll("button")).find(b=>/Abrir Electrum|Open Electrum/.test(b.textContent)&&!b.disabled)'))throw Error("unmounted wallet allowed");
     if(mode==="pending")await evaluate(`(()=>{
       const check=(v,m)=>{if(!v)throw Error(m)};
+      const count=()=>document.querySelectorAll("#ws button:not([hidden])").length;
+      localStorage.removeItem("nidoplusplus.advanced"); renderMode17();
+      check(count()===8,"desktop default");
+      $("mode17").click();renderMode17();check(count()===5,"basic choice");
+      $("mode17").click();renderMode17();check(count()===8,"advanced choice");
       check(!$("pending16").hidden&&$("reason16").textContent.includes("99,86"),"scan progress");
       $("pending16").click();
       check(view.ws===1&&view.selected==="2","wallet link");
+      const wallet=view.wallets.find(w=>w.wallet===view.selected);
+      wallet.idle_secs=350;wallet.recovery={stalled:true,last_retry_secs:80};renderDetail();
+      check($("detail").textContent.includes("Último reintento"),"scan retry");
+      wallet.recovery.waiting_for_vpn=true;renderDetail();
+      check($("detail").textContent.includes("Esperando la VPN")&&!$("detail").textContent.includes("Último reintento"),"VPN pause");
+      delete wallet.recovery;delete wallet.idle_secs;
       setWorkspace(5);
       view.wallets[0].state="queued";renderOverview12();$("status16").click();
       check(!$("all16").hidden&&$("list").querySelectorAll("tr").length===2,"filter");

@@ -109,6 +109,12 @@ impl Bridge {
         } else if !enabled && let Some(job) = server.take() {
             job.abort();
             let _ = job.await;
+            #[cfg(target_os = "macos")]
+            if let Some(state) = self.state.get().and_then(Weak::upgrade)
+                && let Some(controls) = &state.controls
+            {
+                controls.clear_electrum();
+            }
         }
         Ok(())
     }
@@ -621,6 +627,30 @@ async fn send(stream: &mut tokio::net::tcp::OwnedWriteHalf, value: Value) -> Res
     Ok(())
 }
 
+#[cfg(target_os = "macos")]
+fn note_close(state: &AppState, session: &Session<'_>, elapsed: Duration) {
+    let Some(controls) = &state.controls else {
+        return;
+    };
+    let pending = session
+        .pending
+        .iter()
+        .filter(|s| s.waiting.is_some())
+        .count();
+    if pending == 0 || state.locked() {
+        return;
+    }
+    let paired = enrolled_accounts(state);
+    let scanning = state.engines.try_read().ok().map(|engines| {
+        engines.iter().any(|e| {
+            paired.contains(&canonical_desc(e.external()))
+                && e.sync_problem().is_none()
+                && e.gap().map_or_else(|| !e.is_synced(), |gap| gap.running)
+        })
+    });
+    controls.closed_electrum(elapsed.as_secs(), pending, scanning);
+}
+
 async fn session(stream: TcpStream, state: &AppState, proofs: &Proofs) -> Result<()> {
     let (reader, mut writer) = stream.into_split();
     let mut reader = BufReader::new(reader);
@@ -631,7 +661,7 @@ async fn session(stream: TcpStream, state: &AppState, proofs: &Proofs) -> Result
     tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
     loop {
         let chunk = tokio::select! {
-            result = reader.fill_buf() => result?,
+            result = reader.fill_buf() => result,
             _ = tick.tick() => {
                 if active.negotiated.is_none() && opened.elapsed() > Duration::from_secs(30) {
                     return Ok(());
@@ -642,9 +672,16 @@ async fn session(stream: TcpStream, state: &AppState, proofs: &Proofs) -> Result
                 continue;
             }
         };
-        if chunk.is_empty() {
-            return Ok(());
-        }
+        // Observe transport closure only. Revocation and server shutdown cancel
+        // this future and must not be reported as a remote disconnection.
+        let chunk = match chunk {
+            Ok(bytes) if !bytes.is_empty() => bytes,
+            end => {
+                #[cfg(target_os = "macos")]
+                note_close(state, &active, opened.elapsed());
+                return end.map(|_| ()).map_err(Into::into);
+            }
+        };
         let newline = chunk.iter().position(|&b| b == b'\n');
         let count = newline.unwrap_or(chunk.len());
         if frame.len() + count > MAX_FRAME {
@@ -780,6 +817,66 @@ mod tests {
                 .await
                 .unwrap();
             assert_eq!(features["nido_wait_v1"], false);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[tokio::test]
+    async fn transport_close_reports_only_the_pending_requests_on_that_socket() {
+        use crate::desktop_controls::{Controls, dispatch};
+        let mut state = AppState::new("regtest", "nido", "test", vec![], None, None, None);
+        state.controls = Some(Controls::new(Path::new("/dev/null")));
+        let state = Arc::new(state);
+        dispatch(&state, None, "nidodiscreet", &json!([false]))
+            .await
+            .unwrap();
+        let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+        for count in [0, 1] {
+            let mut socket = TcpStream::connect(listener.local_addr().unwrap())
+                .await
+                .unwrap();
+            let (incoming, _) = listener.accept().await.unwrap();
+            let service = state.clone();
+            let task =
+                tokio::spawn(async move { session(incoming, &service, &Proofs::default()).await });
+            let hello = json!({"id":1,"method":"server.version","params":["client","1.4"]});
+            socket
+                .write_all(format!("{hello}\n").as_bytes())
+                .await
+                .unwrap();
+            if count > 0 {
+                let sub = json!({"id":2,"method":"blockchain.scripthash.subscribe","params":["ab".repeat(32)]});
+                socket
+                    .write_all(format!("{sub}\n").as_bytes())
+                    .await
+                    .unwrap();
+            }
+            socket.shutdown().await.unwrap();
+            timeout(Duration::from_secs(3), task)
+                .await
+                .unwrap()
+                .unwrap()
+                .unwrap();
+            let info = dispatch(&state, None, "getappinfo", &json!([]))
+                .await
+                .unwrap();
+            let event = &info["electrum_close"];
+            if count == 0 {
+                assert!(event.is_null());
+            } else {
+                assert_eq!(event["pending"], 1);
+                assert_eq!(event["scanning"], false);
+                assert_eq!(event.as_object().unwrap().len(), 4);
+                assert!(event["at"].is_u64() && event["seconds"].is_u64());
+                assert!(
+                    crate::methods::dispatch(&state, None, "getappinfo", &json!([]))
+                        .await
+                        .unwrap()
+                        .get("electrum_close")
+                        .is_none()
+                );
+            }
+            assert_eq!(state.electrum.client_counts(), (0, 0));
         }
     }
 

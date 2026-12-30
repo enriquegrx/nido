@@ -1283,6 +1283,14 @@ pub async fn dispatch(
                 }
                 if let Some(idle) = e.idle_secs() {
                     v["idle_secs"] = json!(idle);
+                    #[cfg(target_os = "macos")]
+                    if idle >= 60 && matches!(v["state"].as_str(), Some("scanning" | "filling")) {
+                        v["recovery"] = state.scanner.recovery_status(
+                            Some(idle),
+                            state.peer_book.searching(),
+                            crate::scanner::waiting_for_tunnel(&state.peer_book),
+                        );
+                    }
                 }
                 // How long its first sync took, for testers to share: the time Nido ran.
                 if let crate::engine::FirstSync::Done { secs, tor } = e.first_sync_now() {

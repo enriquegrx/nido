@@ -41,18 +41,31 @@ async function testInBrowser() {
     node('mode17').click();
     assert(explorer.hidden && node('screen-name').textContent === 'Resumen', 'return to basic failed');
     node('ws').querySelector('[data-ws="3"]').click();
-    assert(node('screen-name').textContent === 'Conexiones' && node('bar-version').textContent === 'v1.7.0',
+    assert(node('screen-name').textContent === 'Conexiones' && node('bar-version').textContent === 'v1.7.1',
       'sidebar title or application version missing');
     assert(node('status-rpc').textContent.includes('RPC reciente') && node('status-rpc').textContent.includes('7 s') &&
       node('status-bolt').textContent.includes('1 sesión') && node('status-tor').querySelector('.ok') &&
       node('status-vpn').querySelector('.ok'), 'live application indicators missing');
     assert(!node('electrum-pair').open, 'a paired user was asked to pair again');
+    const close = {at:Math.floor(Date.now()/1000), seconds:65, pending:3, scanning:true};
+    await update(route({DE:2}),{close});
+    assert(node('electrum-close').textContent.includes('Pendientes · 3') && node('electrum-close').textContent.includes('1 min'), 'missing close summary');
+    window.togglePrivate();
+    assert(node('electrum-close').hidden && !node('electrum-close').textContent, 'private close summary');
+    window.togglePrivate();
+    await update(route({DE:2}),{close:{...close,at:close.at-601}});
+    assert(node('electrum-close').hidden, 'expired close summary');
     const accounts = () => [...node('electrum-accounts').querySelectorAll('article')];
     await update(route({ DE: 2 }), { multiple: true });
     assert(accounts().length === 2 && accounts()[0].textContent.includes('Personal') &&
       accounts()[1].textContent.includes('Ahorro') && accounts()[1].querySelector('progress').value === 32 &&
       node('electrum-pair-title').textContent === 'Añadir otra cartera', 'wrong paired wallets or scan');
     node('electrum-pair').open = true;
+    await update(route({ DE: 2 }), { multiple: true, duplicate: true });
+    node('electrum-key').value = 'tpub' + '1'.repeat(107);
+    await node('electrum-form').onsubmit({ preventDefault() {} });
+    assert(node('electrum-result').textContent.includes('ya está emparejada') && node('electrum-import').disabled && !node('electrum-key').value,'duplicate pairing');
+    await update(route({ DE: 2 }), { multiple: true });
     node('electrum-label').value = 'Viajes';
     node('electrum-key').value = 'xpub' + '1'.repeat(107);
     await node('electrum-form').onsubmit({ preventDefault() {} });
@@ -198,6 +211,11 @@ async function testInBrowser() {
     }
     assert(!torFlags() && !peerFlags() && status().includes('sin verificar'), 'a stalled RPC kept old flags indefinitely');
     assert(!node('connections').querySelector('.ok') && node('tray-status').textContent === 'Sin respuesta', 'stalled RPC retained green indicators');
+    await fetch('/fixture', {method:'POST', body:JSON.stringify({transport:route({DE:1})})});
+    window.dispatchEvent(new Event('nido-resume'));
+    const until = performance.now() + 2500;
+    while (!peerFlags() && performance.now()<until) await new Promise(resolve=>setTimeout(resolve,50));
+    assertPeerCountry('Francia');
     navigator.sendBeacon('/result', 'PASS');
   } catch (err) {
     navigator.sendBeacon('/result', String(err.message || err) + '\n' + (err.stack || ''));
@@ -244,7 +262,7 @@ const server = createServer(async (req, res) => {
       const row = { type: 'p2wpkh', state: 'synced', tip: 123, balance_sat: 0, txs: 0, electrum: true };
       if (method === 'getscanstatus') {
         const result = [
-          { ...row, wallet: 'personal', name: 'Personal', account: 0 },
+          { ...row, wallet: 'personal', name: 'Personal', account: 0, first_address: fixture.duplicate ? 'fixture-address' : null },
           { ...row, wallet: 'core', name: 'Sparrow', electrum: false },
           { ...row, wallet: 'savings', name: 'Ahorro', account: 1, state: fixture.complete ? 'synced' : 'scanning', progress: 0.32, height: 40 },
         ];
@@ -271,7 +289,7 @@ const server = createServer(async (req, res) => {
     if (fixture.offline || (fixture.peerFailure && method === 'getpeerstatus')) { res.writeHead(503).end(); return; }
     const transport = fixture.transport;
     const value = method === 'getappinfo' ? {
-      version: '1.7.0', electrum: {enabled: !fixture.disabled, port: 60607},
+      version: '1.7.1', electrum_close: fixture.close, electrum: {enabled: !fixture.disabled, port: 60607},
       clients: {rpc_age_secs: 7, electrum_sessions: 1, electrum_pending: 0, electrum_paired: true, ...fixture.clients},
       network: 'signet', language: fixture.language || 'es', locked: !!fixture.locked,
       tor: { chosen: true, level: transport?.source === 'external_proxy' ? 'proxy' : 'all',

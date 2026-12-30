@@ -131,7 +131,7 @@ pub(crate) async fn process(state: &AppState, prefs: Value, args: &Value) -> Opt
         let _permit = permit;
         if let Some(data) = input {
             let settings = decode(&data, &pw)?;
-            Some(json!({"settings":settings}))
+            comparison(settings, &v)
         } else {
             let dir = desktop::downloads_dir(|k| std::env::var(k).ok())?;
             let data = encode(&v, &pw)?;
@@ -142,6 +142,18 @@ pub(crate) async fn process(state: &AppState, prefs: Value, args: &Value) -> Opt
     .await
     .ok()
     .flatten()
+}
+
+fn comparison(settings: Settings, active: &Settings) -> Option<Value> {
+    // Return only field names for the running profile, never its node addresses.
+    let saved = serde_json::to_value(settings).ok()?;
+    let current = serde_json::to_value(active).ok()?;
+    let changed: Vec<_> = saved
+        .as_object()?
+        .iter()
+        .filter_map(|(key, value)| (current[key] != *value).then_some(key))
+        .collect();
+    Some(json!({"settings":saved,"changed":changed}))
 }
 
 #[cfg(test)]
@@ -172,6 +184,16 @@ mod tests {
         assert!(!bytes.windows(7).any(|s| s == b"mullvad"));
         let mut copy = decode(&bytes, password).unwrap();
         assert_eq!(copy.provider, "mullvad");
+        assert_eq!(
+            comparison(decode(&bytes, password).unwrap(), &prefs).unwrap()["changed"],
+            json!([])
+        );
+        copy.rpc_port = 38337;
+        copy.vpn = false;
+        let result = comparison(copy, &prefs).unwrap();
+        assert_eq!(result["changed"], json!(["rpc_port", "vpn"]));
+        assert_eq!(prefs.rpc_port, 38335);
+        let mut copy = decode(&bytes, password).unwrap();
         copy.minutes = 99;
         assert!(encode(&copy, password).is_none());
         assert!(decode(&bytes, "wrong").is_none());

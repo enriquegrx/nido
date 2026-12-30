@@ -1,4 +1,4 @@
-# NIDO ++ 1.7.0 para macOS
+# NIDO ++ 1.7.1 para macOS
 
 NIDO ++ es un proyecto independiente de [enriquegrx](https://github.com/enriquegrx/nido) basado en [NIDO de Semilla Bitcoin](https://git.semillabitcoin.com/semillabitcoin/nido). Conserva la [licencia MIT](../LICENSE) y añade el bocadillo ++ al nido original. Semilla mantiene sus propias versiones.
 
@@ -16,13 +16,25 @@ NIDO ++ es un proyecto independiente de [enriquegrx](https://github.com/enriqueg
 
 ## Vista básica y avanzada
 
-La barra básica muestra Resumen, Carteras, Nodo, Conexiones y Actividad. Pulsa **Avanzado** para añadir Explorador, Patrimonio y Sistema en la aplicación de escritorio. Los atajos 6, 7 y 8 también abren la vista avanzada cuando están disponibles. Al volver a la básica desde una de esas vistas se abre Resumen. La preferencia se guarda en el navegador. Cambiar de vista conserva las políticas de red y de acceso.
+La app de macOS abre las ocho vistas de NIDO 1.6 si no hay una preferencia guardada. Si ya elegiste la vista básica, la conserva. La barra básica muestra Resumen, Carteras, Nodo, Conexiones y Actividad. Pulsa **Avanzado** para añadir Explorador, Patrimonio y Sistema en la aplicación de escritorio. Los atajos 6, 7 y 8 también abren la vista avanzada cuando están disponibles. Al volver a la básica desde una de esas vistas se abre Resumen. La preferencia se guarda en el navegador. Cambiar de vista conserva las políticas de red y de acceso.
 
 ## Electrum
 
 En Conexiones activa el servidor local si lo necesitas. En Electrum abre Cartera → Información y copia únicamente la clave pública maestra de una cuenta compatible. La interfaz distingue los prefijos de la red principal y las redes de prueba. Comprueba en ambos programas la primera dirección de recepción antes de confirmar. Repite el proceso por cuenta.
 
 Cuando una cuenta está pendiente, las suscripciones válidas de otras cuentas pueden seguir recibiendo avisos. Las solicitudes repetidas se resuelven con el estado del mismo ciclo de la sesión. Un historial pendiente no se comunica como vacío. Con Electrum oficial una petición pendiente prolongada puede agotar el plazo del cliente. Completa el emparejamiento y escaneo antes de abrir varias carteras juntas. La [extensión experimental](../compat/electrum/README.md) solo se activa en regtest.
+
+### Si Electrum pierde una conexión
+
+En **Conexiones → Configurar Electrum** aparece el último cierre observado al leer una sesión con suscripciones pendientes. La hora es local. La duración corresponde a esa conexión y el número de solicitudes pendientes solo incluye las suyas. Si alguna cuenta Electrum estaba escaneando, también se indica. No se puede deducir la causa del cierre ni a qué cuenta pertenecía cada consulta.
+
+La aplicación de macOS conserva un único aviso en memoria durante un máximo de diez minutos. El bloqueo, el modo discreto y la desactivación del servidor lo borran. No se incluyen claves, direcciones ni identificadores. Si la primera dirección que verificas coincide con la de una cuenta ya emparejada, puedes abrir su escaneo directamente.
+
+## Escaneo, reposo y ajustes
+
+- **Carteras** distingue la espera de la VPN de la falta de avance. Si el servicio ha reintentado el escaneo compartido, puedes ver cuánto tiempo ha pasado desde el último reintento. Los umbrales del motor se mantienen en cinco minutos con proveedor de filtros y veinte mientras lo busca.
+- **Al despertar el Mac**, la aplicación invalida la muestra de red anterior y solicita datos recientes si la ventana está activa y desbloqueada. Las consultas de estado caducan a los 30 segundos. No se reenvían transacciones ni se cambian permisos o rutas.
+- **Copia cifrada de ajustes** muestra qué apartados de una copia verificada difieren de la configuración leída al iniciar la revisión. Esta consulta conserva los ajustes actuales. La copia no contiene las carteras.
 
 ## Convivencia con NIDO
 

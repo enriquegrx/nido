@@ -47,7 +47,59 @@ impl Default for Prefs {
     }
 }
 
+// Shared only with the authenticated desktop, never with RPC clients or the tray.
+#[derive(Clone, Copy)]
+struct CloseSample {
+    instant: Instant,
+    wall: SystemTime,
+    seconds: u64,
+    pending: usize,
+    scanning: Option<bool>,
+}
+
+#[derive(Default)]
+struct RecentClose {
+    visible: bool,
+    last: Option<CloseSample>,
+}
+
+impl RecentClose {
+    fn visibility(&mut self, visible: bool) {
+        self.visible = visible;
+        if !visible {
+            self.last = None;
+        }
+    }
+
+    fn expire(&mut self) {
+        let lifetime = Duration::from_secs(600);
+        // Wall time includes sleep. A backwards clock also discards the sample.
+        if self.last.is_some_and(|s| {
+            s.instant.elapsed() >= lifetime || !s.wall.elapsed().is_ok_and(|age| age < lifetime)
+        }) {
+            self.last = None;
+        }
+    }
+
+    fn info(&mut self) -> Value {
+        self.expire();
+        let Some(CloseSample {
+            instant: _,
+            wall,
+            seconds,
+            pending,
+            scanning,
+        }) = self.last
+        else {
+            return Value::Null;
+        };
+        json!({"at": wall.duration_since(SystemTime::UNIX_EPOCH).unwrap_or_default().as_secs(),
+               "seconds": seconds, "pending": pending, "scanning": scanning})
+    }
+}
+
 struct Screen {
+    recent: RecentClose,
     prefs: Prefs,
     activity: Instant,
     wall: SystemTime,
@@ -65,6 +117,7 @@ impl Screen {
         }
         // A Touch ID or password attempt started before lid close cannot
         // finish unlocking the session after the computer wakes.
+        self.recent.visibility(false);
         self.lock_epoch = self.lock_epoch.wrapping_add(1);
         !std::mem::replace(&mut self.locked, true)
     }
@@ -79,6 +132,7 @@ impl Screen {
             if !self.locked
                 && (self.activity.elapsed() >= idle || self.wall.elapsed().is_ok_and(|t| t >= idle))
             {
+                self.recent.visibility(false);
                 self.lock_epoch = self.lock_epoch.wrapping_add(1);
                 self.locked = true;
                 crate::tray_status::set_discreet(true);
@@ -109,6 +163,22 @@ fn biometric(prompt: i32) -> bool {
 }
 
 impl Controls {
+    pub(crate) fn closed_electrum(&self, seconds: u64, pending: usize, scanning: Option<bool>) {
+        let mut screen = self.screen.lock().unwrap();
+        if screen.recent.visible && !screen.locked && pending > 0 {
+            screen.recent.last = Some(CloseSample {
+                instant: Instant::now(),
+                wall: SystemTime::now(),
+                seconds,
+                pending,
+                scanning,
+            });
+        }
+    }
+    pub(crate) fn clear_electrum(&self) {
+        self.screen.lock().unwrap().recent.last = None;
+    }
+
     pub fn new(base: &Path) -> Self {
         let prefs_file = base.join("interface.json");
         let prefs = fs::read(&prefs_file)
@@ -124,6 +194,7 @@ impl Controls {
                 wall: SystemTime::now(),
                 locked: false,
                 lock_epoch: 0,
+                recent: RecentClose::default(),
             }),
             prompts: Default::default(),
             settings_epoch: Default::default(),
@@ -155,7 +226,9 @@ impl Controls {
 
     pub(super) fn window_locked(&self, state: &AppState) -> bool {
         let encrypted = state.vault.as_ref().is_some_and(|v| v.session_open());
-        self.screen.lock().unwrap().expired(encrypted)
+        let mut screen = self.screen.lock().unwrap();
+        screen.recent.expire();
+        screen.expired(encrypted)
     }
 
     async fn request_permission(&self) -> Result<(), RpcError> {
@@ -231,6 +304,7 @@ pub(super) fn host_events(state: Weak<AppState>) -> std::sync::Arc<tokio::sync::
                 b'K' => {
                     let mut screen = controls.screen.lock().unwrap();
                     if state.vault.as_ref().is_some_and(|v| v.session_open()) {
+                        screen.recent.visibility(false);
                         screen.lock_epoch = screen.lock_epoch.wrapping_add(1);
                         screen.locked = true;
                         drop(screen);
@@ -414,6 +488,7 @@ pub async fn dispatch(
         }
     }
     if state.locked() {
+        controls.clear_electrum();
         return methods::dispatch(state, wallet, method, params).await;
     }
     // Slow reads started by the old view may finish after a lock or even a
@@ -430,6 +505,7 @@ pub async fn dispatch(
             if s.expired(encrypted) || s.lock_epoch != epoch {
                 return Err(error("locked"));
             }
+            s.recent.visibility(!mode);
             crate::tray_status::set_discreet(mode);
             Ok(json!(true))
         }
@@ -465,6 +541,7 @@ pub async fn dispatch(
             if stale() {
                 return Ok(json!({"screen_locked":true,"controls":controls.detail()}));
             }
+            info["electrum_close"] = controls.screen.lock().unwrap().recent.info();
             info["controls"] = controls.detail();
             info["client_policy"] = state.clients.info();
             info["fortress_compatible"] = json!(crate::macos_vpn::compatible(state));
@@ -478,6 +555,7 @@ pub async fn dispatch(
         "lockscreen" if encrypted => {
             {
                 let mut screen = controls.screen.lock().unwrap();
+                screen.recent.visibility(false);
                 screen.lock_epoch = screen.lock_epoch.wrapping_add(1);
                 screen.locked = true;
             }
@@ -526,10 +604,14 @@ pub async fn dispatch(
                         .as_ref()
                         .ok_or_else(|| error("settings"))?
                         .base;
-                    return state
+                    let policy = state
                         .clients
                         .set(base, key, flag(value)?)
-                        .map_err(|_| error("settings"));
+                        .map_err(|_| error("settings"))?;
+                    if key != "allow_rpc" {
+                        controls.clear_electrum();
+                    }
+                    return Ok(policy);
                 }
                 "fortress" | "autonomous" => {
                     let enable = flag(value)?;
@@ -663,6 +745,7 @@ pub async fn dispatch(
                 return Err(RpcError::new(-32045, "screen_locked"));
             }
             if result.is_ok() && matches!(method, "setwalletspassword" | "forgetwallets") {
+                controls.clear_electrum();
                 let mut prefs = controls.screen.lock().unwrap().prefs;
                 controls
                     .settings_epoch
@@ -683,6 +766,26 @@ pub async fn dispatch(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn closing_details_expire_and_do_not_survive_privacy_or_screen_lock() {
+        let c = Controls::new(Path::new("/dev/null"));
+        let read = || c.screen.lock().unwrap().recent.info();
+        c.closed_electrum(42, 2, Some(true));
+        assert!(read().is_null());
+        c.screen.lock().unwrap().recent.visibility(true);
+        c.closed_electrum(42, 2, Some(true));
+        assert_eq!(read()["pending"], 2);
+        c.screen.lock().unwrap().recent.last.as_mut().unwrap().wall -= Duration::from_secs(600);
+        assert!(read().is_null());
+        c.closed_electrum(42, 2, Some(true));
+        c.screen.lock().unwrap().recent.visibility(false);
+        c.screen.lock().unwrap().recent.visibility(true);
+        assert!(read().is_null());
+        c.closed_electrum(42, 2, Some(true));
+        assert!(c.screen.lock().unwrap().system_lock(true));
+        assert!(read().is_null());
+    }
+
     #[tokio::test]
     async fn stale_read_is_discarded_after_lock_even_if_already_unlocked() {
         let mut state = AppState::new("signet", "test", "test", vec![], None, None, None);
@@ -718,6 +821,7 @@ mod tests {
             prefs: Prefs::default(),
             locked: false,
             lock_epoch: 0,
+            recent: RecentClose::default(),
             activity: Instant::now(),
             wall: SystemTime::now(),
         };
@@ -740,6 +844,7 @@ mod tests {
             prefs,
             locked: false,
             lock_epoch: 0,
+            recent: RecentClose::default(),
             activity: Instant::now(),
             wall: SystemTime::now(),
         };

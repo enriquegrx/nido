@@ -264,6 +264,8 @@ pub async fn publish(state: Weak<AppState>) {
                 // Invalidate the pre-sleep VPN route sample. Do not reuse a
                 // stale "ready" answer if the Mac awoke on a different network.
                 let _ = tokio::task::spawn_blocking(crate::macos_vpn::invalidate_sample).await;
+                // Ask the desktop for a new read-only sample after invalidation.
+                let _ = writeln!(std::io::stdout().lock(), "NIDO_REFRESH_STATUS");
                 timer.reset();
             }
         }

@@ -1110,6 +1110,7 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
         <div class="section">Configurar Electrum</div>
         <p>Empareja varias carteras de firma única. Todas usan el mismo servidor local.</p>
         <button type="button" class="key" id="electrum-toggle" aria-pressed="false">Activar servidor Electrum</button>
+        <p id="electrum-close" class="notice" hidden></p>
         <details id="electrum-pair" hidden open>
           <summary id="electrum-pair-title">Añadir cartera de Electrum</summary>
           <p>1. En Electrum, abre Cartera → Información y copia la clave pública maestra. Pégala aquí para iniciar el emparejamiento.</p>
@@ -1117,7 +1118,7 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
             <fieldset>
               <label>Nombre en Nido (opcional) <input id="electrum-label" type="text" autocomplete="off" spellcheck="false" maxlength="64" dir="auto"></label>
               <label>Clave pública maestra <input id="electrum-key" type="password" autocomplete="off" spellcheck="false" required maxlength="111" aria-describedby="electrum-key-help"></label>
-              <p id="electrum-key-help" class="label">En Electrum abre Cartera → Información y copia la clave pública maestra. Nunca pegues la semilla ni claves privadas.</p>
+              <p id="electrum-key-help" class="label">El tipo se detecta automáticamente. Nunca pegues la semilla ni claves privadas.</p>
               <label>Tipo de dirección
                 <select id="electrum-type">
                   <option value="">Según la clave pública</option>
@@ -1750,7 +1751,7 @@ const EN = {
   "Falta emparejar la cuenta. Comprueba la dirección y completa el paso 3.": "Pairing is pending. Check the address and complete step 3.",
   "No se ha podido derivar la primera dirección de recepción.": "Could not derive the first receiving address.",
   "Clave pública maestra": "Master public key",
-  "En Electrum abre Cartera → Información y copia la clave pública maestra. Nunca pegues la semilla ni claves privadas.": "In Electrum open Wallet → Information and copy the master public key. Never paste your seed or private keys.",
+  "El tipo se detecta automáticamente. Nunca pegues la semilla ni claves privadas.": "The address type is detected automatically. Never paste your seed or private keys.",
   "Las aplicaciones de este ordenador pueden consultar las cuentas emparejadas mientras el servidor está activo y Nido está desbloqueado.": "Applications on this computer can query your paired accounts while the server is enabled and Nido is unlocked.",
   "Tipo de dirección": "Address type",
   "Según la clave pública": "From the public key",
@@ -2339,11 +2340,13 @@ function updateTitle() {
 }
 
 function renderMode17() {
-  const advanced = store.get("nidoplusplus.advanced") === "1" || view.ws >= 6;
+  const choice = store.get("nidoplusplus.advanced");
+  const advanced = view.ws >= 6 || (choice === null ? !!view.app?.client_policy : choice === "1");
   const toggle = $("mode17");
   toggle.textContent = lang === "en" ? "Advanced" : "Avanzado";
   toggle.setAttribute("aria-pressed", String(advanced));
-  toggle.title = lang === "en" ? "Show explorer, portfolio and system" : "Mostrar Explorador, Patrimonio y Sistema";
+  toggle.title = advanced ? (lang === "en" ? "Switch to basic view" : "Cambiar a la vista básica")
+    : (lang === "en" ? "Show advanced tools" : "Mostrar herramientas avanzadas");
   for (const b of document.querySelectorAll("#ws button")) {
     const n = Number(b.dataset.ws);
     if (n >= 6) b.hidden = !advanced || (n >= 7 && !view.app?.client_policy);
@@ -2366,7 +2369,7 @@ function setWorkspace(n) {
     if(view.ws===8){extra15.epoch++;extra15.checking=false;extra15.hint="";$("s-body").replaceChildren();$("s-flow").replaceChildren();}
   }
   view.ws = n;
-  if (n >= 6) store.set("nidoplusplus.advanced", "1");
+  if (n >= 6 && view.app && store.get("nidoplusplus.advanced") === "0") store.set("nidoplusplus.advanced", "1");
   renderMode17();
   store.set("nidoplusplus.ws", String(n));
   document.querySelectorAll(".desk").forEach((d) => d.classList.toggle("on", d.id === `ws${n}`));
@@ -2928,9 +2931,16 @@ function renderDetail() {
     tabs.append(el("span", "label", t("total {btc} BTC · h/l cambiar", { btc: group[0]?.seed_uncertain ? "—" : secret(btc(total)) })));
     parts.unshift(tabs);
   }
-  if (w.idle_secs >= 60) {
+  if (w.idle_secs >= 60 && !view.private && currentPeers() && ["scanning","filling"].includes(w.state)) {
     const d = duration(w.idle_secs);
-    const text = view.app?.node
+    const recovery = w.recovery;
+    const retry = Number.isFinite(recovery?.last_retry_secs)
+      ? tx12(" Último reintento del nodo hace ", " Last node retry ")+duration(recovery.last_retry_secs)+tx12(".", " ago.") : "";
+    const text = recovery?.waiting_for_vpn || view.peers?.vpn?.blocked
+      ? tx12("Escaneo en pausa. Esperando la VPN obligatoria.", "Scan paused. Waiting for the required VPN.")
+      : recovery?.stalled
+      ? tx12("Escaneo sin avance durante ", "No scan progress for ")+d+tx12(". NIDO ++ reintenta automáticamente. No repitas el escaneo.", ". NIDO ++ retries automatically. Do not restart the scan.")+retry
+      : view.app?.node
       ? t("Esperando datos de {node} desde hace {d}.", { node: nodeAddress(view.app.node), d })
       : !view.peers?.searching
         ? t("No llegan datos de la red desde hace {d}. Nido cambiará de nodo él solo si sigue así.", { d })
@@ -3144,6 +3154,7 @@ let sampleExpiry, freshConnections = false;
 function connectionSample(fresh) {
   clearTimeout(sampleExpiry);
   freshConnections = fresh;
+  if (!fresh) renderClose171();
   if (fresh) recordPeerSample();
   if (!fresh) {
     if (view.locked || view.stopped || activity.switching || window.nidoScreenLocked?.()) clearPeerMonitor();
@@ -3336,11 +3347,31 @@ function renderPairedAccounts() {
   for (const row of existing.values()) row.remove();
 }
 
+function renderClose171() {
+  const box = $("electrum-close");
+  const sample = view.app?.electrum_close;
+  box.hidden = true;
+  box.replaceChildren();
+  if (!sample || !area12() || !view.app.electrum?.enabled || view.app.locked) return;
+  const {at,seconds,pending,scanning} = sample;
+  if (!Number.isSafeInteger(at) || !Number.isSafeInteger(seconds) || seconds<0 ||
+      !Number.isSafeInteger(pending) || pending<1 || Date.now()/1000-at>=600) return;
+  const clock = new Date(at*1000).toLocaleTimeString(LOCALE);
+  const title = tx12("Cierre con consultas pendientes", "Session ended with pending requests");
+  const summary = tx12("Duración", "Duration")+" · "+duration(seconds)+" · "+tx12("Pendientes", "Pending")+" · "+num(pending);
+  const hint = scanning === true
+    ? tx12("Había un escaneo de Electrum en curso. Comprueba su avance en Carteras.", "An Electrum scan was running. Check its progress in Wallets.")
+    : tx12("Si se repite, revisa las cuentas emparejadas y sus rangos.", "If this repeats, check paired accounts and address ranges.");
+  box.append(el("strong","",title+" · "+clock), el("br"), summary, el("br"), hint);
+  box.hidden = false;
+}
+
 function renderElectrum() {
+  renderClose171();
   renderConnections();
   paintAuth();
   if (view.private || view.locked || !view.app?.electrum?.enabled || (pairingContext && pairingContext.split("/")[0] !== view.app?.network)) {
-    if (electrumCandidate || $("electrum-key").value || $("electrum-label").value) clearElectrumPreview();
+    clearElectrumPreview();
     $("electrum-form").reset();
   }
   const bridge = view.app?.electrum;
@@ -3387,7 +3418,7 @@ $("electrum-toggle").onclick = async () => {
   clearElectrumPreview();
   try {
     view.app.electrum = await rpc("setelectrumbridge", [!view.app.electrum.enabled]);
-    if (!view.app.electrum.enabled) $("electrum-form").reset();
+    if (!view.app.electrum.enabled) { delete view.app.electrum_close; $("electrum-form").reset(); }
     renderElectrum();
   } catch (error) {
     $("electrum-result").textContent = error.message;
@@ -3430,6 +3461,15 @@ $("electrum-form").onsubmit = async (event) => {
     if (result.network !== candidate.network || result.index !== 0 || typeof result.address !== "string" || !result.address
         || !["p2pkh", "p2wpkh-p2sh", "p2wpkh"].includes(result.type) || (candidate.type && result.type !== candidate.type)) {
       throw Error("Could not derive the first Electrum receiving address");
+    }
+    const existing = currentPeers() && view.wallets.find(w => w.electrum && w.first_address === result.address);
+    if (existing) {
+      clearElectrumPreview();
+      $("electrum-form").reset();
+      const show = el("button","key",t("Ver escaneo"));
+      show.onclick = () => openPairedWallet(existing.wallet);
+      $("electrum-result").append(tx12("Esta cuenta ya está emparejada. ", "This account is already paired. "), show);
+      return;
     }
     $("electrum-first").textContent = result.address;
     $("electrum-prefix").textContent = `${result.network} · ${result.type} · 0/0`;
@@ -5121,21 +5161,40 @@ function scheduleNidoPoll() {
   refresh.timer = setTimeout(refresh, quietWindow() ? BACKGROUND_POLL_MS : POLL_MS * (extra15.eco?2:1));
 }
 
+let poll171;
+function resume171() {
+  if(document.hidden || view.stopped || window.nidoScreenLocked?.() || activity.switching) return;
+  clearElectrumPreview();
+  connectionSample(false);
+  dash.checked=0;
+  dash.sample=null;
+  dash.serial++;
+  dash.busy=false;
+  void refresh();
+}
+window.addEventListener("nido-resume", resume171);
+window.addEventListener("online", resume171);
+window.addEventListener("focus", () => {
+  if (Date.now() - (refresh.lastSample || 0) > 15000) resume171();
+});
 async function refresh() {
   clearTimeout(refresh.timer);
   if (view.stopped || window.nidoScreenLocked?.()) return;
   const sequence = refresh.sequence = (refresh.sequence || 0) + 1;
   const obsolete = () => sequence !== refresh.sequence || view.stopped || window.nidoScreenLocked?.();
+  poll171?.abort();
+  const controller = poll171 = new AbortController();
+  const timeout = setTimeout(()=>controller.abort(), 30000);
+  const read = method => rpc(method, [], controller.signal);
   let appReceived = false;
   try {
     // Locked, the rest waits for the password.
-    const app = await rpc("getappinfo");
+    const app = await read("getappinfo");
     if (obsolete()) return;
     if (app.screen_locked) { screenCover(app.controls); return; }
     renderControls(app.controls, !!app.encrypted);
     extra15.eco=!!(app.low_power&&app.controls?.battery);
     document.documentElement.classList.toggle("eco15",extra15.eco);
-    renderMode17();
     if(!app.client_policy&&!app.locked&&[7,8].includes(view.ws))setWorkspace(5);
     // Hidden windows still detect a newly locked service. All other RPCs,
     // chart updates and wallet redraws wait until the window is visible.
@@ -5165,8 +5224,8 @@ async function refresh() {
       return;
     }
     const [chain, wallets, uptime, peers, filters, disk, download] = await Promise.all([
-      rpc("getblockchaininfo"), rpc("getscanstatus"), rpc("uptime"), rpc("getpeerstatus"), rpc("getfilterstoreinfo"),
-      rpc("getdiskusage"), rpc("getdownloadinfo"),
+      read("getblockchaininfo"), read("getscanstatus"), read("uptime"), read("getpeerstatus"), read("getfilterstoreinfo"),
+      read("getdiskusage"), read("getdownloadinfo"),
     ]);
     if (obsolete()) return;
     // The language the app keeps wins over this window's own storage.
@@ -5174,7 +5233,10 @@ async function refresh() {
       applyLanguage(app.language);
       store.set("nidoplusplus.lang", lang);
     }
+    refresh.lastSample = Date.now();
+    if (view.private || extra15.pending) delete app.electrum_close;
     Object.assign(view, { chain, wallets, uptime, peers, filters, disk, download, app });
+    renderMode17();
     connectionSample(true);
     void signal15();renderExtra15();
     showProtect(app);
@@ -5191,6 +5253,9 @@ async function refresh() {
     clearActivity();
     if (!refresh.failed) toast(e.message === "Failed to fetch" ? t("No se puede hablar con Nido. ¿Sigue encendido?") : e.message, true);
     refresh.failed = true;
+  } finally {
+    clearTimeout(timeout);
+    if(poll171 === controller) poll171=undefined;
   }
   renderWallets();
   renderNode();
@@ -5329,7 +5394,7 @@ document.addEventListener("visibilitychange", () => {
   }
 });
 window.addEventListener("pagehide", () => { clearActivity(); clearPeerMonitor(); });
-window.addEventListener("pageshow", (event) => { if (event.persisted) void refresh(); });
+window.addEventListener("pageshow", (event) => { if (event.persisted) resume171(); });
 
 // The Rust service checks the desktop cookie and its own idle clock. Polls from the
 // wallet clients and the general refresh loop never extend the desktop session.
@@ -5439,7 +5504,7 @@ function renderControls(cfg, encrypted) {
   desktopUI.encrypted = encrypted;
   if (reset) { desktopUI.last = Date.now(); scheduleGuard(); }
   $("guard-summary").textContent = encrypted && cfg.minutes ? cfg.minutes + " min" : "macOS";
-  $("update-version").textContent = "v" + (view.app?.version || "1.7.0");
+  $("update-version").textContent = "v" + (view.app?.version || "1.7.1");
   if (desktopUI.changing) return;
   $("pref-touch").disabled = !encrypted || (!cfg.touch_available && !cfg.touch);
   $("pref-autosleep").disabled = $("pref-minutes").disabled = $("lock-session").disabled = !encrypted;
@@ -5554,6 +5619,8 @@ const area12=()=>!dim12() && !!currentPeers();
 const worldPoints=world12[1];
 $("d-land").setAttribute("d",world12[0].map((row,y)=>row.map((x,i)=>i%2?"H"+(4*x)+"v4H"+(4*row[i-1])+"Z":"M"+(4*x)+" "+(4*y)).join("")).join(""));
 function clearSession12(){
+  if(view.app) delete view.app.electrum_close;
+  renderClose171();
   pendingOnly16=false;$("pending16").hidden=true;$("reason16").textContent="";$("fill16").style.width="0%";
   hide15();extra15.sent=null;
   dash.serial++; dash.checked=0; dash.sample=dash.prior=dash.help=null;
@@ -5922,6 +5989,11 @@ async function backup12(review){
       "Tor · "+on(v.tor)+" · TX "+on(v.tx_tor),"RPC · "+v.rpc_port+" · Electrum "+on(v.electrum)+" · "+v.electrum_port,
       tx12("Bloqueo","Lock")+" · "+v.minutes+" min · "+tx12("reposo","sleep")+" "+on(v.autosleep),
       tx12("Avisos","Alerts")+" "+on(v.notifications)+" · "+tx12("ahorro","power saving")+" "+on(v.economy)];
+    if(Array.isArray(r.changed)) {
+      const names={network:["Red","Network"],language:["Idioma","Language"],zoom:["Zoom","Zoom"],provider:["Proveedor VPN","VPN provider"],vpn:["VPN obligatoria","Required VPN"],minutes:["Bloqueo","Lock"],autosleep:["Reposo","Sleep"],economy:["Ahorro","Power saving"],notifications:["Avisos","Notifications"],tor:["Tor","Tor"],tx_tor:["Tor para envíos","Tor for broadcasts"],rpc_port:["Puerto RPC","RPC port"],electrum:["Electrum","Electrum"],electrum_port:["Puerto Electrum","Electrum port"],nodes:["Nodos","Nodes"]};
+      const changes=r.changed.filter(k=>Object.hasOwn(names,k)).map(k=>tx12(...names[k]));
+      list.splice(1,0,changes.length?tx12("Diferencias con este perfil · ","Differences from this profile · ")+changes.join(", "):tx12("Los ajustes coinciden con este perfil.","Settings match this profile."));
+    }
     for(const key of ["exclusive","preferred","saved"])for(const n of [v.nodes[key]].flat().filter(Boolean))list.push(t(key==="exclusive"?"Solo mi nodo":key==="preferred"?"Preferir mi nodo":"Nodo")+" · "+nodeAddress(n));
     result.textContent=list.join("\n");
   }catch{if(token===backupTicket12)result.textContent=review?tx12("Copia no válida o contraseña incorrecta.","Invalid backup or incorrect password."):tx12("No se pudo guardar. Comprueba la carpeta Descargas.","Could not save. Check the Downloads folder.");}

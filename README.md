@@ -5,7 +5,7 @@
 <h1 align="center">NIDO ++</h1>
 
 <p align="center">
-  <strong>NIDO ++ 1.7.0 para Sparrow Wallet y Electrum</strong><br>
+  <strong>NIDO ++ 1.7.1 para Sparrow Wallet y Electrum</strong><br>
   Proyecto independiente basado en <a href="https://git.semillabitcoin.com/semillabitcoin/nido">NIDO</a> de <a href="https://semillabitcoin.com">Semilla Bitcoin</a> · <a href="README.en.md">English</a>
 </p>
 
@@ -13,11 +13,11 @@
 
 ## Versión de desarrollo para macOS
 
-NIDO ++ conecta Sparrow con un cliente ligero de Bitcoin en tu equipo. Elige la red, copia los datos RPC de Conexiones en Sparrow y comprueba el escaneo en Resumen. **Avanzado** añade Explorador, Patrimonio y Sistema. Electrum es opcional.
+NIDO ++ conecta Sparrow con un cliente ligero de Bitcoin en tu equipo. Elige la red, copia los datos RPC de Conexiones en Sparrow y comprueba el escaneo en Resumen. En macOS verás las ocho vistas de NIDO 1.6 desde el primer inicio. **Avanzado** permite ocultar o mostrar Explorador, Patrimonio y Sistema. Electrum es opcional.
 
 Esta versión arranca con un perfil independiente. Semilla Bitcoin mantiene las publicaciones y actualizaciones de NIDO. [Primer inicio y compatibilidad](docs/nido-1.7.md) · [Licencia MIT original](LICENSE)
 
-![Resumen de NIDO ++ con datos simulados](docs/imagenes/1.7/resumen.png)
+![Resumen de NIDO ++ con datos simulados](docs/imagenes/1.7/resumen-1.7.1.png)
 
 ## Cómo funciona
 

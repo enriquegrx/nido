@@ -73,6 +73,10 @@ pub(super) fn handle(app: &AppHandle, line: &str) {
             let _ = window
                 .eval("document.documentElement.classList.add('screen-secure');location.reload()");
         }
+    } else if line == "NIDO_REFRESH_STATUS" {
+        if let Some(window) = app.get_webview_window(WINDOW) {
+            let _ = window.eval("window.dispatchEvent(new Event('nido-resume'))");
+        }
     } else if line == "NIDO_REQUEST_NOTICES" {
         // SAFETY: takes no pointers. The app forwards the permission asynchronously.
         unsafe { nido_request_notices() };
