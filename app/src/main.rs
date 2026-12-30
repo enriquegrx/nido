@@ -21,6 +21,8 @@ mod links;
 mod macos_events;
 #[cfg(target_os = "macos")]
 mod macos_tray;
+#[cfg(target_os = "macos")]
+mod quit;
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
@@ -406,6 +408,13 @@ fn main() {
     app.run(|app, event| match event {
         #[cfg(target_os = "macos")]
         RunEvent::Reopen { .. } => show_window(app),
+        #[cfg(target_os = "macos")]
+        RunEvent::ExitRequested {
+            code: None, api, ..
+        } => {
+            api.prevent_exit();
+            quit::begin(app);
+        }
         RunEvent::Exit => shut_down(&app.state::<Arc<Nido>>()),
         _ => {}
     });

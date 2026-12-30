@@ -1,4 +1,4 @@
-# NIDO ++ 1.7.3 para macOS
+# NIDO ++ 1.7.4 para macOS
 
 NIDO ++ es un proyecto independiente de [enriquegrx](https://github.com/enriquegrx/nido) basado en [NIDO de Semilla Bitcoin](https://git.semillabitcoin.com/semillabitcoin/nido). Conserva la [licencia MIT](../LICENSE) y añade el bocadillo ++ al nido original. Semilla mantiene sus propias versiones.
 
@@ -78,3 +78,11 @@ En **Nodo → Inicio y seguridad**, elige el proveedor y activa **Conectar VPN a
 Se hace un intento por apertura. Los reinicios internos, la reanudación tras reposo y las desconexiones manuales no fuerzan otro intento. NIDO ++ comprueba los servicios VPN y las rutas predeterminadas antes de actuar. No cierra la VPN al salir. El intento por sí solo no bloquea la sincronización. Activa **Exigir la VPN seleccionada** para pausar el tráfico externo sin túnel.
 
 Con la sesión visible y desbloqueada, pulsa el icono de la barra de menús. Si falta la conexión, el panel ofrece **Abrir Proton VPN** o **Conectar Mullvad**. Si tras 25 segundos el túnel sigue sin verificarse, revisa la aplicación del proveedor. El estado de tráfico en pausa conserva su propio indicador.
+
+## Versión y apagado en la 1.7.4
+
+La bienvenida, la ayuda y el bloqueo indican la versión, la fecha y hora UTC de compilación y la revisión Git cuando está disponible. El signo + al final de la revisión señala cambios locales. La barra lateral amplia conserva los mismos datos. Las compilaciones reproducibles pueden fijar la fecha con SOURCE_DATE_EPOCH.
+
+En macOS, **Apagar NIDO ++** y **⌘Q** piden a Sparrow y Electrum que salgan normalmente. Guarda los cambios pendientes, incluso si abriste esas aplicaciones por separado. Tras cerrarse ambas, NIDO ++ solicita la salida normal de Cryptomator. Atiende sus avisos. Si una cartera no sale en 20 segundos o se detecta otra bóveda de Cryptomator en FSKit, se conserva Cryptomator y aparece una advertencia. Comprueba el bloqueo antes de abandonar el equipo. No se fuerza ningún cierre ni expulsión.
+
+El botón rojo oculta la ventana. El apagado de emergencia, el RPC stop y los reinicios internos no ejecutan el cierre de terceros.

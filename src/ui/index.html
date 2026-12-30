@@ -102,7 +102,12 @@ button:disabled { cursor: default; }
 #theme-select { grid-column: 1 / -1; display: flex; justify-content: space-between; align-items: center;
   border-bottom: 1px solid var(--line); padding-bottom: 13px; }
 #theme-select select { max-width: 114px; background: var(--bg-dark); border: 0; font-size: 12px; }
-.ver { font: 11px var(--mono); }
+.ver { font: 11px/1.5 var(--mono); grid-column:1/-1; }
+#bar-version { color:var(--accent); font-weight:650; }
+#bar-date { margin-left:8px; }
+#bar-build { display:block; font-size:10px; }
+.build-info { color:var(--fg-dim); font:12px/1.6 var(--mono); overflow-wrap:anywhere; }
+@media(min-width:761px){.bar{overflow-y:auto;scrollbar-width:thin}}
 .top { position: fixed; left: var(--rail); top: 0; right: 0; height: var(--bar);
   display: flex; align-items: center; padding: 0 var(--gap); gap: 12px;
   background: var(--bg-darker); white-space: nowrap; z-index: 4; }
@@ -838,7 +843,7 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
     <label id="theme-select">Tema <select id="theme" aria-label="Tema"></select></label>
     <button class="trayb" id="tray-lang" title="idioma · language"></button>
     <button class="trayb" id="help-open" aria-label="Abrir la ayuda" title="Abrir la ayuda" aria-haspopup="dialog">?</button>
-    <span class="ver" id="bar-version"></span>
+    <div class="ver"><span id="bar-version"></span><span id="bar-date"></span><small id="bar-build"></small></div>
   </div>
 </nav>
 <header class="top">
@@ -1184,6 +1189,7 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
 <div class="float" id="help" role="dialog" aria-modal="true" aria-labelledby="help-title">
   <section class="win focus"><div class="title" id="help-title">Ayuda</div>
     <div>
+      <p class="build-info"></p>
       <p class="credit"></p>
       <div class="section">Diagnóstico de integridad</div>
       <p>El JSON incluye la versión de NIDO ++ y del formato, la red, la altura y el estado de las cabeceras, las escrituras pendientes, el estado y la altura del almacén de filtros, los modos de conexión y Tor y el número de escaneos en cada estado.</p>
@@ -1213,6 +1219,7 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
   <form id="cover-form">
     <img alt="" width="58" height="58" src="/logo.png">
     <h2 id="cover-title">Ventana bloqueada</h2>
+    <p class="build-info"></p>
     <p>El nodo sigue activo. Sparrow y Electrum pueden seguir conectados.</p>
     <button id="cover-touch" class="key" type="button" hidden>Usar Touch ID</button>
     <label for="cover-password">Contraseña de las wallets</label>
@@ -1224,6 +1231,7 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
 <div class="float" id="lock" role="dialog" aria-modal="true" aria-labelledby="lock-title">
   <section class="win focus"><div class="title" id="lock-title">nido bloqueado</div>
     <div>
+      <p class="build-info"></p>
       <p id="lock-message">Las wallets de NIDO ++ están cifradas. Escribe su contraseña para abrirlas.</p>
       <p><input id="lock-input" type="password" autocomplete="current-password" aria-label="contraseña de las wallets"></p>
       <div class="choices"><button class="key" id="lock-open">abrir</button> <button class="key" id="lock-forget">la he olvidado</button> <button class="key" id="lock-stop">apagar nido</button></div>
@@ -1245,6 +1253,7 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
   <section class="win focus"><div class="title" id="welcome-title">bienvenida</div>
     <button class="title lang" id="welcome-lang" title="idioma · language"></button>
     <div>
+      <p class="build-info"></p>
       <p>Bienvenido a NIDO ++, tu compañero de Sparrow Wallet.</p>
       <p>Sin un nodo propio, Sparrow consulta servidores públicos y les enseña tus direcciones y tus transacciones. NIDO ++ lo evita. <a class="out" href="https://casa.semillabitcoin.com/material/spy-pool" target="_blank" rel="noopener">más sobre esto</a></p>
       <p>NIDO ++ no es un nodo: es un puente hasta que tengas el tuyo, sin sacrificar privacidad.</p>
@@ -5011,9 +5020,30 @@ async function pickNetwork() {
   if (net) switchNetwork(net);
 }
 
+function showBuild(app) {
+  const version = app.version ? "v"+app.version : "";
+  const time = new Date(Number(app.built_at)*1000);
+  const iso = Number.isFinite(time.valueOf()) ? time.toISOString() : "";
+  const date = iso.slice(0,10).split("-").reverse().join("/");
+  const build = iso ? iso.slice(11,19)+" UTC"+(app.revision?" · "+app.revision:"") : "";
+  $("bar-version").textContent=version;
+  $("bar-date").textContent=date;
+  $("bar-build").textContent=build;
+  const label = ["NIDO ++",version,date,build && tx12("Compilación ","Build ")+build].filter(Boolean).join(" · ");
+  $("bar-logo").title=label;
+  for(const item of document.querySelectorAll(".build-info")) item.textContent=label;
+  document.title=label;
+}
 async function stopNido(approved=false) {
-  if (approved!==true && !(await ask(t("NIDO ++ se apagará y Sparrow no podrá conectarse hasta que lo vuelvas a abrir."), t("apagar nido")))) return;
+  const coordinated=approved!==true && view.app?.coordinated_quit;
+  const message=coordinated ? tx12("Se pedirá cerrar Sparrow y Electrum y después Cryptomator. Guarda los cambios pendientes antes de apagar NIDO ++.","Sparrow and Electrum will be asked to quit, followed by Cryptomator. Save pending changes before quitting NIDO ++.") : t("NIDO ++ se apagará y Sparrow no podrá conectarse hasta que lo vuelvas a abrir.");
+  if (approved!==true && !(await ask(message,t("apagar nido")))) return;
   try {
+    if(coordinated) {
+      await rpc("nidoquit");
+      toast(tx12("Cerrando aplicaciones…","Closing applications…"));
+      return;
+    }
     await rpc("stop");
   } catch (e) {
     toast(e.message, true);
@@ -5220,7 +5250,7 @@ async function refresh() {
     // Locked, the rest waits for the password.
     const app = await read("getappinfo");
     if (obsolete()) return;
-    if (app.screen_locked) { screenCover(app.controls); return; }
+    if (app.screen_locked) { showBuild(app); screenCover(app.controls); return; }
     renderControls(app.controls, !!app.encrypted);
     extra15.eco=!!(app.low_power&&app.controls?.battery);
     document.documentElement.classList.toggle("eco15",extra15.eco);
@@ -5233,7 +5263,7 @@ async function refresh() {
     }
     if (view.app && view.app.network !== app.network) clearWatches();
     if (activity.network && activity.network !== app.network) clearActivity();
-    $("bar-version").textContent = app.version ? `v${app.version}` : "";
+    showBuild(app);
     if (app.supervised && view.zoom === undefined) {
       applyZoom(app.zoom || 1);
       $("zoom-keys").textContent = /Mac/.test(navigator.platform) ? "⌘ + · − · 0" : "ctrl + · − · 0";
@@ -5533,7 +5563,7 @@ function renderControls(cfg, encrypted) {
   desktopUI.encrypted = encrypted;
   if (reset) { desktopUI.last = Date.now(); scheduleGuard(); }
   $("guard-summary").textContent = encrypted && cfg.minutes ? cfg.minutes + " min" : "macOS";
-  $("update-version").textContent = "v" + (view.app?.version || "1.7.3");
+  $("update-version").textContent = "v" + (view.app?.version || "1.7.4");
   if (desktopUI.changing) return;
   $("pref-touch").disabled = !encrypted || (!cfg.touch_available && !cfg.touch);
   $("pref-autosleep").disabled = $("pref-minutes").disabled = $("lock-session").disabled = !encrypted;

@@ -456,10 +456,17 @@ pub async fn dispatch(
         let mut screen = controls.screen.lock().unwrap();
         (screen.expired(encrypted), screen.lock_epoch)
     };
+    // Only the authenticated window can request the supervisor's coordinated quit.
+    // RPC stop, internal restarts and emergency exit never touch other applications.
+    if method == "nidoquit" && std::env::var_os("NIDO_MAC_EVENTS").is_some() {
+        writeln!(io::stdout().lock(), "NIDO_QUIT_CLIENTS").map_err(|_| error("settings"))?;
+        return Ok(json!(true));
+    }
     if locked {
         match method {
             "getappinfo" | "screenactivity" | "lockscreen" => {
-                return Ok(json!({"screen_locked":true,"controls":controls.detail()}));
+                return Ok(json!({"screen_locked":true,"controls":controls.detail(),
+                "version":env!("CARGO_PKG_VERSION"),"built_at":env!("NIDO_BUILD_EPOCH"),"revision":env!("NIDO_REVISION")}));
             }
             "unlockscreen" => {
                 let _guard = controls
@@ -553,9 +560,11 @@ pub async fn dispatch(
         "getappinfo" => {
             let mut info = methods::dispatch(state, wallet, method, params).await?;
             if stale() {
-                return Ok(json!({"screen_locked":true,"controls":controls.detail()}));
+                return Ok(json!({"screen_locked":true,"controls":controls.detail(),
+                "version":env!("CARGO_PKG_VERSION"),"built_at":env!("NIDO_BUILD_EPOCH"),"revision":env!("NIDO_REVISION")}));
             }
             info["electrum_close"] = controls.screen.lock().unwrap().recent.info();
+            info["coordinated_quit"] = json!(std::env::var_os("NIDO_MAC_EVENTS").is_some());
             info["controls"] = controls.detail();
             info["client_policy"] = state.clients.info();
             info["fortress_compatible"] = json!(crate::macos_vpn::compatible(state));

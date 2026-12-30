@@ -34,7 +34,7 @@ extern "C" fn panel_action(action: u8) {
         b'V' => super::macos_events::event(b'V'),
         b'O' => super::show_window(app),
         b'K' => super::macos_events::event(b'K'),
-        b'S' => app.exit(0),
+        b'S' => super::quit::begin(app),
         b'E' => {
             if let Some(window) = app.get_webview_window(super::WINDOW) {
                 let _ = window.hide();
@@ -390,7 +390,7 @@ impl Tray {
             })
             .on_menu_event(|app, event| match event.id.as_ref() {
                 "tray-open" => super::show_window(app),
-                "tray-quit" => app.exit(0),
+                "tray-quit" => super::quit::begin(app),
                 _ => {}
             })
             .build(app)?;

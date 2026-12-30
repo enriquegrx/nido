@@ -1799,6 +1799,8 @@ pub async fn dispatch(
             Ok(json!({
                 // Shown in the top bar, so a screenshot tells which version a tester runs.
                 "version": env!("CARGO_PKG_VERSION"),
+                "built_at": env!("NIDO_BUILD_EPOCH"),
+                "revision": env!("NIDO_REVISION"),
                 "switchable": state.desktop.is_some(),
                 "has_confirmation_watches": !state.locked() && crate::activity::watches::active(state),
                 "electrum": state.electrum.info().await,

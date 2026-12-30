@@ -43,8 +43,10 @@ async function testInBrowser() {
     node('mode17').click();
     assert(explorer.hidden && node('screen-name').textContent === 'Resumen', 'return to basic failed');
     node('ws').querySelector('[data-ws="3"]').click();
-    assert(node('screen-name').textContent === 'Conexiones' && node('bar-version').textContent === 'v1.7.3',
+    assert(node('screen-name').textContent === 'Conexiones' && node('bar-version').textContent === 'v1.7.4',
       'sidebar title or application version missing');
+    assert(node('bar-date').textContent==='01/01/2026' && node('bar-build').textContent.includes('00:00:00 UTC · abc12345') &&
+      document.querySelector('#welcome .build-info').textContent.includes('v1.7.4'), 'build metadata missing');
     assert(node('status-rpc').textContent.includes('RPC reciente') && node('status-rpc').textContent.includes('7 s') &&
       node('status-bolt').textContent.includes('1 sesión') && node('status-tor').querySelector('.ok') &&
       node('status-vpn').querySelector('.ok'), 'live application indicators missing');
@@ -243,6 +245,15 @@ async function testInBrowser() {
     await buttons[0].onclick();
     window.rpc = original;
     assert(JSON.stringify(calls) === '[["setzoom",1.2]]', 'stale or unrequested preference applied');
+    const originalAsk=window.ask, exits=[];
+    window.ask=async()=>true;
+    window.rpc=async method=>{exits.push(method);};
+    view.app.coordinated_quit=true;
+    await stopNido();
+    await stopNido(true);
+    window.rpc=original;
+    window.ask=originalAsk;
+    assert(exits.join(',')==='nidoquit,stop','emergency and coordinated quit mixed');
     navigator.sendBeacon('/result', 'PASS');
   } catch (err) {
     navigator.sendBeacon('/result', String(err.message || err) + '\n' + (err.stack || ''));
@@ -316,7 +327,7 @@ const server = createServer(async (req, res) => {
     if (fixture.offline || (fixture.peerFailure && method === 'getpeerstatus')) { res.writeHead(503).end(); return; }
     const transport = fixture.transport;
     const value = method === 'getappinfo' ? {
-      version: '1.7.3', electrum_close: fixture.close, electrum: {enabled: !fixture.disabled, port: 60607},
+      version: '1.7.4', built_at:'1767225600', revision:'abc12345', electrum_close: fixture.close, electrum: {enabled: !fixture.disabled, port: 60607},
       clients: {rpc_age_secs: 7, electrum_sessions: 1, electrum_pending: 0, electrum_paired: true, ...fixture.clients},
       network: 'signet', language: fixture.language || 'es', locked: !!fixture.locked,
       tor: { chosen: true, level: transport?.source === 'external_proxy' ? 'proxy' : 'all',
