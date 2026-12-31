@@ -5820,7 +5820,7 @@ function renderControls(cfg, encrypted) {
   desktopUI.encrypted = encrypted;
   if (reset) { desktopUI.last = Date.now(); scheduleGuard(); }
   $("guard-summary").textContent = encrypted && cfg.minutes ? cfg.minutes + " min" : "macOS";
-  $("update-version").textContent = "v" + (view.app?.version || "1.8.3");
+  $("update-version").textContent = "v" + (view.app?.version || "1.8.4");
   if (desktopUI.changing) return;
   $("pref-touch").disabled = !encrypted || (!cfg.touch_available && !cfg.touch);
   $("pref-autosleep").disabled = $("pref-minutes").disabled = $("lock-session").disabled = !encrypted;
@@ -6133,7 +6133,7 @@ function healthReport12(p,h){
   add(vpn?.outside||vpn?.blocked?"bad":vpn?.tunnel>0&&vpn.unknown===0&&vpn.outside===0?"ok":"warn",tx12("Rutas TCP observadas","Observed TCP routes"),
     vpn?.blocked?tx12("Tráfico externo en pausa. Conecta la VPN elegida.","External traffic paused. Connect the selected VPN."):
     vpn?.outside?num(vpn.outside)+tx12(" fuera del túnel. Revisa la VPN y activa el modo obligatorio."," outside the tunnel. Check VPN and enable enforcement."):
-    vpn?.tunnel>0?num(vpn.tunnel)+tx12(" por VPN · sin verificar "," over VPN · unverified ")+num(vpn.unknown||0):unknown);
+    vpn?.tunnel>0?num(vpn.tunnel)+tx12(" por VPN"," over VPN")+(vpn.unknown>0?tx12(" · sin verificar "," · unverified ")+num(vpn.unknown):""):unknown);
   add(vpn?.fortress||vpn?.vpn_dns===true?"ok":"warn","DNS",vpn?.fortress?tx12("Política de resolución mediante Tor.","DNS resolution policy via Tor."):vpn?.vpn_dns===true?tx12("NIDO ++ ha identificado un DNS vinculado al túnel.","NIDO ++ has identified a tunnel DNS."):vpn?.vpn_dns===false?tx12("Sin DNS del túnel. Solo IP y .onion.","No tunnel DNS. IPs and .onion only."):unknown);
   add(tor?.state==="ready"?"ok":tor?.state==="failed"?"bad":"label","Tor",tor?.state==="ready"?tx12("Tor listo. El mapa muestra las salidas activas conocidas.","Tor ready. Known active exits appear on the map."):tor?.state==="off"?t("Tor desactivado"):tx12("Comprueba el transporte en Nodo. No se puede verificar cada circuito.","Check transport in Node. Individual circuits cannot be verified."));
   const work=view.wallets.filter(w=>w.state!=="synced");

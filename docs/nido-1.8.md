@@ -49,3 +49,7 @@ El guardián de VPN es opcional y requiere tener activada la VPN obligatoria. Tr
 La reparación manual solo se ofrece tras una auditoría fallida con una altura concreta. Al confirmar, NIDO ++ detiene el escritor, vuelve a comprobar el daño y el ancla local y copia metadatos, índice, cabeceras de filtros y el tramo afectado a filtros/reparaciones. Comprueba los archivos copiados antes de recortar el tramo y respeta las pausas de descarga. La copia necesita espacio adicional y conserva el tramo retirado, no es una copia independiente de todo el perfil. Una actualización nunca ejecuta esta reparación de forma automática.
 
 [Connect 0.2.0](../compat/electrum/CONNECT.md) incorpora el asistente local y una confirmación cifrada de recepción. Sigue siendo necesario autorizar el complemento en Electrum y comprobar la primera dirección antes de guardar la cuenta.
+
+## 1.8.4 · Diagnóstico de rutas VPN en macOS
+
+La presencia de aplicaciones con espacios en el nombre, como Proton Drive, ya no invalida toda la lectura de conexiones TCP. NIDO ++ comprueba la interfaz del proveedor y su índice al principio y al final de la muestra. Si la interfaz cambia, espera a la siguiente medición. La vista distingue una VPN conectada sin tráfico externo de las rutas aún sin verificar. Una ruta solo se confirma cuando coinciden la interfaz y la dirección de origen. El diagnóstico se limita a las conexiones TCP observadas del servicio.

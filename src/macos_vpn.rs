@@ -324,7 +324,7 @@ fn sample() -> Value {
             .or_insert(label);
     }
     // Discard the route sample if the VPN reconnected or changed interface while we read it.
-    if !unchanged(&tunnel.service, interface) {
+    if !unchanged(&tunnel.service, interface) || guard::index(interface) != Some(tunnel.index) {
         return json!({"state": "changing"});
     }
     json!({

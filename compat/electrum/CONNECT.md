@@ -1,6 +1,6 @@
-# NIDO ++ Connect 0.2.0 · Beta para macOS · NIDO ++ 1.8.3
+# NIDO ++ Connect 0.2.0 · Beta para macOS · NIDO ++ 1.8.4
 
-Complemento experimental de NIDO ++ (derivado de NIDO) para Electrum Qt 4.9.0. Es independiente del parche de regtest de esta carpeta. Se entrega por separado para NIDO ++ 1.8.3. Probado con Electrum Qt desde las fuentes oficiales en un perfil temporal de regtest. Usar solo cuentas ficticias.
+Complemento experimental de NIDO ++ (derivado de NIDO) para Electrum Qt 4.9.0. Es independiente del parche de regtest de esta carpeta. Se entrega por separado para NIDO ++ 1.8.4. Probado con Electrum Qt desde las fuentes oficiales en un perfil temporal de regtest. Usar solo cuentas ficticias.
 
 ## Instalación en Electrum Qt 4.9.0
 

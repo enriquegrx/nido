@@ -5,13 +5,13 @@
 <h1 align="center">NIDO ++</h1>
 
 <p align="center">
-  <strong>NIDO ++ 1.8.3 for Sparrow Wallet and Electrum.</strong><br>
+  <strong>NIDO ++ 1.8.4 for Sparrow Wallet and Electrum.</strong><br>
   Independent fork based on <a href="https://git.semillabitcoin.com/semillabitcoin/nido">NIDO</a> by <a href="https://semillabitcoin.com">Semilla Bitcoin</a> · <a href="README.md">Español</a>
 </p>
 
 ---
 
-[Changes in 1.8.3](docs/nido-1.8.md) · Startup timings, resume diagnostics, optional filter repair, VPN guardian and desktop panel.
+[Changes in 1.8.4](docs/nido-1.8.md) · VPN route diagnostics for process names containing spaces and interface changes.
 
 [NIDO ++ Connect for Electrum 4.9.0](compat/electrum/CONNECT.md) · Optional experimental macOS plugin. Manual pairing remains available.
 
