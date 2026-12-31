@@ -99,10 +99,6 @@ fn output(command: &str, args: &[&str]) -> Option<String> {
     String::from_utf8(result.stdout).ok()
 }
 
-fn endpoint(value: &str) -> Option<IpAddr> {
-    value.rsplit_once('.')?.0.split('%').next()?.parse().ok()
-}
-
 fn proton_id(services: &str) -> Result<&str, &'static str> {
     let mut profiles = services
         .lines()
@@ -243,22 +239,32 @@ fn observe() -> Result<Tunnel, &'static str> {
     })
 }
 
-fn known_tcp_layout(sockets: &str) -> bool {
-    sockets.lines().any(|line|line.split_whitespace().take(13).eq("Proto Recv-Q Send-Q Local Address Foreign Address (state) rxbytes txbytes rhiwat shiwat process:pid".split_whitespace()))
+#[repr(C)]
+#[derive(Clone, Copy, Default)]
+struct RouteRow {
+    family: u8,
+    local: [u8; 16],
+    remote: [u8; 16],
+}
+unsafe extern "C" {
+    fn nido_tcp_routes(rows: *mut RouteRow, capacity: i32) -> i32;
 }
 
-// macOS netstat leaves process names unquoted (e.g. "Proton Drive:936").
-// Keep requiring a single unambiguous owner for every established socket.
-fn socket_owner(fields: &[&str]) -> Option<u32> {
-    if fields.get(5) != Some(&"ESTABLISHED") {
-        return None;
-    }
-    let mut owners = fields.get(10..)?.iter().filter_map(|field| {
-        let (_, pid) = field.rsplit_once(':')?;
-        pid.parse::<u32>().ok()
-    });
-    let owner = owners.next()?;
-    owners.next().is_none().then_some(owner)
+fn own_routes() -> Option<Vec<(IpAddr, IpAddr)>> {
+    let mut rows = vec![RouteRow::default(); 1024];
+    // SAFETY: the C function only writes up to the supplied capacity of repr(C) rows.
+    let count = unsafe { nido_tcp_routes(rows.as_mut_ptr(), rows.len() as i32) };
+    let used = rows.get(..usize::try_from(count).ok()?)?;
+    used.iter()
+        .map(|r| {
+            let address = |bytes: [u8; 16]| match r.family {
+                4 => Some(IpAddr::from([bytes[0], bytes[1], bytes[2], bytes[3]])),
+                6 => Some(IpAddr::from(bytes).to_canonical()),
+                _ => None,
+            };
+            Some((address(r.local)?, address(r.remote)?))
+        })
+        .collect()
 }
 
 fn sample() -> Value {
@@ -269,30 +275,13 @@ fn sample() -> Value {
     let interface = tunnel.name.as_str();
     let addresses = &tunnel.sources;
     let state = "connected";
-    let Some(sockets) = output("/usr/sbin/netstat", &["-anvW", "-p", "tcp"]) else {
-        return json!({"state": state});
+    let Some(sockets) = own_routes().or_else(own_routes) else {
+        return json!({"state":state,"interface":interface,"route_error":"socket_snapshot"});
     };
-    if !known_tcp_layout(&sockets) {
-        return json!({"state":state});
-    }
     let mut routes = HashMap::new();
     let mut destinations = BTreeMap::new();
     let mut counts = [0; 3];
-    for line in sockets.lines() {
-        let fields: Vec<_> = line.split_whitespace().collect();
-        if !fields.contains(&"ESTABLISHED") {
-            continue;
-        }
-        let Some(pid) = socket_owner(&fields) else {
-            return json!({"state":state});
-        };
-        if pid != std::process::id() {
-            continue;
-        }
-        let Some(remote) = endpoint(fields[4]) else {
-            counts[2] += 1;
-            continue;
-        };
+    for (local, remote) in sockets {
         if remote.is_loopback() {
             continue;
         }
@@ -306,7 +295,7 @@ fn sample() -> Value {
                 })
             })
         });
-        let tunnel_address = endpoint(fields[3]).is_some_and(|ip| addresses.contains(&ip));
+        let tunnel_address = addresses.contains(&local);
         let index = match route.as_deref() {
             Some(name) if name == interface && tunnel_address => 0,
             Some(name) if name != interface && !tunnel_address => 1,
@@ -336,26 +325,15 @@ fn sample() -> Value {
 #[cfg(test)]
 mod tests {
     #[test]
-    fn tcp_owners_with_spaces_do_not_invalidate_other_routes() {
-        let owner = |name: &str| {
-            let line =
-                format!("tcp4 0 0 127.0.0.1.1 127.0.0.1.2 ESTABLISHED 0 0 0 0 {name} 00102 00000");
-            socket_owner(&line.split_whitespace().collect::<Vec<_>>())
-        };
-        assert_eq!(owner("Proton Drive:936"), Some(936));
-        assert_eq!(owner("nido:123"), Some(123));
-        assert_eq!(owner("Other App Helper:789"), Some(789));
-        assert_eq!(owner("unknown"), None);
-        assert_eq!(owner("nido:bad"), None);
-        assert_eq!(owner("a:12 b:34"), None);
-    }
-
-    #[test]
-    fn unknown_tcp_layout_is_not_an_empty_sample() {
-        let header = "Proto Recv-Q Send-Q  Local Address Foreign Address (state) rxbytes txbytes rhiwat shiwat process:pid state options";
-        assert!(known_tcp_layout(header));
-        assert!(!known_tcp_layout(&header.replace("process:pid", "pid")));
-        assert!(!known_tcp_layout(""));
+    fn native_snapshot_includes_this_process_tcp_connections() {
+        use std::net::{TcpListener, TcpStream};
+        for host in ["127.0.0.1", "::1"] {
+            let addr = host.parse::<IpAddr>().unwrap();
+            let listener = TcpListener::bind((addr, 0)).unwrap();
+            let _client = TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+            let _server = listener.accept().unwrap();
+            assert!((0..10).any(|_| own_routes().is_some_and(|r| r.contains(&(addr, addr)))));
+        }
     }
     use super::*;
 

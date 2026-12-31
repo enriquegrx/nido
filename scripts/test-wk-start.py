@@ -40,7 +40,8 @@ def serve():
                 return
             req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
             if req["method"] == "getappinfo":
-                (here / "ready").touch()
+                if not (here / "ready").exists():
+                    (here / "ready").write_text(str(time.monotonic() - started))
             self.send_response(200)
             self.end_headers()
             self.wfile.write(b'{"result":{"locked":true,"network":"signet","version":"test"}}')
@@ -51,6 +52,7 @@ def serve():
         for stage in range(1, 6):
             time.sleep(float(os.environ["NIDO_TEST_DELAY"]))
             print("NIDO_STAGE", stage, 10, flush=True)
+        started = time.monotonic()
         print("NIDO_HTTP_READY", flush=True)
         end = time.monotonic() + 10
         while time.monotonic() < end and not (here / "ready").exists():
@@ -68,6 +70,9 @@ def run():
             env = dict(HOME=root, CFFIXED_USER_HOME=root, PATH="/usr/bin:/bin", NIDO_TEST_DELAY=delay)
             subprocess.run([home / "nido-app"], env=env, check=True, timeout=22)
             assert (home / "ready").exists(), "WebKit did not authenticate and request app status"
+            elapsed = float((home / "ready").read_text())
+            print("Displayed startup summary before RPC for %.2f s" % elapsed)
+            assert 1.45 <= elapsed < 3, "Missing timings or startup fallback"
             print("PASS authenticated getappinfo via WKWebView with startup step delay", delay)
 
 

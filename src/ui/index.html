@@ -508,6 +508,8 @@ code, kbd { font-family: var(--mono); font-size: .92em; }
 .notice { border-radius: 0 8px 8px 0; }
 #ws3 [data-win=connect] { border: none; background: transparent; box-shadow: none; }
 #ws3 .connect { padding: 0 2px 6px; border-radius: 0; }
+#connection-boot { margin-bottom: var(--gap); font-size: 13px; font-variant-numeric: tabular-nums; }
+#connection-total { cursor: pointer; padding: 6px 0; }
 #connections, .setup { display: grid; gap: var(--gap); align-items: stretch; }
 #connections { grid-template-columns: repeat(auto-fit,minmax(min(100%, 208px), 1fr)); gap: 12px; margin-bottom: var(--gap); }
 .connection, .setup > section { background: var(--bg); border: 1px solid var(--line); border-radius: 15px;
@@ -1106,6 +1108,7 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
   <section class="win" data-win="connect">
     <div class="connect">
       <section id="connections" aria-label="Estado de las conexiones"></section>
+      <details id="connection-boot" hidden><summary id="connection-total"></summary><div id="connection-times"></div></details>
       <div class="setup">
       <section id="sparrow-panel">
       <div class="section">Configurar Sparrow</div>
@@ -3309,7 +3312,20 @@ function vpnStatus(vpn) {
   }
 }
 
+function bootLabels() {
+  return lang==="en"?["Local settings","Network and vault","Headers","Filter store","Local services"]:["Configuración local","Red y bóveda","Cabeceras","Almacén de filtros","Servicios locales"];
+}
 function renderConnections() {
+  const details = $("connection-boot");
+  const times = view.app?.boot?.ms;
+  details.hidden = view.locked || view.stopped || activity.switching || view.private || !Array.isArray(times) || times.length !== 5;
+  if (!details.hidden) {
+    const labels = bootLabels();
+    $("connection-total").textContent = tx12("Inicio del servicio","Service startup")+" · "+num(times.reduce((a,b)=>a+b,0))+" ms";
+    const lines = $("connection-times");
+    lines.replaceChildren();
+    times.forEach((ms,i)=>line15(lines,labels[i],num(ms)+" ms"));
+  }
   const panel = $("connections");
   renderSparrowCheck();
   renderPairedAccounts();
@@ -5942,6 +5958,7 @@ const area12=()=>!dim12() && !!currentPeers();
 const worldPoints=world12[1];
 $("d-land").setAttribute("d",world12[0].map((row,y)=>row.map((x,i)=>i%2?"H"+(4*x)+"v4H"+(4*row[i-1])+"Z":"M"+(4*x)+" "+(4*y)).join("")).join(""));
 function clearSession12(){
+  $("connection-boot").hidden = true;
   history176.clear();
   if(view.app) delete view.app.electrum_close;
   renderClose171();
@@ -6849,7 +6866,7 @@ function tools18(cfg,s,left,right){
   left.append(start,trip);right.append(check,panel);
   const boot=view.app?.boot;
   if(boot && !view.private){
-    const labels=lang==="en"?["Local settings","Network and vault","Headers","Filter store","Local services"]:["Configuración local","Red y bóveda","Cabeceras","Almacén de filtros","Servicios locales"];
+    const labels=bootLabels();
     const timing=card15(ts("Inicio y reanudación","Startup and resume"),btn15(ts("Exportar tiempos","Export timings"),()=>downloadText(JSON.stringify({version:view.app.version,ms:boot.ms,phases:labels,wallet_ms:boot.wallet_ms},null,2),"nido-inicio.json","application/json"),"d-action"));
     line15(timing,ts("Versión instalada","Installed version"),view.app.version);
     (boot.ms||[]).forEach((ms,i)=>line15(timing,labels[i],num(ms)+" ms"));

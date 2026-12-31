@@ -88,6 +88,7 @@ fn main() {
         cc::Build::new()
             .file("src/address_qr.m")
             .file("src/travel.m")
+            .file("src/vpn_sockets.m")
             .file("src/touch_id.m")
             .flag("-fobjc-arc")
             .flag("-fblocks")

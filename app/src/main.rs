@@ -102,8 +102,11 @@ fn start(
     *nido.child.lock().unwrap() = Some(child);
 
     let (tx, rx) = mpsc::channel();
+    let (timing_tx, timing_rx) = mpsc::channel();
+    let shell = app.clone();
     let app = app.clone();
     std::thread::spawn(move || {
+        let mut timings = [None; 5];
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             #[cfg(target_os = "macos")]
             if let Some(json) = line.strip_prefix("NIDO_STATUS ") {
@@ -121,14 +124,16 @@ fn start(
                 let values = progress
                     .split_once(' ')
                     .and_then(|(a, b)| Some((a.parse::<u8>().ok()?, b.parse::<u64>().ok()?)));
-                if let (Some((step @ 1..=5, elapsed)), Some(splash)) =
-                    (values, app.get_webview_window("loading"))
-                {
-                    let _ = splash.eval(format!("window.phase?.({step},{elapsed})"));
+                if let Some((step @ 1..=5, elapsed)) = values {
+                    timings[step as usize - 1] = Some(elapsed);
+                    if let Some(splash) = app.get_webview_window("loading") {
+                        let _ = splash.eval(format!("window.phase?.({step},{elapsed})"));
+                    }
                 }
                 continue;
             }
             if line == "NIDO_HTTP_READY" {
+                let _ = timing_tx.send(timings);
                 let _ = tx.send(None);
             } else if let Some(url) = line.strip_prefix("NIDO_URL ") {
                 let _ = tx.send(Some(url.trim().to_string()));
@@ -154,7 +159,14 @@ fn start(
                 announced = Some(url);
                 deadline = Instant::now() + Duration::from_secs(120);
             }
-            Ok(None) => return announced,
+            Ok(None) => {
+                if let Ok(steps) = timing_rx.try_recv() {
+                    if let Some(complete) = steps.into_iter().collect::<Option<Vec<_>>>() {
+                        present_timings(&shell, &complete);
+                    }
+                }
+                return announced;
+            }
             Err(mpsc::RecvTimeoutError::Timeout) => (),
             _ => return None,
         }
@@ -287,6 +299,28 @@ fn login_flag_is_explicit() {
     assert!(hidden(&["nido-app", "-psn_0_1", "--start-hidden"]));
 }
 
+// The sidecar may finish before WebKit has loaded the local page. Replay all
+// five numeric measurements and start the dwell time only after rendering.
+static TIMINGS_PAINTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+fn present_timings(app: &AppHandle, steps: &[u64]) {
+    use std::sync::atomic::Ordering;
+    if start_hidden(std::env::args_os()) || app.get_webview_window(WINDOW).is_some() {
+        return;
+    }
+    TIMINGS_PAINTED.store(false, Ordering::Release);
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while Instant::now() < deadline {
+        if let Some(splash) = app.get_webview_window("loading") {
+            let _ = splash.eval(format!("window.finishBoot?.({steps:?})"));
+        }
+        std::thread::sleep(Duration::from_millis(60));
+        if TIMINGS_PAINTED.load(Ordering::Acquire) {
+            std::thread::sleep(Duration::from_millis(1500));
+            break;
+        }
+    }
+}
+
 /// Point the window at `url`, opening it the first time.
 fn point_window(app: &AppHandle, url: Url, retry: &mpsc::SyncSender<()>) {
     let handle = app.clone();
@@ -317,6 +351,10 @@ fn point_window(app: &AppHandle, url: Url, retry: &mpsc::SyncSender<()>) {
             .inner_size(1280.0, 820.0)
             .min_inner_size(720.0, 480.0)
             .on_navigation(move |url| {
+                if loading && url.path() == "/timings-painted" {
+                    TIMINGS_PAINTED.store(true, std::sync::atomic::Ordering::Release);
+                    return false;
+                }
                 if url == &retry_url {
                     // Only a supervisor waiting on its startup error page accepts a retry.
                     let _ = retry.try_send(());

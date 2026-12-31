@@ -53,3 +53,5 @@ La reparación manual solo se ofrece tras una auditoría fallida con una altura 
 ## 1.8.4 · Diagnóstico de rutas VPN en macOS
 
 La presencia de aplicaciones con espacios en el nombre, como Proton Drive, ya no invalida toda la lectura de conexiones TCP. NIDO ++ comprueba la interfaz del proveedor y su índice al principio y al final de la muestra. Si la interfaz cambia, espera a la siguiente medición. La vista distingue una VPN conectada sin tráfico externo de las rutas aún sin verificar. Una ruta solo se confirma cuando coinciden la interfaz y la dirección de origen. El diagnóstico se limita a las conexiones TCP observadas del servicio.
+
+El servicio consulta sus propios sockets mediante la API de macOS. En el arranque visible, el resumen de las cinco etapas permanece 1,5 segundos tras dibujarse. El servicio sigue trabajando en segundo plano. Los tiempos se pueden consultar en Conexiones y en Sistema.

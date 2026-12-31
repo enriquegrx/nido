@@ -19,6 +19,10 @@ ol{padding:0;text-align:left;list-style:none;color:#acb8ca;font-variant-numeric:
 li{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid #293445}
 li.active{color:#ffb456}li.done{color:#c3e8da}
 small{font-variant-numeric:tabular-nums;color:#97a9bd}
+li.done::before{content:"✓";color:#6ed4a7;margin-right:10px;font-weight:700}
+li span{margin-left:auto;font-variant-numeric:tabular-nums}
+body.ready div:before{animation:none;width:100%;background:#6ed4a7}
+body.ready p{color:#8ce4bc}
 </style>
 </head>
 <body>
@@ -47,7 +51,16 @@ function render(){
 }
 window.phase=(step,ms)=>{active=step;times[step-1]=ms;render()};
 render();
-setInterval(()=>document.querySelector("small").textContent=(en?"Elapsed · ":"Tiempo · ")+((performance.now()-started)/1000).toFixed(1)+" s",250);
+const timer=setInterval(()=>document.querySelector("small").textContent=(en?"Elapsed · ":"Tiempo · ")+((performance.now()-started)/1000).toFixed(1)+" s",250);
+window.finishBoot=values=>{
+ if(document.body.classList.contains("ready"))return;
+ clearInterval(timer);
+ times.splice(0,5,...values);active=5;render();
+ document.body.classList.add("ready");
+ document.querySelector("p").textContent=en?"Local service ready":"Servicio local listo";
+ document.querySelector("small").textContent=(en?"Startup · ":"Inicio · ")+values.reduce((a,b)=>a+b,0)+" ms";
+ requestAnimationFrame(()=>requestAnimationFrame(()=>location.replace("/timings-painted")));
+};
 </script>
 </body>
 </html>
