@@ -55,3 +55,11 @@ La reparación manual solo se ofrece tras una auditoría fallida con una altura 
 La presencia de aplicaciones con espacios en el nombre, como Proton Drive, ya no invalida toda la lectura de conexiones TCP. NIDO ++ comprueba la interfaz del proveedor y su índice al principio y al final de la muestra. Si la interfaz cambia, espera a la siguiente medición. La vista distingue una VPN conectada sin tráfico externo de las rutas aún sin verificar. Una ruta solo se confirma cuando coinciden la interfaz y la dirección de origen. El diagnóstico se limita a las conexiones TCP observadas del servicio.
 
 El servicio consulta sus propios sockets mediante la API de macOS. En el arranque visible, el resumen de las cinco etapas permanece 1,5 segundos tras dibujarse. El servicio sigue trabajando en segundo plano. Los tiempos se pueden consultar en Conexiones y en Sistema.
+
+## 1.8.5 · Reanudación y supervisión en macOS
+
+- Al abrir, NIDO ++ compara la altura de filtros con la última registrada en la misma red. Sin referencia previa no confirma la recuperación. Tras desbloquear, Conexiones y Sistema muestran las alturas. Esta comparación no verifica la integridad del almacén.
+- En Resumen → Centro de privacidad se pueden consultar los recuentos de conexiones TCP de NIDO ++ y la antigüedad de la muestra, solicitar una comprobación, pedir conexión al proveedor, exigir VPN con confirmación y acceder a Fortaleza en Sistema. Una solicitud de conexión respeta el túnel activo y puede requerir completar la conexión en la app del proveedor.
+- El diagnóstico se ejecuta en segundo plano. Las conexiones cerradas durante la comprobación se descartan. Si cambia la interfaz o su índice, se exige una muestra válida antes de confirmar las rutas.
+- El panel flotante muestra la descarga de datos de Bitcoin y la subida TCP observada en conexiones externas presentes en dos lecturas consecutivas. Las conexiones breves pueden quedar fuera. La estimación de tiempo restante utiliza entre cinco y diez muestras y se reinicia al pausar, bloquear o perder la continuidad de las mediciones.
+- Sistema muestra los últimos 40 eventos de la sesión en memoria. Solo se registran la hora y el tipo de evento, sin direcciones ni identificadores de cartera. Al cerrar el servicio se borra esta lista.

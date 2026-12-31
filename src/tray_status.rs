@@ -45,8 +45,52 @@ struct Alerts {
     ready_sent: bool,
     filter_pending: bool,
     eta: Eta,
+    upload: Upload,
 }
 
+// Compare only sockets present in both samples. No network identifiers leave the service.
+#[derive(Default)]
+struct Upload(Option<(Instant, std::collections::HashMap<u64, u64>)>);
+impl Upload {
+    fn sample(&mut self, now: Instant, counters: &[[u64; 2]]) -> Option<u64> {
+        let next = counters
+            .iter()
+            .copied()
+            .filter(|row| row[0] != 0)
+            .map(|[key, bytes]| (key, bytes))
+            .collect();
+        let (then, old) = self.0.replace((now, next))?;
+        let seconds = now.saturating_duration_since(then).as_secs_f64();
+        if !(1.0..=20.0).contains(&seconds) {
+            return None;
+        }
+        let bytes = counters
+            .iter()
+            .filter_map(|[key, total]| total.checked_sub(*old.get(key)?))
+            .reduce(u64::saturating_add)?;
+        Some((bytes as f64 / seconds).round() as u64)
+    }
+    fn rate(&mut self) -> Option<u64> {
+        unsafe extern "C" {
+            fn nido_tx(rows: *mut [u64; 2], capacity: i32) -> i32;
+        }
+        let mut rows = [[0u64; 2]; 512];
+        // SAFETY: Tx is two consecutive uint64_t fields. The C function takes the row count.
+        let count = unsafe { nido_tx(rows.as_mut_ptr(), rows.len() as i32) };
+        self.sample(Instant::now(), rows.get(..usize::try_from(count).ok()?)?)
+    }
+}
+#[test]
+fn upload_uses_matching_sockets_and_discards_sleep() {
+    let now = Instant::now();
+    let mut up = Upload::default();
+    assert_eq!(up.sample(now, &[[1, 30], [2, 50]]), None);
+    assert_eq!(
+        up.sample(now + Duration::from_secs(6), &[[1, 90], [3, 500]]),
+        Some(10)
+    );
+    assert_eq!(up.sample(now + Duration::from_secs(90), &[[1, 400]]), None);
+}
 /// Measured filter speed in blocks per second. Only the previous tip and time
 /// are retained; there is no estimate until two real samples exist.
 #[derive(Default)]
@@ -89,6 +133,7 @@ impl Alerts {
         let eta = std::mem::take(&mut self.eta);
         *self = Self {
             eta,
+            upload: std::mem::take(&mut self.upload),
             ..Self::default()
         };
     }
@@ -267,11 +312,13 @@ async fn snapshot(state: &AppState, alerts: &mut Alerts) -> Value {
                 .is_some_and(|c| c.window_locked(state))
     };
     if cold || private() {
+        alerts.upload = Upload::default();
         alerts.eta.clear();
         return locked();
     }
     let can_lock = state.vault.as_ref().is_some_and(|v| v.session_open());
     if DISCREET.load(Ordering::SeqCst) {
+        alerts.upload = Upload::default();
         alerts.eta.clear();
         return json!({"state": health, "language":language, "discreet":true, "can_lock":can_lock});
     }
@@ -334,7 +381,8 @@ async fn snapshot(state: &AppState, alerts: &mut Alerts) -> Value {
     json!({
         "state": health, "discreet": false, "can_lock": can_lock,
         "panel":state.controls.as_ref().map(|c|c.panel_flags()),"store":store, "height":height, "flags":flags, "peer_count":peers, "resources":resources,
-        "downloaded": downloaded, "rate":rate,
+        "downloaded": downloaded, "rate":rate, "upload_rate":alerts.upload.rate(),
+        "vpn_verified":route=="connected" && vpn["tunnel"].as_u64().unwrap_or(0)>0 && vpn["outside"]==0 && vpn["unknown"]==0,
         "vpn_launch": crate::macos_vpn::quick::feedback(route=="connected"),
         "language": language, "vpn": route, "vpn_provider": crate::macos_vpn::provider(), "tor": tor,
         "rpc_age_secs": clients["rpc_age_secs"],

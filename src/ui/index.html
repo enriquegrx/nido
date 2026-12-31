@@ -923,6 +923,13 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
         <div class="d-heading"><h2>Centro de privacidad</h2><button class="d-action" id="screen18" aria-label="Pantalla completa">⛶</button><button class="d-action" id="d-settings">Ajustes</button></div>
         <div id="d-flow"></div>
         <div class="d-small" id="d-route"></div>
+        <div class="d-small" id="vpn-sample"></div>
+        <div class="tools15" id="vpn-actions" hidden>
+          <button class="d-action" id="vpn-review"></button>
+          <button class="d-action" id="vpn-start"></button>
+          <button class="d-action" id="vpn-enforce"></button>
+          <button class="d-action" id="vpn-strict"></button>
+        </div>
         <button id="d-test" class="key">Ejecutar diagnóstico</button>
       </section>
     </div>
@@ -3325,6 +3332,10 @@ function renderConnections() {
     const lines = $("connection-times");
     lines.replaceChildren();
     times.forEach((ms,i)=>line15(lines,labels[i],num(ms)+" ms"));
+    const boot=view.app.boot;
+    if(boot.last_filters>0)line15(lines,tx12("Última altura registrada","Previous recorded height"),num(boot.last_filters));
+    if(!boot.filter_error&&boot.filters!=null)line15(lines,tx12("Filtros al abrir","Filters at startup"),num(boot.filters));
+    if(boot.headers>0)line15(lines,tx12("Cabeceras al abrir","Headers at startup"),num(boot.headers));
   }
   const panel = $("connections");
   renderSparrowCheck();
@@ -5836,7 +5847,7 @@ function renderControls(cfg, encrypted) {
   desktopUI.encrypted = encrypted;
   if (reset) { desktopUI.last = Date.now(); scheduleGuard(); }
   $("guard-summary").textContent = encrypted && cfg.minutes ? cfg.minutes + " min" : "macOS";
-  $("update-version").textContent = "v" + (view.app?.version || "1.8.4");
+  $("update-version").textContent = "v" + (view.app?.version || "1.8.5");
   if (desktopUI.changing) return;
   $("pref-touch").disabled = !encrypted || (!cfg.touch_available && !cfg.touch);
   $("pref-autosleep").disabled = $("pref-minutes").disabled = $("lock-session").disabled = !encrypted;
@@ -5967,6 +5978,8 @@ function clearSession12(){
   dash.serial++; dash.checked=0; dash.sample=dash.prior=dash.help=null;
   dash.busy=false; dash.rates.clear(); dash.selected=""; dash.zoom=1;
   dash.events.length=0; dash.mapKey=null;
+  $("vpn-actions").hidden=true;
+  $("vpn-sample").textContent="";
   for (const id of ["d-metrics","d-marks","d-flags","d-report","d-log","d-quality","d-storage","d-flow","d-route","d-sub","d-total"]) $(id).replaceChildren();
   $("d-diagnosis").hidden=true; $("d-world").setAttribute("viewBox","0 0 880 376");
   clearBackup12();
@@ -6096,7 +6109,35 @@ function drawMap12(p,exit) {
     if(code===focus)btn.focus({preventScroll:true});
   }
 }
+async function vpnAction(key) {
+  if(dim12()||view.ws!==5||!view.app?.controls)return;
+  const epoch=extra15.epoch;
+  try {
+    await rpc("desktopsettings",[key,true]);
+    if(epoch!==extra15.epoch||dim12())return;
+    toast(key==="vpn_refresh"?tx12("Comprobando rutas…","Checking routes…"):tx12("Conexión solicitada. Revisa la aplicación VPN.","Connection requested. Check the VPN app."));
+    setTimeout(()=>{if(!dim12()&&view.ws===5)void refresh();},1200);
+  }catch{if(!dim12())toast(tx12("Solicitud VPN no disponible","VPN request unavailable"),true);}
+}
+$("vpn-review").onclick=()=>vpnAction("vpn_refresh");
+$("vpn-start").onclick=()=>vpnAction("vpn_connect");
+$("vpn-enforce").onclick=()=>{if(!dim12())void editDesktop("vpn",true);};
+$("vpn-strict").onclick=()=>{if(!dim12())setWorkspace(8);};
 function route12(p,a,active) {
+  const vpn=p?.vpn;
+  $("vpn-actions").hidden=!a?.controls||dim12();
+  $("vpn-review").textContent=tx12("Comprobar túnel","Check tunnel");
+  $("vpn-start").textContent=tx12("Reconectar VPN","Reconnect VPN");
+  $("vpn-enforce").textContent=tx12("Exigir VPN","Require VPN");
+  $("vpn-enforce").hidden=!!(vpn?.required||a?.controls?.fortress||a?.controls?.vpn);
+  $("vpn-strict").textContent=tx12("Fortaleza","Fortress");
+  $("vpn-strict").hidden=!a?.client_policy;
+  const age=vpn?.sample_age_ms;
+  $("vpn-sample").textContent=!vpn||dim12()?"":[
+    tx12("Por VPN ","Via VPN ")+(vpn.tunnel??"—"),tx12("Fuera ","Outside ")+(vpn.outside??"—"),
+    tx12("Sin verificar ","Unverified ")+(vpn.unknown??"—"),
+    Number.isFinite(age)?tx12("Muestra hace ","Sample age ")+Math.floor(age/1000)+" s":tx12("Esperando muestra","Awaiting sample")
+  ].join(" · ");
   const flow=$("d-flow"), v=p?.vpn, c=a?.clients, tor=p?observedTor?.transport:null;
   flow.replaceChildren();
   const tone=v?.blocked||v?.outside>0?"bad":v?.state==="connected"&&v.tunnel>0&&v.outside===0&&v.unknown===0?"ok":"warn";
@@ -6877,7 +6918,7 @@ function tools18(cfg,s,left,right){
     line15(timing,ts("Altura de filtros al abrir","Filter height at startup"),boot.filter_error?ts("Error de apertura","Open failed"):boot.filters!=null?num(boot.filters):unknown);
     if(boot.last_filters!=null){
       line15(timing,ts("Última altura registrada","Previous recorded height"),num(boot.last_filters));
-      if(boot.filters!=null)line15(timing,ts("Comparación de filtros","Filter comparison"),boot.filters>=boot.last_filters?ts("Altura recuperada","Height reached"):ts("Revisar diferencia","Review difference"),boot.filters>=boot.last_filters?"ok":"label");
+      if(!boot.filter_error&&boot.filters!=null&&boot.last_filters>0)line15(timing,ts("Comparación de filtros","Filter comparison"),boot.filters>=boot.last_filters?ts("Altura recuperada","Height reached"):ts("Revisar diferencia","Review difference"),boot.filters>=boot.last_filters?"ok":"label");
     }
     if(boot.restore_failures)line15(timing,ts("Fallos de restauración","Restore failures"),num(boot.restore_failures),"bad");
     line15(timing,ts("Cuentas iniciadas","Accounts started"),boot.catalog_error?ts("Revisar catálogo","Check catalog"):boot.accounts!=null?num(boot.accounts):unknown);
@@ -6982,9 +7023,10 @@ function report15(s){
   line15(audit,ts("Rutas sin identificar","Unverified routes"),v.unknown??"—",v.unknown>0?"warn":"label");
   line15(audit,"DNS",cfg.fortress?ts("Política Tor","Tor policy"):flag(v.vpn_dns));
   audit.append(mini15(ts("Muestras del proceso de NIDO ++. Una ruta sin confirmar no permite descartar una fuga.","Samples of NIDO ++ traffic. Unverified routes cannot rule out a leak.")));
-  const history=card15(ts("Eventos del túnel","Tunnel events"));
-  for(const [time,state] of [...(u?.changes||[])].reverse().slice(0,6)){
-    const states={connected:ts("Túnel conectado","Tunnel connected"),blocked:ts("En pausa por VPN","Waiting for VPN"),outside:ts("Ruta externa observada","Outside route observed"),disconnected:ts("Desconectado","Disconnected"),unknown:ts("Sin verificar","Unverified"),changing:ts("Cambio de red","Network changing")};
+  const history=card15(ts("Eventos de la sesión","Session events"));
+  history.style.maxHeight="360px";history.style.overflow="auto";
+  for(const [time,state] of [...(u?.changes||[])].reverse()){
+    const states={started:ts("Inicio completado","Startup complete"),resumed:ts("Altura de filtros recuperada","Filter height recovered"),difference:ts("Revisar altura de filtros","Check filter height"),read_error:ts("Error al leer filtros","Filter read error"),verified:ts("Rutas por VPN verificadas","VPN routes verified"),interface:ts("Cambio de interfaz VPN","VPN interface changed"),tor_ready:ts("Tor disponible","Tor ready"),tor_lost:ts("Tor dejó de estar disponible","Tor no longer ready"),connected:ts("Túnel conectado","Tunnel connected"),blocked:ts("En pausa por VPN","Waiting for VPN"),outside:ts("Ruta externa observada","Outside route observed"),disconnected:ts("Desconectado","Disconnected"),unknown:ts("Sin verificar","Unverified"),changing:ts("Cambio de red","Network changing")};
     line15(history,new Date(time*1000).toLocaleTimeString(LOCALE),states[state]||ts("Sin muestra fiable","No reliable sample"),state==="outside"?"bad":"");
   }
   history.append(mini15(ts("Solo durante esta sesión, sin almacenar destinos.","Current session only. Destinations are not recorded.")));

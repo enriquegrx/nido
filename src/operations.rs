@@ -138,12 +138,12 @@ impl Ledger {
         result
     }
 }
-fn account(state: &AppState, disk: Option<u64>, write: bool) -> Value {
+pub(super) fn restore(state: &AppState) -> u8 {
     let Some(path) = history_file(state) else {
-        return Value::Null;
+        return 0;
     };
     let mut h = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
-    if h.last.is_none()
+    if path.exists()
         && path
             .symlink_metadata()
             .is_ok_and(|m| m.is_file() && m.len() < 32768)
@@ -160,6 +160,56 @@ fn account(state: &AppState, disk: Option<u64>, write: bool) -> Value {
             .filter(|(k, _)| k.len() == 8 && k.bytes().all(|c| c.is_ascii_digit()))
             .collect();
     }
+
+    let boot = crate::boot_report::report();
+    let code = resume_code(&boot);
+    h.event("started");
+    match code {
+        1 => h.event("resumed"),
+        2 => h.event("difference"),
+        3 => h.event("read_error"),
+        _ => (),
+    }
+    code
+}
+fn resume_code(boot: &Value) -> u8 {
+    if boot["filter_error"] == true {
+        return 3;
+    }
+    match (boot["filters"].as_u64(), boot["last_filters"].as_u64()) {
+        (Some(tip), Some(last)) if last > 0 => {
+            if tip >= last {
+                1
+            } else {
+                2
+            }
+        }
+        _ => 0,
+    }
+}
+impl Ledger {
+    fn event(&mut self, code: &'static str) {
+        if self.changes.len() >= 40 {
+            self.changes.pop_front();
+        }
+        self.changes.push_back((now(), code.into()));
+    }
+}
+#[test]
+fn resume_requires_recorded_height_and_readable_store() {
+    assert_eq!(resume_code(&json!({"filters":42})), 0);
+    assert_eq!(resume_code(&json!({"filters":42,"last_filters":42})), 1);
+    assert_eq!(resume_code(&json!({"filters":41,"last_filters":42})), 2);
+    assert_eq!(
+        resume_code(&json!({"filters":42,"last_filters":42,"filter_error":true})),
+        3
+    );
+}
+fn account(state: &AppState, disk: Option<u64>, write: bool) -> Value {
+    let Some(path) = history_file(state) else {
+        return Value::Null;
+    };
+    let mut h = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
     let t = now();
     let day = today(t);
     let total = crate::traffic::DOWNLOADED.read().0;
@@ -188,11 +238,15 @@ pub(super) fn flush(state: &AppState) {
 pub(super) fn start(weak: Weak<AppState>) {
     tokio::spawn(async move {
         let mut tick = 0;
+        let mut previous = (String::new(), String::new(), None);
         loop {
             let Some(state) = weak.upgrade() else {
                 break;
             };
-            let _ = tokio::task::spawn_blocking(move || {
+            let tor =
+                crate::methods::tor_info(&state)["transport"]["state"].as_str() == Some("ready");
+            let mut last = previous.clone();
+            if let Ok(next) = tokio::task::spawn_blocking(move || {
                 let m = crate::mac_metrics::snapshot();
                 POWER.store(
                     m["on_battery"] == true
@@ -212,11 +266,40 @@ pub(super) fn start(weak: Weak<AppState>) {
                 };
                 {
                     let mut h = HISTORY.lock().unwrap_or_else(|e| e.into_inner());
-                    if h.changes.back().is_none_or(|(_, s)| s != mode) {
-                        if h.changes.len() >= 40 {
-                            h.changes.pop_front();
+                    let interface = vpn["interface"].as_str().unwrap_or("");
+                    if !interface.is_empty() {
+                        if !last.1.is_empty() && last.1 != interface {
+                            h.event("interface");
                         }
-                        h.changes.push_back((now(), mode.into()));
+                        last.1 = interface.to_owned();
+                    }
+                    let mode = if mode == "connected"
+                        && vpn["tunnel"].as_u64().unwrap_or(0) > 0
+                        && vpn["outside"] == 0
+                        && vpn["unknown"] == 0
+                    {
+                        "verified"
+                    } else {
+                        mode
+                    };
+                    if last.0 != mode {
+                        h.event(match mode {
+                            "verified" => "verified",
+                            "connected" => "connected",
+                            "outside" => "outside",
+                            "blocked" => "blocked",
+                            "disconnected" => "disconnected",
+                            _ => "unknown",
+                        });
+                        last.0 = mode.into();
+                    }
+                    if last.2 != Some(tor) {
+                        if tor {
+                            h.event("tor_ready")
+                        } else if last.2.is_some() {
+                            h.event("tor_lost")
+                        }
+                        last.2 = Some(tor);
                     }
                 }
                 if tick % 6 == 0 {
@@ -231,8 +314,12 @@ pub(super) fn start(weak: Weak<AppState>) {
                     };
                     account(&state, disk, true);
                 }
+                last
             })
-            .await;
+            .await
+            {
+                previous = next
+            }
             tick = (tick + 1) % 90;
             tokio::time::sleep(Duration::from_secs(10)).await;
         }

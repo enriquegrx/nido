@@ -142,16 +142,12 @@ pub(super) struct Report {
     vpn_action: Option<&'static str>,
     /// Measured download rate for the session-only sparkline. Details only.
     rate: Option<u64>,
+    /// Sidecar estimate from measured filter progress, only while filters
+    /// advance. mini.m smooths it and shows it only after enough samples.
+    eta: Option<u64>,
+    /// Allowlisted tones for the Tor and VPN rows: 0 ok, 1 pending, 2 alert, 3 neutral.
+    tones: [u8; 2],
     generation: usize,
-}
-
-fn eta(secs: u64, english: bool) -> String {
-    let left = if english { "left" } else { "restante" };
-    match secs {
-        0..=59 => format!("<1 min {left}"),
-        60..=3599 => format!("~{} min {left}", secs.div_ceil(60)),
-        _ => format!("~{} h {} min {left}", secs / 3600, secs % 3600 / 60),
-    }
 }
 
 impl Report {
@@ -166,6 +162,8 @@ impl Report {
             vpn_note: "",
             vpn_action: None,
             rate: None,
+            eta: None,
+            tones: [3, 3],
             details: None,
             title: format!("NIDO ++ · {}", if english { en } else { es }),
             rows: ["RPC", "Electrum", "Tor", "VPN"].map(|name| format!("{name} · —")),
@@ -248,17 +246,11 @@ impl Report {
                 } else {
                     String::new()
                 };
-                // Shown only when the sidecar measured real progress.
-                let remaining = store["eta_secs"]
-                    .as_u64()
-                    .filter(|_| active)
-                    .map(|s| format!(" · {}", eta(s, english)))
-                    .unwrap_or_default();
+                // Only when the sidecar measured real progress. The panel
+                // averages it over several samples before showing it.
+                report.eta = store["eta_secs"].as_u64().filter(|_| active);
                 report.store = Some((
-                    format!(
-                        "{label}{progress}{remaining} · {}{speed}",
-                        bytes(&store["bytes"])
-                    ),
+                    format!("{label}{progress} · {}{speed}", bytes(&store["bytes"])),
                     store["manual"].as_bool().unwrap_or(paused),
                     pct,
                 ));
@@ -268,8 +260,12 @@ impl Report {
                 format!("{} · {height}", text("Bloque", "Block")),
                 format!("{peers} {}   {flags}", text("nodos", "peers")),
                 format!(
-                    "↓ {}/s    ·    {} {}",
+                    "↓ {}/s  ↑ {}  ·  {} {}",
                     bytes(&data["rate"]),
+                    data["upload_rate"]
+                        .as_u64()
+                        .map(|_| format!("{}/s", bytes(&data["upload_rate"])))
+                        .unwrap_or_else(|| "—".into()),
                     text("Sesión", "Session"),
                     bytes(&data["downloaded"])
                 ),
@@ -334,13 +330,31 @@ impl Report {
         };
         let vpn = match data["vpn"].as_str() {
             Some("blocked") => text("tráfico en pausa", "traffic paused"),
-            Some("connected") => text("conectado", "connected"),
+            Some("connected") if data["vpn_verified"] == true => {
+                text("rutas verificadas", "routes verified")
+            }
+            Some("connected") => text("sin verificar", "unverified"),
             Some("disconnected") => text("desconectado", "disconnected"),
             Some("changing") => text("cambiando…", "changing…"),
             Some("not_configured") => text("sin configurar", "not configured"),
             Some("outside") => text("rutas fuera del túnel", "routes outside tunnel"),
             _ => text("sin verificar", "unverified"),
         };
+        report.tones = [
+            match data["tor"].as_str() {
+                Some("ready") => 0,
+                Some("starting" | "external") => 1,
+                Some("failed") => 2,
+                _ => 3,
+            },
+            match data["vpn"].as_str() {
+                Some("connected") if data["vpn_verified"] == true => 0,
+                Some("connected") => 1,
+                Some("changing" | "disconnected" | "unknown") => 1,
+                Some("blocked" | "outside") => 2,
+                _ => 3,
+            },
+        ];
         if report.details.is_some()
             && matches!(
                 data["vpn"].as_str(),
@@ -392,6 +406,8 @@ impl Report {
             "en": self.english, "can_lock": self.can_lock, "badge": badge,
             "panel":self.panel,"store":self.store,"version":env!("CARGO_PKG_VERSION"),"vpn_note":self.vpn_note, "vpn_action":self.vpn_action, "details": self.details.is_some(), "labels": labels,
             "rate": self.rate.filter(|_| self.details.is_some()),
+            "eta_secs": self.eta.filter(|_| self.details.is_some()),
+            "tones": self.tones,
         });
         if let Ok(json) = CString::new(data.to_string()) {
             // SAFETY: mini.m copies this JSON synchronously. No untrusted
@@ -575,26 +591,36 @@ mod tests {
     fn eta_and_rate_only_from_measured_visible_data() {
         let mut sample = json!({"state":"syncing","discreet":false,"rate":5000,
           "store":{"paused":false,"pct":500,"bytes":1000,"rate":42,"eta_secs":125}});
-        let report = Report::parse(&sample.to_string()).unwrap();
-        assert!(report.store.unwrap().0.contains("~3 min restante"));
+        let parse = |s: &Value| Report::parse(&s.to_string()).unwrap();
+        let report = parse(&sample);
+        assert_eq!(report.eta, Some(125));
+        assert!(report.store.unwrap().0.contains("42 B/s"));
         assert_eq!(report.rate, Some(5000));
         sample["store"]["eta_secs"] = Value::Null;
-        assert!(!Report::parse(&sample.to_string())
-            .unwrap()
-            .store
-            .unwrap()
-            .0
-            .contains("restante"));
+        assert_eq!(parse(&sample).eta, None);
         sample["store"]["eta_secs"] = json!(125);
         sample["store"]["paused"] = json!(true);
-        assert!(!Report::parse(&sample.to_string())
-            .unwrap()
-            .store
-            .unwrap()
-            .0
-            .contains("restante"));
+        assert_eq!(parse(&sample).eta, None);
+        sample["store"]["paused"] = json!(false);
+        sample["vpn"] = json!("blocked");
+        assert_eq!(parse(&sample).eta, None);
         sample["discreet"] = json!(true);
-        assert_eq!(Report::parse(&sample.to_string()).unwrap().rate, None);
+        let private = parse(&sample);
+        assert_eq!((private.rate, private.eta), (None, None));
+    }
+
+    #[test]
+    fn tor_and_vpn_tones_are_allowlisted() {
+        let tones = |tor: &str, vpn: &str| {
+            Report::parse(&json!({"state":"synced","tor":tor,"vpn":vpn}).to_string())
+                .unwrap()
+                .tones
+        };
+        assert_eq!(tones("ready", "connected"), [0, 1]);
+        assert_eq!(tones("external", "changing"), [1, 1]);
+        assert_eq!(tones("failed", "outside"), [2, 2]);
+        assert_eq!(tones("off", "not_configured"), [3, 3]);
+        assert_eq!(tones("unexpected", "unexpected"), [3, 3]);
     }
 
     #[test]
@@ -606,8 +632,13 @@ mod tests {
         let fields = report.details.unwrap();
         assert_eq!(fields[0], "Bloque · 933011");
         assert_eq!(fields[1], "3 nodos   🇪🇸 🇺🇸");
-        assert!(fields[2].contains("12.0 KB/s"));
+        assert!(fields[2].contains("12.0 KB/s") && fields[2].contains("↑ —"));
         assert!(fields[3].contains("11.9%"));
+        sample["upload_rate"] = json!(4500);
+        sample["vpn_verified"] = json!(true);
+        let measured = Report::parse(&sample.to_string()).unwrap();
+        assert_eq!(measured.tones[1], 0);
+        assert!(measured.details.unwrap()[2].contains("↑ 4.5 KB/s"));
         sample["discreet"] = json!(true);
         let private = Report::parse(&sample.to_string()).unwrap();
         assert!(private.details.is_none() && private.can_lock);

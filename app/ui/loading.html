@@ -26,7 +26,7 @@ body.ready p{color:#8ce4bc}
 </style>
 </head>
 <body>
-<main><img src="logo.png" alt=""><h1>NIDO ++ · 1.8.4</h1>
+<main><img src="logo.png" alt=""><h1>NIDO ++ · 1.8.5</h1>
 <div role="progressbar" aria-label="Iniciando NIDO ++"></div>
 <p role="status">Preparando el nodo local…</p>
 <ol></ol><small></small></main>
@@ -52,12 +52,14 @@ function render(){
 window.phase=(step,ms)=>{active=step;times[step-1]=ms;render()};
 render();
 const timer=setInterval(()=>document.querySelector("small").textContent=(en?"Elapsed · ":"Tiempo · ")+((performance.now()-started)/1000).toFixed(1)+" s",250);
-window.finishBoot=values=>{
+window.finishBoot=(values,resume)=>{
  if(document.body.classList.contains("ready"))return;
  clearInterval(timer);
  times.splice(0,5,...values);active=5;render();
  document.body.classList.add("ready");
  document.querySelector("p").textContent=en?"Local service ready":"Servicio local listo";
+ const msg=(en?["","✓ Filter height recovered","Check filter height","Could not read filters"]:["","✓ Altura de filtros recuperada","Revisar altura de filtros","Error al leer los filtros"])[resume];
+ if(msg){const status=document.querySelector("p");status.textContent=msg;if(resume>1)status.style.color="#ffb456";}
  document.querySelector("small").textContent=(en?"Startup · ":"Inicio · ")+values.reduce((a,b)=>a+b,0)+" ms";
  requestAnimationFrame(()=>requestAnimationFrame(()=>location.replace("/timings-painted")));
 };

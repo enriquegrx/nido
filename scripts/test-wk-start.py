@@ -53,6 +53,7 @@ def serve():
             time.sleep(float(os.environ["NIDO_TEST_DELAY"]))
             print("NIDO_STAGE", stage, 10, flush=True)
         started = time.monotonic()
+        print("NIDO_RESUME 1", flush=True)
         print("NIDO_HTTP_READY", flush=True)
         end = time.monotonic() + 10
         while time.monotonic() < end and not (here / "ready").exists():

@@ -644,6 +644,13 @@ async fn main() {
         boot_report::put("filter_error", snapshot["open_error"].clone());
         state.filter_store = Some(control);
     }
+    #[cfg(target_os = "macos")]
+    if state.controls.is_some() {
+        let resume = desktop_controls::restore(&state);
+        if args.app && supervised {
+            println!("NIDO_RESUME {resume}");
+        }
+    }
     // Meanwhile, look for peers that serve compact filters, so the wallet engine never
     // runs out of them. Behind a proxy, the probes go through it.
     if !strict {

@@ -47,7 +47,7 @@ async function exercise() {
     app.clients={rpc_age_secs:8,electrum_sessions:1,electrum_paired:true};
     app.electrum={enabled:true,port:60607};
     app.encrypted=true;
-    peers.vpn={provider:"mullvad",state:"connected",required:true,vpn_dns:true,outside:0,unknown:0,tunnel:2};
+    peers.vpn={provider:"mullvad",state:"connected",required:true,vpn_dns:true,outside:0,unknown:0,tunnel:2,sample_age_ms:3210};
     fixtureData.nidohealth={apps:{rpc:["Client01"],electrum:["Test02"]},vaults:{sparrow:true,electrum:false},
       peers:{[peer.address]:{up_secs:50,latency_ms:25,reconnects:1}},storage:{filters:100,headers:15,blocks:0,wallets:3,other:0,total:118}};
     await refresh(); await new Promise(resolve=>setTimeout(resolve,1)); await checkHealth12(true);
@@ -60,12 +60,14 @@ async function exercise() {
     await $('d-test').onclick();
     assert($('d-report').textContent.includes('Test02') && $('d-report').textContent.includes('Client01'),'named client sample');
     assert($('d-report').textContent.includes('No montada') && $('d-route').textContent.includes('DNS del túnel'),'missing vault or DNS');
+    assert(!$("vpn-actions").hidden && $("vpn-enforce").hidden && $("vpn-sample").textContent.includes("3 s"),"missing VPN actions or sample age");
     peers.vpn.outside=1; await refresh();
     assert($('d-flow').textContent.includes('Fuera del túnel')&&$('d-report').textContent.includes('fuera del túnel'),'unreported external route');
     peers.vpn={state:'connected',required:false};
     await refresh();
     assert($('d-route').textContent.includes('sin verificar'),'unknown dns must not show verified');
     $('private-toggle').click();
+    assert($("vpn-actions").hidden && !$("vpn-sample").textContent,"private vpn data retained");
     assert(!$('d-marks').childElementCount && !$('d-flags').childElementCount && $('d-diagnosis').hidden && !$('d-report').textContent && !dash.sample && !dash.events.length,'private data retained');
     $('private-toggle').click();
     fixtureData.getscanstatus=[{wallet:'example1',name:'test',state:'synced',start:5,full_from:0,tip:243840,balance_sat:0,txs:0}];

@@ -83,6 +83,7 @@ fn main() {
     println!("cargo:rustc-env=NIDO_REVISION={revision}");
     #[cfg(target_os = "macos")]
     {
+        println!("cargo:rerun-if-changed=src/vpn_sockets.m");
         println!("cargo:rerun-if-changed=src/touch_id.m");
         println!("cargo:rerun-if-changed=src/address_qr.m");
         cc::Build::new()

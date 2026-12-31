@@ -106,6 +106,7 @@ fn start(
     let shell = app.clone();
     let app = app.clone();
     std::thread::spawn(move || {
+        let mut resume = 0u8;
         let mut timings = [None; 5];
         for line in BufReader::new(stdout).lines().map_while(Result::ok) {
             #[cfg(target_os = "macos")]
@@ -132,8 +133,12 @@ fn start(
                 }
                 continue;
             }
+            if let Some(code) = line.strip_prefix("NIDO_RESUME ") {
+                resume = code.parse::<u8>().unwrap_or_default();
+                continue;
+            }
             if line == "NIDO_HTTP_READY" {
-                let _ = timing_tx.send(timings);
+                let _ = timing_tx.send((timings, resume));
                 let _ = tx.send(None);
             } else if let Some(url) = line.strip_prefix("NIDO_URL ") {
                 let _ = tx.send(Some(url.trim().to_string()));
@@ -160,9 +165,9 @@ fn start(
                 deadline = Instant::now() + Duration::from_secs(120);
             }
             Ok(None) => {
-                if let Ok(steps) = timing_rx.try_recv() {
+                if let Ok((steps, resume)) = timing_rx.try_recv() {
                     if let Some(complete) = steps.into_iter().collect::<Option<Vec<_>>>() {
-                        present_timings(&shell, &complete);
+                        present_timings(&shell, &complete, resume);
                     }
                 }
                 return announced;
@@ -302,7 +307,7 @@ fn login_flag_is_explicit() {
 // The sidecar may finish before WebKit has loaded the local page. Replay all
 // five numeric measurements and start the dwell time only after rendering.
 static TIMINGS_PAINTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
-fn present_timings(app: &AppHandle, steps: &[u64]) {
+fn present_timings(app: &AppHandle, steps: &[u64], resume: u8) {
     use std::sync::atomic::Ordering;
     if start_hidden(std::env::args_os()) || app.get_webview_window(WINDOW).is_some() {
         return;
@@ -311,7 +316,7 @@ fn present_timings(app: &AppHandle, steps: &[u64]) {
     let deadline = Instant::now() + Duration::from_secs(3);
     while Instant::now() < deadline {
         if let Some(splash) = app.get_webview_window("loading") {
-            let _ = splash.eval(format!("window.finishBoot?.({steps:?})"));
+            let _ = splash.eval(format!("window.finishBoot?.({steps:?},{resume})"));
         }
         std::thread::sleep(Duration::from_millis(60));
         if TIMINGS_PAINTED.load(Ordering::Acquire) {

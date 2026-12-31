@@ -18,6 +18,9 @@ use std::time::{Duration, Instant, SystemTime};
 mod operations;
 #[path = "startup.rs"]
 mod startup;
+pub(crate) fn restore(state: &AppState) -> u8 {
+    operations::restore(state)
+}
 pub(crate) fn flush(state: &AppState) {
     installer::clean();
     operations::flush(state);
@@ -727,6 +730,18 @@ pub async fn dispatch(
             }
             let mut prefs = controls.screen.lock().unwrap().prefs;
             match key {
+                "vpn_refresh" | "vpn_connect" => {
+                    if crate::tray_status::discreet() {
+                        return Err(error("locked"));
+                    }
+                    if key == "vpn_connect" {
+                        crate::macos_vpn::quick::request();
+                    }
+                    if !crate::macos_vpn::refresh_sample() {
+                        return Err(error("vpn"));
+                    }
+                    return Ok(json!(true));
+                }
                 "login" | "readlogin" => {
                     let change = if key == "login" {
                         Some(flag(value)?)

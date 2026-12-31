@@ -3,6 +3,7 @@
 extern int nido_vault_count(void);
 #import <AppKit/AppKit.h>
 #import <QuartzCore/QuartzCore.h>
+#import <math.h>
 
 typedef void (*MiniAction)(uint8_t);
 static MiniAction action;
@@ -22,6 +23,48 @@ static void recordRate(void) {
         rateCount--;
     }
     rates[rateCount++] = MAX(0, [rate doubleValue]);
+}
+
+// Filter ETA: moving average of the finish times predicted by the sidecar's
+// measured estimates. Nothing is shown until NIDO_ETA_MIN real samples exist.
+// Memory only; cleared on lock, discreet mode, pause, a gap or a step back.
+#define NIDO_ETA_SAMPLES 10
+#define NIDO_ETA_MIN 5
+static NSTimeInterval etaFinish[NIDO_ETA_SAMPLES];
+static NSInteger etaCount;
+static NSTimeInterval etaLastAt;
+static NSInteger etaLastPct = -1;
+static void clearEta(void) { etaCount = 0; etaLastAt = 0; etaLastPct = -1; }
+static void recordEta(void) {
+    id eta = summary[@"eta_secs"];
+    NSArray *store = summary[@"store"];
+    id pct = [store isKindOfClass:NSArray.class] && store.count == 3 ? store[2] : nil;
+    if (![summary[@"details"] boolValue] || ![eta isKindOfClass:NSNumber.class] ||
+        ![pct isKindOfClass:NSNumber.class]) { clearEta(); return; }
+    NSTimeInterval now = NSProcessInfo.processInfo.systemUptime;
+    // The sidecar reports every six seconds. A long gap means sleep or a stall.
+    if (etaCount && (now - etaLastAt > 20 || [pct integerValue] < etaLastPct)) clearEta();
+    // Several updates within one interval are not new measurements.
+    if (etaCount && now - etaLastAt < 4) return;
+    if (etaCount == NIDO_ETA_SAMPLES) {
+        memmove(etaFinish, etaFinish + 1, sizeof(NSTimeInterval) * (NIDO_ETA_SAMPLES - 1));
+        etaCount--;
+    }
+    etaFinish[etaCount++] = now + MAX(0, [eta doubleValue]);
+    etaLastAt = now;
+    etaLastPct = [pct integerValue];
+}
+static NSString *etaText(BOOL english) {
+    if (!etaCount) return nil;
+    if (etaCount < NIDO_ETA_MIN)
+        return english ? @"Time left · estimating…" : @"Tiempo restante · calculando…";
+    NSTimeInterval sum = 0;
+    for (NSInteger i = 0; i < etaCount; ++i) sum += etaFinish[i];
+    long secs = lround(MAX(0, sum / etaCount - NSProcessInfo.processInfo.systemUptime));
+    NSString *value = secs < 60 ? @"<1 min"
+        : secs < 3600 ? [NSString stringWithFormat:@"~%ld min", (secs + 59) / 60]
+        : [NSString stringWithFormat:@"~%ld h %ld min", secs / 3600, secs % 3600 / 60];
+    return [(english ? @"Time left " : @"Tiempo restante ") stringByAppendingString:value];
 }
 
 @interface NidoSparkline : NSView
@@ -98,7 +141,7 @@ static void refreshWidget(void) {
     NSInteger graphLine = -1;
     if (resources) {
         graphLine = lines.count;
-        [lines addObject:[rows[3] componentsSeparatedByString:@"    ·    "].firstObject];
+        [lines addObject:[rows[3] componentsSeparatedByString:@"  ·  "].firstObject];
     }
     [lines addObject:rows[8]];
     [lines addObject:rows[7]];
@@ -120,7 +163,11 @@ static void refreshWidget(void) {
         [lines addObject:rows[6]];
     }
     id store = summary[@"store"];
-    if ([store isKindOfClass:NSArray.class] && [store count] == 3) [lines addObject:store[0]];
+    if ([store isKindOfClass:NSArray.class] && [store count] == 3) {
+        [lines addObject:store[0]];
+        NSString *eta = etaText(english);
+        if (eta) [lines addObject:eta];
+    }
     NSView *surface = widget.contentView;
     for (NSView *old in [surface.subviews copy]) [old removeFromSuperview];
     CGFloat height = 18 + 21 * lines.count + 6;
@@ -159,6 +206,7 @@ static void refreshWidget(void) {
 @property(nonatomic, strong) NSArray<NSButton *> *actions;
 @property(nonatomic, strong) NSTextField *vaultInfo;
 @property(nonatomic, strong) NSTextField *storeInfo;
+@property(nonatomic, strong) NSTextField *etaInfo;
 @property(nonatomic, strong) NSProgressIndicator *meter;
 @property(nonatomic, strong) NSTextField *vpnNote;
 @property(nonatomic, strong) NSArray<NSTextField *> *fields;
@@ -196,7 +244,11 @@ static NidoMini *mini;
         [out addObject:[@"Cryptomator · " stringByAppendingString:count < 0 ? @"—" : @(count).stringValue]];
     }
     id store = summary[@"store"];
-    if ([store isKindOfClass:NSArray.class] && [store count] == 3) [out addObject:store[0]];
+    if ([store isKindOfClass:NSArray.class] && [store count] == 3) {
+        [out addObject:store[0]];
+        NSString *eta = etaCount >= NIDO_ETA_MIN ? etaText(english) : nil;
+        if (eta) [out addObject:eta];
+    }
     NSPasteboard *board = NSPasteboard.generalPasteboard;
     [board clearContents];
     [board setString:[out componentsJoinedByString:@"\n"] forType:NSPasteboardTypeString];
@@ -294,6 +346,11 @@ static NidoMini *mini;
     [view addSubview:self.vaultInfo];
     [view addSubview:self.storeInfo];
     [view addSubview:self.meter];
+    self.etaInfo = [NSTextField labelWithString:@""];
+    self.etaInfo.font = [NSFont monospacedDigitSystemFontOfSize:11 weight:NSFontWeightRegular];
+    self.etaInfo.textColor = NSColor.secondaryLabelColor;
+    self.etaInfo.lineBreakMode = NSLineBreakByTruncatingTail;
+    [view addSubview:self.etaInfo];
     self.vpnNote = [NSTextField labelWithString:@""];
     self.vpnNote.frame = NSMakeRect(18, 317, 314, 18);
     self.vpnNote.alignment = NSTextAlignmentCenter;
@@ -341,7 +398,20 @@ static NidoMini *mini;
     pause.tag = paused ? 'R' : 'P';
     pause.title = paused ? (english ? @"Resume" : @"Reanudar") : (english ? @"Pause" : @"Pausar");
     pause.frame = NSMakeRect(237,316-dy,102,32);
-    CGFloat offset = (show ? 76 : 28)-dy;
+    pause.toolTip = paused ? (english ? @"Resume filter download." : @"Reanudar la descarga de filtros.")
+                           : (english ? @"Pause filter download." : @"Pausar la descarga de filtros.");
+    // Only while filters advance and after real measurements (see recordEta).
+    NSString *eta = show ? etaText(english) : nil;
+    self.etaInfo.hidden = !eta;
+    self.etaInfo.stringValue = eta ?: @"";
+    self.etaInfo.frame = NSMakeRect(18,354-dy,217,16);
+    self.etaInfo.toolTip = !eta ? nil : etaCount < NIDO_ETA_MIN
+        ? [NSString stringWithFormat:english ? @"%ld of %d measured samples collected."
+                                             : @"%ld de %d muestras medidas.", (long)etaCount, NIDO_ETA_MIN]
+        : [NSString stringWithFormat:english ? @"Moving average of %ld measured samples of filter progress."
+                                             : @"Media móvil de %ld muestras medidas del avance de los filtros.",
+                                     (long)etaCount];
+    CGFloat offset = (show ? (eta ? 94 : 76) : 28)-dy;
     quick.frame = NSMakeRect(14, 286+offset, 322, 32);
     self.vpnNote.frame = NSMakeRect(18,317+offset,314,18);
     self.vpnNote.stringValue = showVPN ? summary[@"vpn_note"] : @"";
@@ -356,6 +426,17 @@ static NidoMini *mini;
     self.graph.hidden = !details || !resources;
     self.fields[4].frame = NSMakeRect(18, 121, self.graph.hidden ? 314 : 224, 24);
     [self.graph setNeedsDisplay:YES];
+    NSArray *colors = @[NSColor.systemGreenColor, NSColor.systemOrangeColor,
+                        NSColor.systemRedColor, NSColor.secondaryLabelColor];
+    NSArray *tones = summary[@"tones"];
+    if (![tones isKindOfClass:NSArray.class] || tones.count != 2 ||
+        ![tones[0] isKindOfClass:NSNumber.class] || ![tones[1] isKindOfClass:NSNumber.class])
+        tones = @[@3, @3];
+    self.fields[4].toolTip = english ? @"Bitcoin download and observed upload on continuing external TCP connections."
+                                     : @"Descarga de Bitcoin y subida observada en conexiones TCP externas que siguen abiertas.";
+    self.fields[9].toolTip = [tones[1] intValue] != 0 ? nil : english
+        ? @"Tunnel active. Check the verified route count in NIDO ++."
+        : @"Túnel activo. Consulta el recuento de rutas verificadas en NIDO ++.";
     for (NSInteger i = 1; i < 10; ++i) {
         NSTextField *f = self.fields[i];
         if(i>=6) f.frame=NSMakeRect(18,186+24*(i-6)-(resources?0:54)-(clients?0:48),314,24);
@@ -376,12 +457,15 @@ static NidoMini *mini;
                                  NSForegroundColorAttributeName:NSColor.secondaryLabelColor}];
                 [line addAttribute:NSForegroundColorAttributeName value:NSColor.labelColor
                              range:NSMakeRange(0, name.length)];
+                if (i >= 8) {
+                    NSUInteger tone = MIN(3u, [tones[i-8] unsignedIntValue]);
+                    [line addAttribute:NSForegroundColorAttributeName value:colors[tone]
+                                 range:NSMakeRange(name.length + 1, status.length)];
+                }
                 f.attributedStringValue = line;
             }
         }
     }
-    NSArray *colors = @[NSColor.systemGreenColor, NSColor.systemOrangeColor,
-                        NSColor.systemRedColor, NSColor.secondaryLabelColor];
     self.fields[1].textColor = colors[MIN(3, [summary[@"badge"] unsignedIntegerValue])];
     NSArray *titles = english
         ? @[@"Open NIDO ++", @"Lock", @"Shut down", @"Emergency exit"]
@@ -414,6 +498,7 @@ void nido_mini_update(const char *json) {
         dispatch_async(dispatch_get_main_queue(), ^{
             summary = data;
             recordRate();
+            recordEta();
             refreshWidget();
             [widgetGraph setNeedsDisplay:YES];
             [mini refresh];
@@ -425,6 +510,7 @@ void nido_mini_hide(void) {
         [mini orderOut:nil];
         summary = nil;
         rateCount = 0;
+        clearEta();
         refreshWidget();
         mini = nil;
     });
