@@ -247,6 +247,20 @@ fn known_tcp_layout(sockets: &str) -> bool {
     sockets.lines().any(|line|line.split_whitespace().take(13).eq("Proto Recv-Q Send-Q Local Address Foreign Address (state) rxbytes txbytes rhiwat shiwat process:pid".split_whitespace()))
 }
 
+// macOS netstat leaves process names unquoted (e.g. "Proton Drive:936").
+// Keep requiring a single unambiguous owner for every established socket.
+fn socket_owner(fields: &[&str]) -> Option<u32> {
+    if fields.get(5) != Some(&"ESTABLISHED") {
+        return None;
+    }
+    let mut owners = fields.get(10..)?.iter().filter_map(|field| {
+        let (_, pid) = field.rsplit_once(':')?;
+        pid.parse::<u32>().ok()
+    });
+    let owner = owners.next()?;
+    owners.next().is_none().then_some(owner)
+}
+
 fn sample() -> Value {
     let tunnel = match observe() {
         Ok(tunnel) => tunnel,
@@ -269,14 +283,10 @@ fn sample() -> Value {
         if !fields.contains(&"ESTABLISHED") {
             continue;
         }
-        let pid = fields
-            .get(10)
-            .and_then(|v| v.rsplit_once(':'))
-            .and_then(|(_, pid)| pid.parse::<u32>().ok());
-        if fields.get(5) != Some(&"ESTABLISHED") || pid.is_none() {
+        let Some(pid) = socket_owner(&fields) else {
             return json!({"state":state});
-        }
-        if pid != Some(std::process::id()) {
+        };
+        if pid != std::process::id() {
             continue;
         }
         let Some(remote) = endpoint(fields[4]) else {
@@ -325,6 +335,21 @@ fn sample() -> Value {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn tcp_owners_with_spaces_do_not_invalidate_other_routes() {
+        let owner = |name: &str| {
+            let line =
+                format!("tcp4 0 0 127.0.0.1.1 127.0.0.1.2 ESTABLISHED 0 0 0 0 {name} 00102 00000");
+            socket_owner(&line.split_whitespace().collect::<Vec<_>>())
+        };
+        assert_eq!(owner("Proton Drive:936"), Some(936));
+        assert_eq!(owner("nido:123"), Some(123));
+        assert_eq!(owner("Other App Helper:789"), Some(789));
+        assert_eq!(owner("unknown"), None);
+        assert_eq!(owner("nido:bad"), None);
+        assert_eq!(owner("a:12 b:34"), None);
+    }
+
     #[test]
     fn unknown_tcp_layout_is_not_an_empty_sample() {
         let header = "Proto Recv-Q Send-Q  Local Address Foreign Address (state) rxbytes txbytes rhiwat shiwat process:pid state options";

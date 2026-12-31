@@ -6105,7 +6105,7 @@ function route12(p,a,active) {
   const line=svg12("svg",{viewBox:"0 0 100 22",preserveAspectRatio:"none","aria-hidden":"true"},flow);
   svg12("path",{d:"M50 0V22",stroke:"var(--"+(tone==="ok"?"green":tone==="bad"?"red":"yellow")+")"},line);
   hop(v?.provider||a?.controls?.provider?vpnName(v?.provider||a.controls.provider):"VPN",
-     v?.blocked?tx12("En pausa","Paused"):v?.outside>0?tx12("Fuera del túnel","Outside the tunnel"):tone==="ok"?tx12("Rutas observadas por el túnel","Observed routes use tunnel"):v?.state==="connected"?tx12("Túnel sin verificar","Routes not verified"):tx12("Sin confirmar","Unconfirmed"),tone,"central");
+     v?.blocked?tx12("En pausa","Paused"):v?.outside>0?tx12("Fuera del túnel","Outside the tunnel"):tone==="ok"?tx12("Rutas observadas por el túnel","Observed routes use tunnel"):v?.state==="connected"?(v.tunnel===0&&v.unknown===0?tx12("VPN conectada · sin tráfico externo que comprobar","VPN connected · no external traffic to check"):tx12("VPN conectada · rutas sin verificar","VPN connected · routes not verified")):tx12("Sin confirmar","Unconfirmed"),tone,"central");
   const ext=cls=>cls==="label"?"label":tone==="bad"?"bad":tone!=="ok"?"warn":cls;
   const routed=p?.connections?.length>0 && p.connections.every(c=>c.vpn_route==="tunnel");
   branch(ext(active?(v?.required?torTone:"warn"):"label"),ext(p?.connected?(routed?"ok":"warn"):"label"),true);
