@@ -5,6 +5,7 @@ use serde_json::{Value, json};
 use std::io::Write;
 use std::sync::Weak;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Instant;
 use tokio::time::{Duration, MissedTickBehavior};
 
 // Default closed before the first desktop handshake and after any restart.
@@ -43,9 +44,55 @@ struct Alerts {
     update: Option<String>,
     ready_sent: bool,
     filter_pending: bool,
+    eta: Eta,
+}
+
+/// Measured filter speed in blocks per second. Only the previous tip and time
+/// are retained; there is no estimate until two real samples exist.
+#[derive(Default)]
+struct Eta {
+    last: Option<(Instant, u64)>,
+    speed: Option<f64>,
+}
+
+impl Eta {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn observe(&mut self, now: Instant, tip: u64, end: u64) -> Option<u64> {
+        if let Some((then, old)) = self.last {
+            let secs = now.saturating_duration_since(then).as_secs_f64();
+            if tip < old {
+                self.clear();
+            } else if secs >= 5.0 {
+                let sample = (tip - old) as f64 / secs;
+                self.speed = Some(self.speed.map_or(sample, |s| s * 0.7 + sample * 0.3));
+            } else {
+                return self.estimate(tip, end);
+            }
+        }
+        self.last = Some((now, tip));
+        self.estimate(tip, end)
+    }
+
+    fn estimate(&self, tip: u64, end: u64) -> Option<u64> {
+        let speed = self.speed.filter(|s| s.is_finite() && *s > 0.0)?;
+        let secs = end.saturating_sub(tip) as f64 / speed;
+        (secs.is_finite() && secs < 30.0 * 86_400.0).then(|| secs.ceil() as u64)
+    }
 }
 
 impl Alerts {
+    /// Forget notification transitions but keep the measured filter speed.
+    fn reset(&mut self) {
+        let eta = std::mem::take(&mut self.eta);
+        *self = Self {
+            eta,
+            ..Self::default()
+        };
+    }
+
     // At most one ready notification per start. Ordinary peer rotation,
     // a reconnection or starting a rescan should not generate another.
     fn ready(&mut self, synced: bool, peers: usize, vpn: &Value, route: &str, tor: &str) -> bool {
@@ -209,7 +256,7 @@ async fn snapshot(state: &AppState, alerts: &mut Alerts) -> Value {
                 let _ = writeln!(std::io::stdout().lock(), "NIDO_NOTICE {language} {name}");
             }
         } else {
-            *alerts = Alerts::default();
+            alerts.reset();
         }
     }
     let private = || {
@@ -220,10 +267,12 @@ async fn snapshot(state: &AppState, alerts: &mut Alerts) -> Value {
                 .is_some_and(|c| c.window_locked(state))
     };
     if cold || private() {
+        alerts.eta.clear();
         return locked();
     }
     let can_lock = state.vault.as_ref().is_some_and(|v| v.session_open());
     if DISCREET.load(Ordering::SeqCst) {
+        alerts.eta.clear();
         return json!({"state": health, "language":language, "discreet":true, "can_lock":can_lock});
     }
     let bridge = state.electrum.info().await;
@@ -268,10 +317,18 @@ async fn snapshot(state: &AppState, alerts: &mut Alerts) -> Value {
             let _ = writeln!(std::io::stdout().lock(), "NIDO_NOTICE {language} filters");
         }
         alerts.filter_pending = !done && valid && tip < end;
+        // Only from measured progress while filters actually advance.
+        let eta = if valid && !done && filters["paused"] != true && route != "blocked" {
+            alerts.eta.observe(Instant::now(), tip, end)
+        } else {
+            alerts.eta.clear();
+            None
+        };
         store = json!({"manual":filters["manual_paused"],"reason":filters["pause_reason"],"paused":filters["paused"],"pct":pct,"bytes":filters["filter_bytes"],
-            "rate":filters["progress"]["bytes_per_sec"],"done":done});
+            "rate":filters["progress"]["bytes_per_sec"],"done":done,"eta_secs":eta});
     } else {
         alerts.filter_pending = false;
+        alerts.eta.clear();
     }
     let clients = methods::client_status(state);
     json!({
@@ -411,6 +468,31 @@ mod tests {
         );
         assert!(a.events("unknown", "failed", 0, false, None).is_empty());
     }
+    #[test]
+    fn eta_requires_measured_progress() {
+        let mut eta = Eta::default();
+        let t = Instant::now();
+        assert_eq!(eta.observe(t, 100, 1100), None);
+        assert_eq!(eta.observe(t + Duration::from_secs(2), 150, 1100), None);
+        assert_eq!(
+            eta.observe(t + Duration::from_secs(10), 200, 1100),
+            Some(90)
+        );
+        let slower = eta.observe(t + Duration::from_secs(20), 200, 1100);
+        assert!(slower.is_some_and(|s| s > 90));
+        assert_eq!(eta.observe(t + Duration::from_secs(30), 50, 1100), None);
+        let mut stalled = Eta::default();
+        stalled.observe(t, 10, 20);
+        assert_eq!(stalled.observe(t + Duration::from_secs(6), 10, 20), None);
+        let mut alerts = Alerts {
+            ready_sent: true,
+            ..Alerts::default()
+        };
+        alerts.eta.speed = Some(1.0);
+        alerts.reset();
+        assert!(!alerts.ready_sent && alerts.eta.speed.is_some());
+    }
+
     #[test]
     fn only_a_current_idle_node_is_green() {
         use SyncState::*;

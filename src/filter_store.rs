@@ -31,6 +31,9 @@ use bip157::chain::BlockHeaderChanges;
 use crate::header_store::{read_at, write_at};
 use crate::scanner::NodeConfig;
 
+#[path = "filter_repair.rs"]
+mod repair;
+
 const INDEX_BYTES: u64 = 8;
 const HEADER_BYTES: u64 = 32;
 /// Filters written between two syncs of the files to disk, and between two progress lines.

@@ -66,7 +66,9 @@ pub(super) fn handle(app: &AppHandle, line: &str) {
     if matches!(line, "NIDO_REDACT" | "NIDO_WINDOW_LOCKED") {
         super::macos_tray::redact();
     }
-    if line == "NIDO_QUIT_CLIENTS" {
+    if line == "NIDO_GUARD_WALLETS" {
+        super::quit::wallets_only();
+    } else if line == "NIDO_QUIT_CLIENTS" {
         super::quit::begin(app);
     } else if line == "NIDO_WINDOW_LOCKED" {
         if let Some(window) = app.get_webview_window(WINDOW) {

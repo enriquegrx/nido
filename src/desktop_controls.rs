@@ -19,6 +19,7 @@ mod operations;
 #[path = "startup.rs"]
 mod startup;
 pub(crate) fn flush(state: &AppState) {
+    installer::clean();
     operations::flush(state);
 }
 
@@ -43,6 +44,8 @@ struct Prefs {
     show_vaults: bool,
     travel_hours: [u16; 2],
     vpn_auto: bool,
+    vpn_guard: bool,
+    guard_close: bool,
     // Coordinated first open. Launches are opt-in, safety checks are on by default.
     startup_sparrow: bool,
     startup_electrum: bool,
@@ -67,6 +70,8 @@ impl Default for Prefs {
             show_vaults: true,
             travel_hours: [0; 2],
             vpn_auto: false,
+            vpn_guard: false,
+            guard_close: false,
             startup_sparrow: false,
             startup_electrum: false,
             startup_crypto: false,
@@ -172,6 +177,8 @@ impl Screen {
 }
 
 mod connect;
+mod guardian;
+mod installer;
 pub struct Controls {
     connect: Mutex<Option<connect::Session>>,
     screen: Mutex<Screen>,
@@ -285,6 +292,8 @@ impl Controls {
             "show_vaults": screen.prefs.show_vaults,
             "travel_hours": screen.prefs.travel_hours,
             "vpn_auto": screen.prefs.vpn_auto,
+            "vpn_guard": screen.prefs.vpn_guard,
+            "guard_close": screen.prefs.guard_close,
             "vpn_apps": crate::macos_vpn::available(),
             "vpn": crate::macos_vpn::required(),
             "provider": crate::macos_vpn::provider(),
@@ -352,6 +361,7 @@ pub(super) fn host_events(state: Weak<AppState>) -> std::sync::Arc<tokio::sync::
         return wake;
     }
     let runtime = tokio::runtime::Handle::current();
+    tokio::spawn(guardian::watch(state.clone()));
     operations::start(state.clone());
     crate::travel::start(state.clone());
     // Only the supervisor's first child: restarts and network switches never relaunch clients.
@@ -608,6 +618,13 @@ pub async fn dispatch(
         screen.expired(encrypted) || screen.lock_epoch != epoch
     };
     match method {
+        "nidoconnect" if params[0] == "installer" => {
+            if stale() || crate::tray_status::discreet() {
+                return Err(error("locked"));
+            }
+            installer::reveal()?;
+            Ok(json!(true))
+        }
         "nidoconnect" => {
             let result = connect::dispatch(state, params, epoch).await?;
             if stale() {
@@ -663,6 +680,9 @@ pub async fn dispatch(
             }
             info["electrum_close"] = controls.screen.lock().unwrap().recent.info();
             info["coordinated_quit"] = json!(std::env::var_os("NIDO_MAC_EVENTS").is_some());
+            if !state.locked() && !crate::tray_status::discreet() {
+                info["boot"] = crate::boot_report::report();
+            }
             info["controls"] = controls.detail();
             info["client_policy"] = state.clients.info();
             info["fortress_compatible"] = json!(crate::macos_vpn::compatible(state));
@@ -732,6 +752,21 @@ pub async fn dispatch(
                     prefs.travel_hours = hours;
                 }
                 "vpn_auto" => prefs.vpn_auto = flag(value)?,
+                "vpn_guard" => {
+                    prefs.vpn_guard = flag(value)?;
+                    if prefs.vpn_guard && !crate::macos_vpn::required() {
+                        return Err(error("vpn"));
+                    }
+                    if !prefs.vpn_guard {
+                        prefs.guard_close = false;
+                    }
+                }
+                "guard_close" => {
+                    prefs.guard_close = flag(value)?;
+                    if prefs.guard_close && !prefs.vpn_guard {
+                        return Err(error("vpn"));
+                    }
+                }
                 "startup_sparrow" => prefs.startup_sparrow = flag(value)?,
                 "startup_electrum" => prefs.startup_electrum = flag(value)?,
                 "startup_crypto" => prefs.startup_crypto = flag(value)?,

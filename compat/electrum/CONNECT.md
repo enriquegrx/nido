@@ -1,12 +1,12 @@
-# NIDO ++ Connect 0.1.0 · Beta para macOS · NIDO ++ 1.8.2
+# NIDO ++ Connect 0.2.0 · Beta para macOS · NIDO ++ 1.8.3
 
-Complemento experimental de NIDO ++ (derivado de NIDO) para Electrum Qt 4.9.0. Es independiente del parche de regtest de esta carpeta. Se entrega por separado para NIDO ++ 1.8.2. Probado con Electrum Qt desde las fuentes oficiales en un perfil temporal de regtest. Usar solo cuentas ficticias.
+Complemento experimental de NIDO ++ (derivado de NIDO) para Electrum Qt 4.9.0. Es independiente del parche de regtest de esta carpeta. Se entrega por separado para NIDO ++ 1.8.3. Probado con Electrum Qt desde las fuentes oficiales en un perfil temporal de regtest. Usar solo cuentas ficticias.
 
 ## Instalación en Electrum Qt 4.9.0
 
-Descarga el ZIP de Connect de la entrega de NIDO ++ y verifica su SHA-256 antes de instalarlo. Un complemento se ejecuta con acceso a la cartera. Revisa el código y utiliza únicamente el archivo de confianza.
+En Conexiones → Añadir cartera de Electrum, abre el asistente de Connect y pulsa Mostrar en Finder. El ZIP integrado en la aplicación aparece en una carpeta temporal privada durante diez minutos o hasta el cierre normal. Arrástralo al selector de archivos de Electrum sin descomprimirlo. Un complemento se ejecuta con acceso a la cartera. Revisa el código y utiliza únicamente el archivo de confianza.
 
-En Electrum abre Herramientas → Complementos → Añadir. La primera vez, Electrum puede solicitar crear una contraseña para autorizar complementos e instalar una clave pública con permisos de administrador. Hazlo desde Electrum, conserva esa contraseña por separado y vuelve a pulsar Añadir. Elige el ZIP de Connect sin descomprimir, revisa el nombre y la versión 0.1.0, autoriza la instalación y comprueba que esté activo. Si ya hay una clave configurada, utiliza su contraseña sin restablecerla.
+En Electrum abre Herramientas → Complementos → Añadir. La primera vez, Electrum puede solicitar crear una contraseña para autorizar complementos e instalar una clave pública con permisos de administrador. Hazlo desde Electrum, conserva esa contraseña por separado y vuelve a pulsar Añadir. Elige el ZIP de Connect sin descomprimir, revisa el nombre y la versión 0.2.0, autoriza la instalación y comprueba que esté activo. Si ya hay una clave configurada, utiliza su contraseña sin restablecerla.
 
 ## Emparejamiento
 
@@ -16,7 +16,11 @@ En Electrum abre Herramientas → Complementos → Añadir. La primera vez, Elec
 
 El complemento detecta las ventanas abiertas de cuentas estándar. Solo envía datos al aceptar el diálogo. La clave pública maestra permite seguir los movimientos de la cuenta. La propuesta incluye además el tipo, la primera dirección y la red. No solicita semillas, contraseñas ni rutas de bóvedas. No se admite multifirma. Se conserva el formulario manual.
 
-La sesión de escritorio abre un puerto UDP en 127.0.0.1 durante un máximo de 90 segundos. El código contiene el puerto y una clave aleatoria de 32 bytes. Quien conozca el código puede generar propuestas y, si captura el paquete, leerlo. El complemento cifra con ChaCha20-Poly1305 y antepone un nonce aleatorio de 12 bytes. El receptor consume una sola propuesta autenticada y comprueba la red y la derivación antes de rellenar el formulario. UDP no confirma la entrega. Si caduca, genera otro código.
+La sesión de escritorio abre un puerto UDP en 127.0.0.1 durante un máximo de 90 segundos. El código contiene el puerto y una clave aleatoria de 32 bytes. Quien conozca el código puede generar propuestas y, si captura el paquete, leerlo. El complemento cifra con ChaCha20-Poly1305 y antepone un nonce aleatorio de 12 bytes. El receptor consume una sola propuesta autenticada y comprueba la red y la derivación antes de rellenar el formulario. Si caduca, genera otro código.
+
+## Connect v2 (complemento 0.2.0)
+
+La propuesta v2 usa los datos asociados `NIDO++ Connect v2` y añade la versión del complemento como quinto campo. Solo después de validar la red, el tipo y la primera dirección, NIDO ++ responde al mismo puerto con una confirmación cifrada con la misma clave y ligada al nonce de la propuesta (`NIDO++ Connect v2 ack`). El envío tiene un límite de 2 segundos. El complemento espera hasta 10 segundos con un temporizador de Qt y un socket no bloqueante, sin congelar la interfaz, e informa si no llega. NIDO ++ muestra la versión recibida. Los complementos 0.1.0 siguen funcionando sin confirmación y la interfaz recomienda actualizar. La pestaña de Electrum incluye un asistente de instalación paso a paso.
 
 ## Validación desde la raíz
 

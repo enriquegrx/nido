@@ -79,6 +79,7 @@ fn start(
     cmd.args(["--app", "--no-browser"])
         .env("NIDO_UI_TOKEN", &nido.token)
         .env("NIDO_SUPERVISED", "1")
+        .env("NIDO_STARTUP_PROGRESS", "1")
         .stdout(Stdio::piped());
     #[cfg(windows)]
     {
@@ -115,6 +116,17 @@ fn start(
             #[cfg(target_os = "macos")]
             if line.starts_with("NIDO_") {
                 macos_events::handle(&app, &line);
+            }
+            if let Some(progress) = line.strip_prefix("NIDO_STAGE ") {
+                let values = progress
+                    .split_once(' ')
+                    .and_then(|(a, b)| Some((a.parse::<u8>().ok()?, b.parse::<u64>().ok()?)));
+                if let (Some((step @ 1..=5, elapsed)), Some(splash)) =
+                    (values, app.get_webview_window("loading"))
+                {
+                    let _ = splash.eval(format!("window.phase?.({step},{elapsed})"));
+                }
+                continue;
             }
             if line == "NIDO_HTTP_READY" {
                 let _ = tx.send(None);
@@ -280,19 +292,26 @@ fn point_window(app: &AppHandle, url: Url, retry: &mpsc::SyncSender<()>) {
     let handle = app.clone();
     let retry = retry.clone();
     let _ = app.run_on_main_thread(move || {
-        if let Some(window) = handle.get_webview_window(WINDOW) {
+        // Keep the app's first session navigation independent of the local
+        // splash origin. WebKit must receive the Strict cookie on loopback.
+        let loading = url.path() == "/loading.html";
+        if loading && handle.get_webview_window(WINDOW).is_some() {
+            return;
+        }
+        let label = if loading { "loading" } else { WINDOW };
+        if let Some(window) = handle.get_webview_window(label) {
             let _ = window.navigate(url);
             return;
         }
         let retry_url = Url::parse(RECOVERY_PAGE).unwrap().join("retry").unwrap();
-        let builder = WebviewWindowBuilder::new(&handle, WINDOW, WebviewUrl::External(url));
+        let builder = WebviewWindowBuilder::new(&handle, label, WebviewUrl::External(url));
         #[cfg(target_os = "macos")]
         let builder = if start_hidden(std::env::args_os()) {
             builder.visible(false).focused(false)
         } else {
             builder
         };
-        let _ = builder
+        let built = builder
             .title("NIDO ++")
             .background_color(tauri::window::Color(14, 17, 23, 255))
             .inner_size(1280.0, 820.0)
@@ -310,6 +329,15 @@ fn point_window(app: &AppHandle, url: Url, retry: &mpsc::SyncSender<()>) {
                 true
             })
             .build();
+        if !loading {
+            if let Some(splash) = handle.get_webview_window("loading") {
+                if built.is_ok() {
+                    let _ = splash.destroy();
+                } else {
+                    let _ = splash.navigate(Url::parse(RECOVERY_PAGE).unwrap());
+                }
+            }
+        }
     });
 }
 
@@ -410,7 +438,7 @@ fn main() {
         .on_window_event(|window, event| {
             if let WindowEvent::CloseRequested { api, .. } = event {
                 #[cfg(target_os = "macos")]
-                if window.label() == WINDOW && window.hide().is_ok() {
+                if matches!(window.label(), WINDOW | "loading") && window.hide().is_ok() {
                     api.prevent_close();
                     return;
                 }

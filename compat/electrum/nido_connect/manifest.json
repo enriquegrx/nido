@@ -1,9 +1,9 @@
 {
   "name": "nido_connect",
   "fullname": "NIDO ++ Connect",
-  "description": "Envía una propuesta de emparejamiento local desde Herramientas, previa autorización.",
+  "description": "Envía una propuesta de emparejamiento local desde Herramientas, previa autorización, y espera la confirmación cifrada de NIDO ++.",
   "author": "NIDO ++",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "available_for": ["qt"],
   "min_electrum_version": "4.9.0",
   "max_electrum_version": "4.9.0"

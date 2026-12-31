@@ -3,6 +3,7 @@ import os
 import secrets
 import sys
 import tempfile
+import time
 import traceback
 from pathlib import Path
 
@@ -73,8 +74,16 @@ def run():
         assert not messages
         QTimer.singleShot(0, lambda: answer(True))
         action.trigger()
-        assert messages == [True]
+        # 0.2.0 waits for the encrypted receipt with a QTimer; the dialog has already returned.
+        assert not messages and window in plugin.pending
         print("SENT", flush=True)
+        deadline = time.monotonic() + 15
+        while not messages:
+            assert time.monotonic() < deadline
+            QApplication.processEvents()
+            time.sleep(0.02)
+        assert messages == [True] and window not in plugin.pending
+        print("ACK OK", flush=True)
 
 
 try:

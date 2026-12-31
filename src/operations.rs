@@ -151,6 +151,10 @@ fn account(state: &AppState, disk: Option<u64>, write: bool) -> Value {
             .ok()
             .and_then(|b| serde_json::from_slice::<BTreeMap<String, Day>>(&b).ok())
     {
+        crate::boot_report::put(
+            "last_filters",
+            json!(data.values().rev().find_map(|day| day.filter_height)),
+        );
         h.days = data
             .into_iter()
             .filter(|(k, _)| k.len() == 8 && k.bytes().all(|c| c.is_ascii_digit()))
@@ -370,6 +374,22 @@ pub(super) async fn dispatch(
     stale: impl Fn() -> bool,
 ) -> Result<Value, RpcError> {
     match method {
+        "nidomonitor" if params[0] == "repair_filters" => {
+            if stale() || crate::tray_status::discreet() {
+                return Err(error("locked"));
+            }
+            let height = params[1]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .ok_or_else(|| error("settings"))?;
+            let control = state
+                .filter_store
+                .clone()
+                .ok_or_else(|| error("settings"))?;
+            filter_audit::repair(control, height)
+                .await
+                .map_err(|_| error("repair"))
+        }
         "nidomonitor" if params[0] == "verify" => {
             if stale() {
                 return Err(error("locked"));

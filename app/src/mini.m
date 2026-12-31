@@ -8,13 +8,59 @@ typedef void (*MiniAction)(uint8_t);
 static MiniAction action;
 static NSDictionary *summary;
 
+// Measured download rates (bytes/s) reported by the sidecar. Memory only,
+// discarded on lock, discreet mode or hide. Never written anywhere.
+#define NIDO_RATE_SAMPLES 40
+static double rates[NIDO_RATE_SAMPLES];
+static NSInteger rateCount;
+static void recordRate(void) {
+    id rate = summary[@"rate"];
+    if (![summary[@"details"] boolValue]) { rateCount = 0; return; }
+    if (![rate isKindOfClass:NSNumber.class]) return;
+    if (rateCount == NIDO_RATE_SAMPLES) {
+        memmove(rates, rates + 1, sizeof(double) * (NIDO_RATE_SAMPLES - 1));
+        rateCount--;
+    }
+    rates[rateCount++] = MAX(0, [rate doubleValue]);
+}
+
+@interface NidoSparkline : NSView
+@end
+@implementation NidoSparkline
+- (void)drawRect:(NSRect)dirty {
+    if (rateCount < 2) return;  // No line until two real samples exist.
+    double top = 0;
+    for (NSInteger i = 0; i < rateCount; ++i) top = MAX(top, rates[i]);
+    NSRect b = NSInsetRect(self.bounds, 1, 2);
+    CGFloat step = b.size.width / (NIDO_RATE_SAMPLES - 1);
+    CGFloat x0 = NSMaxX(b) - step * (rateCount - 1);
+    NSBezierPath *line = [NSBezierPath bezierPath];
+    for (NSInteger i = 0; i < rateCount; ++i) {
+        CGFloat y = NSMinY(b) + (top > 0 ? rates[i] / top : 0) * b.size.height;
+        NSPoint p = NSMakePoint(x0 + step * i, y);
+        if (i) [line lineToPoint:p]; else [line moveToPoint:p];
+    }
+    NSBezierPath *fill = [line copy];
+    [fill lineToPoint:NSMakePoint(NSMaxX(b), NSMinY(b))];
+    [fill lineToPoint:NSMakePoint(x0, NSMinY(b))];
+    [fill closePath];
+    [[NSColor.controlAccentColor colorWithAlphaComponent:0.18] setFill];
+    [fill fill];
+    [NSColor.controlAccentColor setStroke];
+    line.lineWidth = 1.4;
+    [line stroke];
+}
+@end
+
 // Session-only contents, never saved to defaults or shared with another process.
 static NSPanel *widget;
+static NidoSparkline *widgetGraph;
 static void refreshWidget(void) {
     NSArray *rows = summary[@"labels"];
     if (![summary[@"details"] boolValue] || !([summary[@"panel"] intValue] & 1) || rows.count != 9) {
         [widget orderOut:nil];
         widget = nil;
+        widgetGraph = nil;
         return;
     }
     if (!widget) {
@@ -36,27 +82,70 @@ static void refreshWidget(void) {
         surface.layer.cornerRadius = 19;
         surface.layer.masksToBounds = YES;
         widget.contentView = surface;
-        for (NSInteger i=0;i<5;i++){
-            NSTextField *f=[NSTextField labelWithString:@""];
-            f.frame=NSMakeRect(16,108-i*23,222,22);
-            f.lineBreakMode=NSLineBreakByTruncatingTail;
-            f.font=[NSFont monospacedDigitSystemFontOfSize:i==1?17:12 weight:NSFontWeightSemibold];
-            f.textColor=i==0?NSColor.systemOrangeColor:NSColor.labelColor;
-            [surface addSubview:f];
-        }
         NSRect bounds = NSScreen.mainScreen.visibleFrame;
         [widget setFrameTopLeftPoint:NSMakePoint(NSMaxX(bounds)-274,NSMaxY(bounds)-22)];
         [widget setFrameAutosaveName:@"NidoDashboard18"];
         [widget orderFrontRegardless];
     }
-    id store=summary[@"store"];
-    NSString *last=[store isKindOfClass:NSArray.class] && [store count] ? store[0] : rows[7];
-    NSArray *labels=@[[@"NIDO ++   ·   " stringByAppendingString:rows[0]], rows[1],
-        [rows[2] componentsSeparatedByString:@"   "].firstObject,rows[8],last];
-    for (NSInteger i=0;i<5;i++){
-        NSTextField *field=(NSTextField *)widget.contentView.subviews[i];
-        field.stringValue=labels[i];
+    // Rows follow the same choices as the menu panel: 2 hides resources and
+    // traffic, 4 hides RPC/Electrum activity, 8 hides Cryptomator.
+    int flags = [summary[@"panel"] intValue];
+    BOOL english = [summary[@"en"] boolValue];
+    BOOL resources = !(flags & 2), clients = !(flags & 4), vault = !(flags & 8);
+    NSMutableArray *lines = [NSMutableArray arrayWithObjects:
+        [@"NIDO ++   ·   " stringByAppendingString:rows[0]], rows[1],
+        [rows[2] componentsSeparatedByString:@"   "].firstObject, nil];
+    NSInteger graphLine = -1;
+    if (resources) {
+        graphLine = lines.count;
+        [lines addObject:[rows[3] componentsSeparatedByString:@"    ·    "].firstObject];
     }
+    [lines addObject:rows[8]];
+    [lines addObject:rows[7]];
+    if (vault) {
+        int count = nido_vault_count();
+        [lines addObject:[NSString stringWithFormat:english ? @"Cryptomator · %@ mounted"
+                                                            : @"Cryptomator · %@ montadas",
+                          count < 0 ? @"—" : @(count).stringValue]];
+    }
+    if (clients) {
+        // App presence and protocol activity are independent observations.
+        for (NSString *identifier in @[@"com.sparrowwallet.sparrow", @"Electrum"]) {
+            BOOL live = [NSRunningApplication runningApplicationsWithBundleIdentifier:identifier].count > 0;
+            NSString *label = [identifier isEqualToString:@"Electrum"] ? @"Electrum" : @"Sparrow";
+            NSString *status = live ? (english ? @"open" : @"abierta") : (english ? @"not detected" : @"sin detectar");
+            [lines addObject:[NSString stringWithFormat:@"%@ · %@",label,status]];
+        }
+        [lines addObject:rows[5]];
+        [lines addObject:rows[6]];
+    }
+    id store = summary[@"store"];
+    if ([store isKindOfClass:NSArray.class] && [store count] == 3) [lines addObject:store[0]];
+    NSView *surface = widget.contentView;
+    for (NSView *old in [surface.subviews copy]) [old removeFromSuperview];
+    CGFloat height = 18 + 21 * lines.count + 6;
+    NSRect frame = widget.frame;
+    CGFloat top = NSMaxY(frame);
+    frame.size.height = height;
+    frame.origin.y = top - height;
+    [widget setFrame:frame display:NO];
+    surface.frame = NSMakeRect(0, 0, frame.size.width, height);
+    for (NSInteger i = 0; i < (NSInteger)lines.count; ++i) {
+        CGFloat y = height - 14 - (i + 1) * 21 - (i ? 3 : 0);
+        NSTextField *f = [NSTextField labelWithString:lines[i]];
+        f.frame = NSMakeRect(16, y, i == graphLine ? 120 : 222, i == 1 ? 24 : 20);
+        f.lineBreakMode = NSLineBreakByTruncatingTail;
+        f.font = [NSFont monospacedDigitSystemFontOfSize:i == 1 ? 17 : (i > 2 ? 11 : 12)
+                                                   weight:i < 3 ? NSFontWeightSemibold : NSFontWeightRegular];
+        f.textColor = i == 0 ? NSColor.systemOrangeColor
+                             : i > 2 ? NSColor.secondaryLabelColor : NSColor.labelColor;
+        [surface addSubview:f];
+        if (i == graphLine) {
+            widgetGraph = [[NidoSparkline alloc] initWithFrame:NSMakeRect(140, y + 1, 98, 18)];
+            [surface addSubview:widgetGraph];
+        }
+    }
+    if (graphLine < 0) widgetGraph = nil;
 }
 
 @interface NidoMiniContent : NSVisualEffectView
@@ -74,6 +163,7 @@ static void refreshWidget(void) {
 @property(nonatomic, strong) NSTextField *vpnNote;
 @property(nonatomic, strong) NSArray<NSTextField *> *fields;
 @property(nonatomic, strong) NSArray<NSBox *> *rules;
+@property(nonatomic, strong) NidoSparkline *graph;
 - (void)refresh;
 @end
 static NidoMini *mini;
@@ -87,7 +177,36 @@ static NidoMini *mini;
     self.dismissed = NSProcessInfo.processInfo.systemUptime;
     [self orderOut:nil];
 }
+// Copies only the allowlisted labels already visible in the panel, honouring
+// the chosen rows. No peer countries, addresses, wallets or identifiers.
+- (void)copyDiagnostics:(NSButton *)sender {
+    NSArray *rows = summary[@"labels"];
+    if (![summary[@"details"] boolValue] || rows.count != 9) return;
+    BOOL english = [summary[@"en"] boolValue];
+    int flags = [summary[@"panel"] intValue];
+    NSMutableArray *out = [NSMutableArray arrayWithObjects:
+        [@"NIDO ++ " stringByAppendingString:summary[@"version"]], rows[0], rows[1],
+        [rows[2] componentsSeparatedByString:@"   "].firstObject, nil];
+    if (!(flags & 2)) { [out addObject:rows[3]]; [out addObject:rows[4]]; }
+    if (!(flags & 4)) { [out addObject:rows[5]]; [out addObject:rows[6]]; }
+    [out addObject:rows[7]];
+    [out addObject:rows[8]];
+    if (!(flags & 8)) {
+        int count = nido_vault_count();
+        [out addObject:[@"Cryptomator · " stringByAppendingString:count < 0 ? @"—" : @(count).stringValue]];
+    }
+    id store = summary[@"store"];
+    if ([store isKindOfClass:NSArray.class] && [store count] == 3) [out addObject:store[0]];
+    NSPasteboard *board = NSPasteboard.generalPasteboard;
+    [board clearContents];
+    [board setString:[out componentsJoinedByString:@"\n"] forType:NSPasteboardTypeString];
+    sender.title = english ? @"✓ Copied" : @"✓ Copiado";
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 2 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        [mini refresh];
+    });
+}
 - (void)performButton:(NSButton *)sender {
+    if (sender.tag == 'D') { [self copyDiagnostics:sender]; return; }
     [self orderOut:nil];
     if (action) action((uint8_t)sender.tag);
 }
@@ -147,15 +266,15 @@ static NidoMini *mini;
     }
     self.fields = fields;
     NSMutableArray *buttons = [NSMutableArray new];
-    for (NSNumber *tag in @[@('O'), @('K'), @('S'), @('E'), @('V'), @('P')]) {
+    for (NSNumber *tag in @[@('O'), @('K'), @('S'), @('E'), @('V'), @('P'), @('D')]) {
         NSButton *b = [NSButton buttonWithTitle:@"" target:self action:@selector(performButton:)];
         b.tag = tag.intValue;
         b.bezelStyle = NSBezelStyleRounded;
         b.controlSize = NSControlSizeRegular;
         if (b.tag == 'O') b.bezelColor = NSColor.controlAccentColor;
-        if (b.tag == 'E') {
+        if (b.tag == 'E' || b.tag == 'D') {
             b.bordered = NO;
-            b.contentTintColor = NSColor.systemRedColor;
+            b.contentTintColor = b.tag == 'E' ? NSColor.systemRedColor : NSColor.secondaryLabelColor;
             b.font = [NSFont systemFontOfSize:12 weight:NSFontWeightMedium];
         }
         [buttons addObject:b];
@@ -181,6 +300,9 @@ static NidoMini *mini;
     self.vpnNote.font = [NSFont systemFontOfSize:12];
     self.vpnNote.textColor = NSColor.secondaryLabelColor;
     [view addSubview:self.vpnNote];
+    // Next to the traffic line (field 4, y 121 in this flipped view).
+    self.graph = [[NidoSparkline alloc] initWithFrame:NSMakeRect(246, 124, 86, 18)];
+    [view addSubview:self.graph];
     return self;
 }
 - (void)refresh {
@@ -231,6 +353,9 @@ static NidoMini *mini;
     frame.origin.y = top - frame.size.height;
     [self setFrame:frame display:NO];
     self.rules[1].hidden = self.rules[2].hidden = !details;
+    self.graph.hidden = !details || !resources;
+    self.fields[4].frame = NSMakeRect(18, 121, self.graph.hidden ? 314 : 224, 24);
+    [self.graph setNeedsDisplay:YES];
     for (NSInteger i = 1; i < 10; ++i) {
         NSTextField *f = self.fields[i];
         if(i>=6) f.frame=NSMakeRect(18,186+24*(i-6)-(resources?0:54)-(clients?0:48),314,24);
@@ -265,8 +390,14 @@ static NidoMini *mini;
         NSButton *b = self.actions[i];
         b.title = titles[i];
         b.frame = i < 3 ? NSMakeRect(10 + 110*i, barY, 110, 32)
-                        : NSMakeRect(20, barY+36, 310, 23);
+                        : NSMakeRect(20, barY+36, details ? 190 : 310, 23);
     }
+    NSButton *diagnose = self.actions[6];
+    diagnose.hidden = !details;
+    diagnose.title = english ? @"Copy diagnostics" : @"Copiar diagnóstico";
+    diagnose.frame = NSMakeRect(212, barY+36, 124, 23);
+    diagnose.toolTip = english ? @"Copies only the visible status rows, without countries or wallets."
+                               : @"Copia solo las filas de estado visibles, sin países ni carteras.";
     self.actions[1].enabled = [summary[@"can_lock"] boolValue];
     self.actions[3].toolTip = english ? @"Exit NIDO ++ only. Wallets and Cryptomator stay open."
                                      : @"Salir solo de NIDO ++. Las carteras y Cryptomator siguen abiertos.";
@@ -282,7 +413,9 @@ void nido_mini_update(const char *json) {
         if (![data isKindOfClass:NSDictionary.class]) return;
         dispatch_async(dispatch_get_main_queue(), ^{
             summary = data;
+            recordRate();
             refreshWidget();
+            [widgetGraph setNeedsDisplay:YES];
             [mini refresh];
         });
     }
@@ -291,6 +424,7 @@ void nido_mini_hide(void) {
     dispatch_async(dispatch_get_main_queue(), ^{
         [mini orderOut:nil];
         summary = nil;
+        rateCount = 0;
         refreshWidget();
         mini = nil;
     });

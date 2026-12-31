@@ -21,6 +21,29 @@ pub(super) fn status() -> Value {
     let a = *AUDIT.lock().unwrap();
     json!({"phase":a.phase,"checked":a.checked,"total":a.total,"height":a.height})
 }
+/// Claim a verified failure before stopping the writer. Finish even if the
+/// requesting window is closed while the backup is in progress.
+pub(super) async fn repair(
+    control: std::sync::Arc<crate::filter_store::Control>,
+    height: u32,
+) -> anyhow::Result<Value> {
+    {
+        let mut a = AUDIT.lock().unwrap();
+        anyhow::ensure!(
+            a.phase == "failed" && a.height == Some(height),
+            "audit required"
+        );
+        a.phase = "repairing";
+    }
+    tokio::spawn(async move {
+        let report = control.repair_damaged_tail(height).await;
+        let mut a = AUDIT.lock().unwrap();
+        a.phase = if report.is_ok() { "repaired" } else { "failed" };
+        report.map(|r| r.to_json())
+    })
+    .await?
+}
+
 pub(super) fn request(store: SharedStore, start: bool) {
     let mut a = AUDIT.lock().unwrap();
     if !start {
@@ -29,7 +52,7 @@ pub(super) fn request(store: SharedStore, start: bool) {
         }
         return;
     }
-    if matches!(a.phase, "running" | "stopping") {
+    if matches!(a.phase, "running" | "stopping" | "repairing") {
         return;
     }
     *a = Audit {

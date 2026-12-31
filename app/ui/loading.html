@@ -15,19 +15,39 @@ div{height:4px;background:#282f3a;border-radius:4px;overflow:hidden}
 div:before{content:"";display:block;width:40%;height:100%;border-radius:4px;background:#ffac56;animation:move 1.4s ease-in-out infinite alternate}
 @keyframes move{to{transform:translateX(150%)}}
 @media(prefers-reduced-motion:reduce){div:before{animation:none;width:100%}}
+ol{padding:0;text-align:left;list-style:none;color:#acb8ca;font-variant-numeric:tabular-nums}
+li{display:flex;justify-content:space-between;padding:9px 0;border-bottom:1px solid #293445}
+li.active{color:#ffb456}li.done{color:#c3e8da}
+small{font-variant-numeric:tabular-nums;color:#97a9bd}
 </style>
 </head>
 <body>
-<main><img src="logo.png" alt=""><h1>NIDO ++</h1>
+<main><img src="logo.png" alt=""><h1>NIDO ++ · 1.8.3</h1>
 <div role="progressbar" aria-label="Iniciando NIDO ++"></div>
 <p role="status">Preparando el nodo local…</p>
-</main>
+<ol></ol><small></small></main>
 <script>
 if(navigator.language.startsWith("en")){
  document.documentElement.lang="en";
  document.querySelector("p").textContent="Preparing the local node…";
  document.querySelector("div").setAttribute("aria-label","Starting NIDO ++");
 }
+const en=document.documentElement.lang==="en";
+const steps=en?["Local settings","Network and vault","Block headers","Filter store","Local services"]:["Configuración local","Red y bóveda","Cabeceras","Almacén de filtros","Servicios locales"];
+const list=document.querySelector("ol"),times=[];
+let active=0,started=performance.now();
+function render(){
+ list.replaceChildren(...steps.map((text,i)=>{
+ const row=document.createElement("li"),value=document.createElement("span");
+ row.className=i===active?"active":i<active?"done":"";
+ row.textContent=text;
+ value.textContent=times[i]!=null?times[i]+" ms":i===active?"…":"";
+ row.append(value);return row;
+ }));
+}
+window.phase=(step,ms)=>{active=step;times[step-1]=ms;render()};
+render();
+setInterval(()=>document.querySelector("small").textContent=(en?"Elapsed · ":"Tiempo · ")+((performance.now()-started)/1000).toFixed(1)+" s",250);
 </script>
 </body>
 </html>

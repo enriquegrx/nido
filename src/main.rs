@@ -10,6 +10,7 @@
 
 mod activity;
 mod activity_detail;
+mod boot_report;
 mod cbf_probe;
 #[cfg(target_os = "macos")]
 mod client_gate;
@@ -293,6 +294,7 @@ fn new_secret() -> String {
 
 #[tokio::main]
 async fn main() {
+    let mut boot = boot_report::Boot::new();
     // Nido.exe is opened by double click, with no arguments: it is the app.
     let argv: Vec<std::ffi::OsString> = if cfg!(feature = "app") && std::env::args_os().len() == 1 {
         vec!["nido".into(), "--app".into()]
@@ -433,6 +435,7 @@ async fn main() {
         println!("NIDO_URL {url}");
     }
 
+    boot.stage();
     // Tor mode: Nido's own Tor and its proxy, up before any wallet scans, so the blocks a
     // wallet asks for and the transactions it sends go through it from the first one on.
     // Outside Tor mode, the same Tor carries only the transactions sent, unless the user
@@ -598,6 +601,7 @@ async fn main() {
         }
         signed_updates::start();
     }
+    boot.stage();
     // Sync block headers from startup, before any wallet connects, so birthdays can
     // be turned into start heights from the chain itself.
     state.headers = Some(headers::HeaderChain::start(
@@ -606,6 +610,10 @@ async fn main() {
         state.socks5,
         state.data_dir.as_deref(),
     ));
+    boot.stage();
+    if let Some(chain) = &state.headers {
+        boot_report::put("headers", serde_json::json!(chain.tip().await.0));
+    }
     // With a data dir the filter store can be switched on, from the interface too; the
     // scanner reads it whenever it covers a gap.
     if let Some(data_dir) = args.data_dir.clone() {
@@ -631,6 +639,9 @@ async fn main() {
         {
             tracing::warn!(target: crate::logs::SAFE, "no se pudo encender el almacén de filtros: {e}");
         }
+        let snapshot = control.snapshot();
+        boot_report::put("filters", snapshot["tip"].clone());
+        boot_report::put("filter_error", snapshot["open_error"].clone());
         state.filter_store = Some(control);
     }
     // Meanwhile, look for peers that serve compact filters, so the wallet engine never
@@ -647,6 +658,7 @@ async fn main() {
             cbf_probe::discover(book, network, proxy).await;
         });
     }
+    boot.stage();
     if let Some(port) = args.electrum_port {
         state.electrum.port = port;
     }
@@ -669,7 +681,17 @@ async fn main() {
         let state = state.clone();
         async move {
             state.wait_unlocked().await;
-            methods::restore_wallets(&state).await
+            let start = std::time::Instant::now();
+            methods::restore_wallets(&state).await;
+            if state.ensure_catalog().is_ok() {
+                boot_report::put(
+                    "accounts",
+                    serde_json::json!(state.engines.read().await.len()),
+                );
+            } else {
+                boot_report::put("catalog_error", serde_json::json!(true));
+            }
+            boot_report::put("wallet_ms", serde_json::json!(start.elapsed().as_millis()));
         }
     });
 
@@ -712,6 +734,7 @@ async fn main() {
     if state.desktop.as_ref().is_some_and(|d| d.supervised) {
         tokio::spawn(tray_status::publish(Arc::downgrade(&state)));
     }
+    boot.stage();
     let stopping = state.clone();
     if args.app && supervised {
         // Only the bundled supervisor uses this readiness signal. No URL or

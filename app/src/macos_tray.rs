@@ -97,7 +97,7 @@ impl Badge {
         let mut pixels = nest.rgba().to_vec();
         let ink = [26, 33, 43, 255];
         let white = [255, 255, 255, 255];
-        for (i, pixel) in pixels.chunks_exact_mut(4).enumerate() {
+        for (i, pixel) in pixels.as_chunks_mut::<4>().0.iter_mut().enumerate() {
             let x = (i % 128) as i32 - 29;
             let y = (i / 128) as i32 - 31;
             let distance = x * x + y * y;
@@ -140,7 +140,18 @@ pub(super) struct Report {
     store: Option<(String, bool, Option<u64>)>,
     vpn_note: &'static str,
     vpn_action: Option<&'static str>,
+    /// Measured download rate for the session-only sparkline. Details only.
+    rate: Option<u64>,
     generation: usize,
+}
+
+fn eta(secs: u64, english: bool) -> String {
+    let left = if english { "left" } else { "restante" };
+    match secs {
+        0..=59 => format!("<1 min {left}"),
+        60..=3599 => format!("~{} min {left}", secs.div_ceil(60)),
+        _ => format!("~{} h {} min {left}", secs / 3600, secs % 3600 / 60),
+    }
 }
 
 impl Report {
@@ -154,6 +165,7 @@ impl Report {
             store: None,
             vpn_note: "",
             vpn_action: None,
+            rate: None,
             details: None,
             title: format!("NIDO ++ · {}", if english { en } else { es }),
             rows: ["RPC", "Electrum", "Tor", "VPN"].map(|name| format!("{name} · —")),
@@ -230,17 +242,28 @@ impl Report {
                 let progress = pct
                     .map(|v| format!(" {:.1}%", v as f64 / 10.))
                     .unwrap_or_default();
-                let speed = if paused || store["done"] == true || data["vpn"] == "blocked" {
-                    String::new()
-                } else {
+                let active = !(paused || store["done"] == true || data["vpn"] == "blocked");
+                let speed = if active {
                     format!(" · {}/s", bytes(&store["rate"]))
+                } else {
+                    String::new()
                 };
+                // Shown only when the sidecar measured real progress.
+                let remaining = store["eta_secs"]
+                    .as_u64()
+                    .filter(|_| active)
+                    .map(|s| format!(" · {}", eta(s, english)))
+                    .unwrap_or_default();
                 report.store = Some((
-                    format!("{label}{progress} · {}{speed}", bytes(&store["bytes"])),
+                    format!(
+                        "{label}{progress}{remaining} · {}{speed}",
+                        bytes(&store["bytes"])
+                    ),
                     store["manual"].as_bool().unwrap_or(paused),
                     pct,
                 ));
             }
+            report.rate = data["rate"].as_u64();
             report.details = Some([
                 format!("{} · {height}", text("Bloque", "Block")),
                 format!("{peers} {}   {flags}", text("nodos", "peers")),
@@ -368,6 +391,7 @@ impl Report {
         let data = serde_json::json!({
             "en": self.english, "can_lock": self.can_lock, "badge": badge,
             "panel":self.panel,"store":self.store,"version":env!("CARGO_PKG_VERSION"),"vpn_note":self.vpn_note, "vpn_action":self.vpn_action, "details": self.details.is_some(), "labels": labels,
+            "rate": self.rate.filter(|_| self.details.is_some()),
         });
         if let Ok(json) = CString::new(data.to_string()) {
             // SAFETY: mini.m copies this JSON synchronously. No untrusted
@@ -545,6 +569,32 @@ mod tests {
         sample["state"] = "locked".into();
         sample["discreet"] = false.into();
         assert!(Report::parse(&sample.to_string()).unwrap().store.is_none());
+    }
+
+    #[test]
+    fn eta_and_rate_only_from_measured_visible_data() {
+        let mut sample = json!({"state":"syncing","discreet":false,"rate":5000,
+          "store":{"paused":false,"pct":500,"bytes":1000,"rate":42,"eta_secs":125}});
+        let report = Report::parse(&sample.to_string()).unwrap();
+        assert!(report.store.unwrap().0.contains("~3 min restante"));
+        assert_eq!(report.rate, Some(5000));
+        sample["store"]["eta_secs"] = Value::Null;
+        assert!(!Report::parse(&sample.to_string())
+            .unwrap()
+            .store
+            .unwrap()
+            .0
+            .contains("restante"));
+        sample["store"]["eta_secs"] = json!(125);
+        sample["store"]["paused"] = json!(true);
+        assert!(!Report::parse(&sample.to_string())
+            .unwrap()
+            .store
+            .unwrap()
+            .0
+            .contains("restante"));
+        sample["discreet"] = json!(true);
+        assert_eq!(Report::parse(&sample.to_string()).unwrap().rate, None);
     }
 
     #[test]

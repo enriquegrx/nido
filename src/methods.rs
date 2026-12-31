@@ -486,6 +486,7 @@ async fn compute_checkpoint(state: &AppState, entries: &[Value], external: &str)
 /// imported into them, from its saved state: Sparrow, reconnecting, finds them as Core
 /// leaves them, loaded and scanning.
 pub async fn restore_wallets(state: &AppState) {
+    let mut failures = 0usize;
     for (name, entries) in state.restore_wallets() {
         let pairs = descriptor_pairs(&entries);
         tracing::info!(
@@ -495,6 +496,7 @@ pub async fn restore_wallets(state: &AppState) {
         let wanted = pairs.len();
         for pair in pairs {
             if let Err(e) = maybe_start_engine(state, &pair).await {
+                failures += 1;
                 tracing::warn!(target: crate::logs::SAFE, "una wallet no arrancó: {}", without_keys(&e.message));
             }
         }
@@ -507,6 +509,7 @@ pub async fn restore_wallets(state: &AppState) {
             tracing::info!(target: crate::logs::SAFE, "{wanted} wallets guardadas arrancadas");
         }
     }
+    crate::boot_report::put("restore_failures", json!(failures));
 }
 
 /// `text` with every key, fingerprint or other long base58 or hex word replaced by `…`, so an

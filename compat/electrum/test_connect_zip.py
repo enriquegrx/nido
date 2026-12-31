@@ -5,7 +5,7 @@ from pathlib import Path
 from unittest.mock import MagicMock
 
 loader = runpy.run_path(sys.argv[1])["MemoryZipImporter"]
-for name in ("PyQt6", "PyQt6.QtWidgets", "electrum", "electrum.plugin",
+for name in ("PyQt6", "PyQt6.QtCore", "PyQt6.QtWidgets","electrum", "electrum.plugin",
              "electrum.wallet", "electrum.crypto", "electrum.gui",
              "electrum.gui.qt", "electrum.gui.qt.main_window"):
     sys.modules[name] = MagicMock()

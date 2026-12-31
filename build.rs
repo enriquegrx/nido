@@ -1,6 +1,30 @@
 // Native resources for the desktop builds.
 fn main() {
     println!("cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH");
+    #[cfg(target_os = "macos")]
+    {
+        println!("cargo:rerun-if-changed=compat/electrum/nido_connect");
+        let archive =
+            std::path::PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("connect.zip");
+        if archive.exists() {
+            std::fs::remove_file(&archive).expect("replace Connect archive");
+        }
+        assert!(
+            std::process::Command::new("/usr/bin/zip")
+                .current_dir("compat/electrum")
+                .env_remove("ZIPOPT")
+                .args(["-q", "-X"])
+                .arg(archive)
+                .args([
+                    "nido_connect/manifest.json",
+                    "nido_connect/__init__.py",
+                    "nido_connect/qt.py"
+                ])
+                .status()
+                .expect("package Connect")
+                .success()
+        );
+    }
     for path in ["src", "Cargo.toml", "Cargo.lock", "build.rs", "app/src"] {
         println!("cargo:rerun-if-changed={path}");
     }

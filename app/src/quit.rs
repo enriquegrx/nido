@@ -25,6 +25,17 @@ fn close(mut step: impl FnMut(bool, bool) -> i32, mut wait: impl FnMut()) -> boo
     true
 }
 
+/// Use only the normal wallet request. Never force exit or unmount a vault.
+pub(super) fn wallets_only() {
+    std::thread::spawn(|| {
+        if !BUSY.load(Ordering::SeqCst) {
+            unsafe {
+                nido_client_step(0, 1);
+            }
+        }
+    });
+}
+
 pub(super) fn begin(app: &tauri::AppHandle) {
     if BUSY.swap(true, Ordering::SeqCst) {
         return;

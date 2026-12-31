@@ -22,7 +22,7 @@ La pausa afecta al almacenamiento de filtros. Otros servicios y carteras pueden 
 - **Panel y escritorio** permite elegir las filas visibles y mostrar un panel flotante de AppKit en el escritorio mientras se ejecuta NIDO ++. Se oculta al bloquear o activar privacidad. Se configura desde NIDO ++ y no aparece en la galería de WidgetKit.
 - **Centro de seguridad** reúne las observaciones locales de VPN, Tor, bóvedas, DNS, cifrado, directorios y puertos. Una observación aislada no demuestra que todo el tráfico del equipo esté protegido.
 - **Historial** muestra tráfico de Bitcoin por día o semana y la última altura de filtros registrada. Las muestras anteriores a la 1.8 pueden carecer de altura. El historial conserva hasta 62 días con datos, por red.
-- **Integridad de filtros** comprueba de forma local los filtros guardados al iniciar la revisión. Lee los datos y verifica su encadenamiento con las cabeceras locales. Si falla, indica la altura cuando se conoce. No reconstruye archivos ni certifica que la cadena local sea la aceptada por la red. Se puede cancelar.
+- **Integridad de filtros** comprueba de forma local los filtros guardados al iniciar la revisión. Lee los datos y verifica su encadenamiento con las cabeceras locales. Si falla, indica la altura cuando se conoce. La verificación por sí sola no cambia los archivos ni certifica que la cadena local sea la aceptada por la red. Se puede cancelar.
 
 ## Distribución
 
@@ -37,3 +37,15 @@ Para medir exclusivamente la reapertura del índice con 100.000 cabeceras de reg
 ## NIDO ++ Connect en la 1.8.2
 
 [Instalación y prueba](../compat/electrum/CONNECT.md) del complemento opcional para cuentas de firma única de Electrum Qt 4.9.0. El código temporal caduca en 90 segundos. Comprueba la primera dirección antes de importar. Se mantienen los cambios de arranque de la 1.8.1.
+
+## NIDO ++ 1.8.3 para macOS
+
+La pantalla de espera se abre en una ventana separada de la sesión local. La ventana principal recibe la URL del servicio directamente después de verificar las cabeceras. En Sistema → Inicio y reanudación se pueden comparar la altura inicial de filtros y el último registro disponible. Se muestran las cabeceras, las cuentas iniciadas y los fallos de restauración tras el desbloqueo. Exportar tiempos excluye cuentas, direcciones y alturas. Son tiempos del servicio, no del desbloqueo manual ni de la sincronización de Tor.
+
+El panel de escritorio muestra actividad, aplicaciones detectadas y una gráfica de tráfico de la sesión. La estimación de filtros requiere muestras de avance. Una aplicación abierta no demuestra que esté conectada. El botón de diagnóstico copia un resumen al portapapeles. El modo privado oculta el panel.
+
+El guardián de VPN es opcional y requiere tener activada la VPN obligatoria. Tras perder una conexión comprobada, solicita hasta tres reconexiones al proveedor seleccionado. El bloqueo y la reanudación siguen a cargo de la política de red existente. Los avisos requieren permiso de macOS. Una segunda opción solicita el cierre normal de Sparrow y Electrum si la desconexión dura dos minutos. No fuerza el cierre ni desmonta las bóvedas.
+
+La reparación manual solo se ofrece tras una auditoría fallida con una altura concreta. Al confirmar, NIDO ++ detiene el escritor, vuelve a comprobar el daño y el ancla local y copia metadatos, índice, cabeceras de filtros y el tramo afectado a filtros/reparaciones. Comprueba los archivos copiados antes de recortar el tramo y respeta las pausas de descarga. La copia necesita espacio adicional y conserva el tramo retirado, no es una copia independiente de todo el perfil. Una actualización nunca ejecuta esta reparación de forma automática.
+
+[Connect 0.2.0](../compat/electrum/CONNECT.md) incorpora el asistente local y una confirmación cifrada de recepción. Sigue siendo necesario autorizar el complemento en Electrum y comprobar la primera dirección antes de guardar la cuenta.

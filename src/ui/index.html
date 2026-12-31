@@ -1136,12 +1136,21 @@ html.screen-secure body > :not(#screen-cover):not(script) { display:none !import
         <details id="electrum-pair" hidden open>
           <summary id="electrum-pair-title">Añadir cartera de Electrum</summary>
           <div id="connect-box" hidden>
+            <details id="connect-wizard">
+              <summary id="connect-wizard-title">Instalar el complemento Connect 0.2.0 paso a paso</summary>
+              <p id="connect-step-count" class="label" aria-live="polite"></p>
+              <p id="connect-step-text"></p>
+              <button type="button" id="connect-reveal">Mostrar en Finder</button>
+              <button type="button" id="connect-step-prev">Anterior</button>
+              <button type="button" id="connect-step-next">Siguiente</button>
+            </details>
             <button type="button" id="connect-start">NIDO ++ Connect · Beta</button>
             <div id="connect-help" hidden>
               <p id="connect-instructions"></p>
               <input id="connect-code" readonly autocomplete="off" spellcheck="false" aria-label="NIDO ++ Connect">
               <button type="button" id="connect-cancel">Cancelar</button>
             </div>
+            <p id="connect-plugin" role="status" hidden></p>
           </div>
           <p>1. En Electrum, abre Cartera → Información y copia la clave pública maestra. Pégala aquí para iniciar el emparejamiento.</p>
           <form id="electrum-form">
@@ -3486,6 +3495,54 @@ function electrumAccountError(error) {
   return Object.hasOwn(messages, error.message) ? t(messages[error.message]) : error.message;
 }
 
+function showConnectPlugin(version) {
+  const v2 = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(version) && version !== "0.1.0";
+  const shown = /^\d{1,4}\.\d{1,4}\.\d{1,4}$/.test(version) ? version : "?";
+  $("connect-plugin").textContent = lang === "en" ?
+    `Electrum plugin ${shown}. ` + (v2 ? "Network and first address validated; encrypted receipt sent to Electrum." : "Version without receipt: Electrum will not confirm delivery. Update to 0.2.0.") :
+    `Complemento de Electrum ${shown}. ` + (v2 ? "Red y primera dirección validadas; confirmación cifrada enviada a Electrum." : "Versión sin confirmación: Electrum no mostrará la recepción. Actualiza a la 0.2.0.");
+  $("connect-plugin").hidden = false;
+}
+
+const connectSteps = {
+  es: [
+    "Pulsa Mostrar en Finder. El ZIP incluido se retirará en diez minutos o al salir de NIDO ++. Arrástralo al selector de archivos de Electrum sin descomprimirlo.",
+    "Abre Electrum Qt 4.9.0 y ve a Herramientas → Complementos → Añadir.",
+    "Si es la primera vez, Electrum pide crear una contraseña de autorización de complementos e instalar su clave pública con permisos de administrador. Hazlo desde el propio Electrum, guarda esa contraseña aparte y pulsa Añadir de nuevo. Si ya existe, usa la misma contraseña sin restablecerla.",
+    "Elige el ZIP. Autoriza solo si el nombre es «NIDO ++ Connect» y la versión 0.2.0. Activa el complemento y comprueba que aparece Herramientas → NIDO ++ Connect 0.2.0… en la cartera.",
+    "Pulsa «NIDO ++ Connect · Beta» aquí debajo y pega el código en Electrum. Electrum confirmará la recepción solo cuando NIDO ++ valide la red y la primera dirección.",
+  ],
+  en: [
+    "Click Show in Finder. The bundled ZIP is removed in ten minutes or on normal exit. Drag it into Electrum’s file picker without extracting it.",
+    "Open Electrum Qt 4.9.0 and go to Tools → Plugins → Add.",
+    "The first time, Electrum asks you to create a plugin authorization password and install its public key with administrator rights. Do it from Electrum itself, keep that password separately and press Add again. If one already exists, use it without resetting it.",
+    "Choose the ZIP. Authorize only if the name is “NIDO ++ Connect” and the version is 0.2.0. Enable the plugin and check that Tools → NIDO ++ Connect 0.2.0… appears in the wallet.",
+    "Press “NIDO ++ Connect · Beta” below and paste the code into Electrum. Electrum confirms receipt only after NIDO ++ validates the network and first address.",
+  ],
+};
+let connectStep = 0;
+function renderConnectStep() {
+  const steps = connectSteps[lang === "en" ? "en" : "es"];
+  connectStep = Math.max(0, Math.min(connectStep, steps.length - 1));
+  $("connect-wizard-title").textContent = lang === "en" ? "Install the Connect 0.2.0 plugin step by step" : "Instalar el complemento Connect 0.2.0 paso a paso";
+  $("connect-step-count").textContent = lang === "en" ? `Step ${connectStep + 1} of ${steps.length}` : `Paso ${connectStep + 1} de ${steps.length}`;
+  $("connect-step-text").textContent = steps[connectStep];
+  $("connect-reveal").textContent=lang==="en"?"Show in Finder":"Mostrar en Finder";
+  $("connect-step-prev").textContent = lang === "en" ? "Previous" : "Anterior";
+  $("connect-step-next").textContent = lang === "en" ? "Next" : "Siguiente";
+  $("connect-step-prev").disabled = connectStep === 0;
+  $("connect-step-next").disabled = connectStep === steps.length - 1;
+}
+$("connect-reveal").onclick=async()=>{
+  if (!currentElectrumAccount()) return;
+  try { await rpc("nidoconnect",["installer"]); }
+  catch { toast(tx12("No se pudo mostrar el complemento.","Could not show the plugin."),true); }
+};
+$("connect-step-prev").onclick = () => { connectStep--; renderConnectStep(); };
+$("connect-step-next").onclick = () => { connectStep++; renderConnectStep(); };
+$("connect-wizard").addEventListener("toggle", () => { if ($("connect-wizard").open) renderConnectStep(); });
+renderConnectStep();
+
 $("connect-cancel").onclick = stopConnect;
 $("connect-code").onclick = () => $("connect-code").select();
 $("electrum-pair").addEventListener("toggle", () => { if (!$("electrum-pair").open) stopConnect(); });
@@ -3495,6 +3552,7 @@ $("connect-start").onclick = async () => {
   clearElectrumPreview();
   const session = connectSession = {};
   $("connect-start").disabled = true;
+  $("connect-plugin").hidden = true;
   const fail = () => {
     if (session !== connectSession) return;
     stopConnect();
@@ -3512,6 +3570,7 @@ $("connect-start").onclick = async () => {
       stopConnect();
       $("electrum-key").value = offer[0];
       $("electrum-type").value = offer[1];
+      showConnectPlugin(typeof offer[2] === "string" ? offer[2] : "0.1.0");
       await previewElectrum();
     } catch { fail(); }
   };
@@ -5485,6 +5544,13 @@ async function refresh() {
     refresh.lastSample = Date.now();
     if (view.private || extra15.pending) delete app.electrum_close;
     Object.assign(view, { chain, wallets, uptime, peers, filters, disk, download, app });
+    if(app.boot && !view.private && app.boot.wallet_ms!=null && !app.boot.catalog_error && !app.boot.restore_failures){
+      const key="nidoplusplus.lastBuild."+app.network, previous=store.get(key);
+      if(previous!==app.version && app.version){
+        store.set(key,app.version);
+        toast(tx12("NIDO ++ ","NIDO ++ ")+app.version+tx12(" · Informe de inicio disponible en Sistema"," · Startup report available in System"));
+      }
+    }
     renderMode17();
     connectionSample(true);
     void signal15();renderExtra15();
@@ -5754,7 +5820,7 @@ function renderControls(cfg, encrypted) {
   desktopUI.encrypted = encrypted;
   if (reset) { desktopUI.last = Date.now(); scheduleGuard(); }
   $("guard-summary").textContent = encrypted && cfg.minutes ? cfg.minutes + " min" : "macOS";
-  $("update-version").textContent = "v" + (view.app?.version || "1.8.2");
+  $("update-version").textContent = "v" + (view.app?.version || "1.8.3");
   if (desktopUI.changing) return;
   $("pref-touch").disabled = !encrypted || (!cfg.touch_available && !cfg.touch);
   $("pref-autosleep").disabled = $("pref-minutes").disabled = $("lock-session").disabled = !encrypted;
@@ -6695,7 +6761,7 @@ async function request15(key,value,confirm,method="desktopsettings"){
     extra15.hint=key==="open_crypto"?tx12("Apertura solicitada.","Launch requested."):method==="nidomonitor"?"":method==="nidovault"?tx12("Solicitud completada. Comprobando la bóveda…","Request completed. Checking vault…"):tx12("Ajuste guardado.","Setting saved.");
   }catch(e){
     if(epoch!==extra15.epoch)return;
-    extra15.hint=method==="nidovault"?tx12("No se pudo completar. Comprueba el montaje, los enlaces y los archivos en uso. No se forzó el cierre.","Check the mount, links and open files. Nothing was force-closed."):
+    extra15.hint=key==="repair_filters"?tx12("No se completó la reparación. Comprueba el espacio y repite la verificación.","Repair incomplete. Check free space and verify again.") :method==="nidovault"?tx12("No se pudo completar. Comprueba el montaje, los enlaces y los archivos en uso. No se forzó el cierre.","Check the mount, links and open files. Nothing was force-closed."):
       e.message==="fortress"?tx12("Revisa el proxy externo y el nodo propio. Fortaleza necesita Tor integrado y nodos compatibles.","Check external proxy and custom node. Fortress requires built-in Tor and compatible nodes."):
       tx12("No se pudo cambiar el ajuste. Revisa los permisos en Nodo.","Setting could not be changed. Check permissions in Node.");
     toast(extra15.hint,true);
@@ -6758,6 +6824,10 @@ function tools18(cfg,s,left,right){
   setting15(trip,ts("Conectar VPN al abrir","Connect VPN at launch"),"vpn_auto",cfg.vpn_auto);
   setting15(trip,ts("Exigir VPN en todas las redes","Require VPN on all networks"),"vpn",cfg.vpn,
     ts("El cambio de política puede reiniciar el nodo. Si exiges VPN, el nodo esperará al túnel.","This may restart the node. Requiring VPN makes the node wait for a tunnel."),cfg.fortress);
+  setting15(trip,ts("Guardián · reconectar VPN","Guardian · reconnect VPN"),"vpn_guard",cfg.vpn_guard,
+    ts("Tras una desconexión se intentará reconectar hasta tres veces. La política de VPN obligatoria mantiene el bloqueo.","After a disconnect, retry up to three times. Required VPN keeps network access blocked."),!cfg.vpn&&!cfg.vpn_guard);
+  setting15(trip,ts("Pedir cierre de carteras a los 2 min","Request wallet shutdown after 2 min"),"guard_close",cfg.guard_close,
+    ts("Si la VPN no vuelve, solicitar salir de Sparrow y Electrum. No se fuerza el cierre.","If the VPN stays down, request Sparrow and Electrum to quit. Never force quit."),!cfg.vpn_guard);
   trip.append(mini15(cfg.notifications?ts("Avisos de desconexión VPN activos.","VPN disconnect notices enabled."):ts("Activa los avisos de VPN en Nodo → Inicio y seguridad.","Enable VPN alerts under Node → Startup and security.")));
   const panel=card15(ts("Panel y escritorio","Panel and desktop"));
   for(const [key,label] of [["widget",ts("Widget de escritorio","Desktop widget")],["show_resources",ts("Tráfico y recursos","Traffic and resources")],["show_clients",ts("Clientes locales","Local clients")],["show_vaults",ts("Bóvedas FSKit","FSKit vaults")]])
@@ -6766,13 +6836,37 @@ function tools18(cfg,s,left,right){
   const audit=s?.audit||{},busy=["running","stopping"].includes(audit.phase);
   const check=card15(ts("Integridad de filtros","Filter integrity"),btn15(busy?ts("Cancelar","Cancel"):ts("Verificar","Verify"),
     ()=>request15("verify",!busy,busy?null:ts("Se leerán los filtros guardados sin modificarlos. Puede tardar varios minutos.","Stored filters will be read without modification. This may take several minutes."),"nidomonitor"),"key",audit.phase==="stopping"||(!busy&&!view.filters?.tip)));
-  const states={running:ts("Verificando","Verifying"),stopping:ts("Deteniendo","Stopping"),empty:ts("Sin filtros","No filters"),cancelled:ts("Cancelada","Cancelled"),failed:ts("Error de lectura o integridad","Read or integrity error"),changed:ts("Almacén cambiado. Repite la prueba.","Store changed. Check again."),verified:ts("Comprobación correcta","Check passed")};
+  const states={repairing:ts("Guardando copia y reparando","Backing up and repairing"),repaired:ts("Tramo dañado retirado · copia en filtros/reparaciones","Damaged tail removed · backup in filtros/reparaciones"),running:ts("Verificando","Verifying"),stopping:ts("Deteniendo","Stopping"),empty:ts("Sin filtros","No filters"),cancelled:ts("Cancelada","Cancelled"),failed:ts("Error de lectura o integridad","Read or integrity error"),changed:ts("Almacén cambiado. Repite la prueba.","Store changed. Check again."),verified:ts("Comprobación correcta","Check passed")};
   check.append(el("strong",audit.phase==="failed"?"bad":audit.phase==="verified"?"ok":"label",states[audit.phase]||ts("Sin comprobar en esta sesión","Not checked this session")));
   if(audit.total)check.append(meter(100*audit.checked/audit.total,""),mini15(num(audit.checked)+" / "+num(audit.total)));
-  if(audit.height)check.append(mini15(ts("Revisa la altura ","Check height ")+num(audit.height)));
+  if(audit.phase==="failed" && Number.isInteger(audit.height)){
+    check.append(btn15(ts("Guardar copia y reparar","Back up and repair"),()=>request15("repair_filters",audit.height,
+      ts("Se guardará una copia local y se volverán a descargar los filtros desde la altura ","Save a local backup and download filters again from height ")+num(audit.height)+".","nidomonitor"),"d-action"));
+  }
+  if(audit.height!=null)check.append(mini15(ts("Revisa la altura ","Check height ")+num(audit.height)));
   check.append(mini15(ts("Comprueba los filtros presentes al comenzar frente a sus cabeceras locales.","Checks filters present at the start against their local headers.")));
   start.id="startup18";trip.id="trip18";check.id="audit18";panel.id="panel18";
   left.append(start,trip);right.append(check,panel);
+  const boot=view.app?.boot;
+  if(boot && !view.private){
+    const labels=lang==="en"?["Local settings","Network and vault","Headers","Filter store","Local services"]:["Configuración local","Red y bóveda","Cabeceras","Almacén de filtros","Servicios locales"];
+    const timing=card15(ts("Inicio y reanudación","Startup and resume"),btn15(ts("Exportar tiempos","Export timings"),()=>downloadText(JSON.stringify({version:view.app.version,ms:boot.ms,phases:labels,wallet_ms:boot.wallet_ms},null,2),"nido-inicio.json","application/json"),"d-action"));
+    line15(timing,ts("Versión instalada","Installed version"),view.app.version);
+    (boot.ms||[]).forEach((ms,i)=>line15(timing,labels[i],num(ms)+" ms"));
+    line15(timing,ts("Tiempo del servicio","Service startup"),num((boot.ms||[]).reduce((a,b)=>a+b,0))+" ms");
+    if(boot.wallet_ms!=null)line15(timing,ts("Restauración de cuentas","Account restore"),num(boot.wallet_ms)+" ms");
+    const unknown=ts("Sin verificar","Unverified");
+    line15(timing,ts("Altura de cabeceras al abrir","Header height at startup"),boot.headers>0?num(boot.headers):unknown);
+    line15(timing,ts("Altura de filtros al abrir","Filter height at startup"),boot.filter_error?ts("Error de apertura","Open failed"):boot.filters!=null?num(boot.filters):unknown);
+    if(boot.last_filters!=null){
+      line15(timing,ts("Última altura registrada","Previous recorded height"),num(boot.last_filters));
+      if(boot.filters!=null)line15(timing,ts("Comparación de filtros","Filter comparison"),boot.filters>=boot.last_filters?ts("Altura recuperada","Height reached"):ts("Revisar diferencia","Review difference"),boot.filters>=boot.last_filters?"ok":"label");
+    }
+    if(boot.restore_failures)line15(timing,ts("Fallos de restauración","Restore failures"),num(boot.restore_failures),"bad");
+    line15(timing,ts("Cuentas iniciadas","Accounts started"),boot.catalog_error?ts("Revisar catálogo","Check catalog"):boot.accounts!=null?num(boot.accounts):unknown);
+    timing.append(mini15(ts("Lectura local al iniciar. El escaneo y la conexión a Tor pueden continuar en segundo plano.","Local startup readings. Scanning and Tor can continue in the background.")));
+    left.append(timing);
+  }
 }
 let weekly18=false;
 function graph18(usage){
